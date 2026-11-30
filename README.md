@@ -7,8 +7,8 @@
 
 - **Phiên bản mới nhất:** [v1.0.0.10](https://github.com/ahihibebe/Tnhac/releases/tag/v1.0.0.10)
 - **Tải trực tiếp APK:** [TNhac-release.apk](https://github.com/ahihibebe/Tnhac/releases/latest/download/TNhac-release.apk) (~6 MB)
-- **Cập nhật tự động:** 2026-11-30 17:32 UTC
-- **SHA-256:** `748a06211763b75895b7c2175c546c172b08d49d600d51e91e7fecbedd31866d`
+- **Cập nhật tự động:** 2026-11-30 17:38 UTC
+- **SHA-256:** `87f8d0071c7862cbf8e4415fe20877ad181976cd4ca185e9eebc27c5cea76079`
 <!-- APK_RELEASE_END -->
 
 ---
