@@ -101,6 +101,61 @@ function hashCreds(creds: DirectB2Credentials): string {
   return `${creds.keyId}:${creds.applicationKey}:${creds.bucketId}:${creds.bucketName}`;
 }
 
+export function normalizeDirectB2Credentials(creds: DirectB2Credentials): DirectB2Credentials {
+  return {
+    keyId: creds.keyId.replace(/\s+/g, ''),
+    applicationKey: creds.applicationKey.replace(/\s+/g, ''),
+    bucketName: creds.bucketName.trim(),
+    bucketId: creds.bucketId.replace(/\s+/g, ''),
+  };
+}
+
+export function validateDirectB2Credentials(rawCreds: DirectB2Credentials): DirectB2Credentials {
+  const creds = normalizeDirectB2Credentials(rawCreds);
+
+  if (!creds.keyId || !creds.applicationKey) {
+    throw new Error('Vui lòng nhập đầy đủ Backblaze Key ID (keyID) và Application Key.');
+  }
+
+  if (/[•*]/.test(creds.keyId) || /[•*]/.test(creds.applicationKey)) {
+    throw new Error(
+      'Bạn đang nhập chuỗi bị che dấu (••••). Hãy dán lại đúng Key ID và Application Key gốc từ Backblaze.com.'
+    );
+  }
+
+  if (/[^\x21-\x7E]/.test(creds.keyId) || /[^\x21-\x7E]/.test(creds.applicationKey)) {
+    throw new Error(
+      'Key ID hoặc Application Key chứa ký tự không hợp lệ (chữ có dấu hoặc ký tự đặc biệt). Hãy sao chép nguyên bản từ Backblaze.com.'
+    );
+  }
+
+  const hexKeyPattern = /^[0-9a-fA-F]{10,40}$/;
+  const looksLikeAppKeySecret = /^K\d{3}/i;
+
+  if (
+    looksLikeAppKeySecret.test(creds.keyId) ||
+    (!hexKeyPattern.test(creds.keyId) && hexKeyPattern.test(creds.applicationKey))
+  ) {
+    throw new Error(
+      'Bạn đã nhập ngược Key ID và Application Key. Key ID là chuỗi hex (VD: 0044xxxxxxxx0001 hoặc 12 ký tự hex), còn Application Key mới bắt đầu bằng K004... / K005...'
+    );
+  }
+
+  if (!hexKeyPattern.test(creds.keyId)) {
+    throw new Error(
+      `Key ID không hợp lệ ("${creds.keyId}"). Ô Key ID phải nhập mã hex keyID (VD: 0044xxxxxxxx0001), KHÔNG nhập Key Name hay Tên Bucket (như "${creds.keyId}").`
+    );
+  }
+
+  if (creds.bucketId && !/^[0-9a-fA-F]{12,40}$/.test(creds.bucketId)) {
+    throw new Error(
+      'Bucket ID không hợp lệ (phải là chuỗi hex, hoặc để trống để hệ thống tự nhận theo khóa).'
+    );
+  }
+
+  return creds;
+}
+
 function encodeB2Path(fileName: string): string {
   return fileName
     .split('/')
@@ -184,12 +239,12 @@ export function loadDirectB2Credentials(): DirectB2Credentials | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DirectB2Credentials>;
     if (!parsed.keyId || !parsed.applicationKey) return null;
-    return {
-      keyId: parsed.keyId.trim(),
-      applicationKey: parsed.applicationKey.trim(),
-      bucketName: (parsed.bucketName || '').trim(),
-      bucketId: (parsed.bucketId || '').trim(),
-    };
+    return normalizeDirectB2Credentials({
+      keyId: parsed.keyId,
+      applicationKey: parsed.applicationKey,
+      bucketName: parsed.bucketName || '',
+      bucketId: parsed.bucketId || '',
+    });
   } catch {
     return null;
   }
@@ -197,15 +252,8 @@ export function loadDirectB2Credentials(): DirectB2Credentials | null {
 
 export function saveDirectB2Credentials(creds: DirectB2Credentials): void {
   cachedDirectSession = null;
-  localStorage.setItem(
-    DIRECT_B2_CREDS_KEY,
-    JSON.stringify({
-      keyId: creds.keyId.trim(),
-      applicationKey: creds.applicationKey.trim(),
-      bucketName: creds.bucketName.trim(),
-      bucketId: creds.bucketId.trim(),
-    })
-  );
+  const normalized = normalizeDirectB2Credentials(creds);
+  localStorage.setItem(DIRECT_B2_CREDS_KEY, JSON.stringify(normalized));
 }
 
 export function clearDirectB2Credentials(): void {
@@ -267,7 +315,8 @@ export function getDirectB2Status(): B2ConfigStatus {
   };
 }
 
-export async function authorizeDirectB2(creds: DirectB2Credentials): Promise<DirectB2Session> {
+export async function authorizeDirectB2(rawCreds: DirectB2Credentials): Promise<DirectB2Session> {
+  const creds = validateDirectB2Credentials(rawCreds);
   const cfgHash = hashCreds(creds);
   if (
     cachedDirectSession &&
@@ -283,6 +332,8 @@ export async function authorizeDirectB2(creds: DirectB2Credentials): Promise<Dir
     authorizationToken: string;
     apiUrl: string;
     downloadUrl: string;
+    code?: string;
+    message?: string;
     allowed?: {
       bucketId?: string;
       bucketName?: string;
@@ -294,7 +345,18 @@ export async function authorizeDirectB2(creds: DirectB2Credentials): Promise<Dir
     },
   });
 
-  if (!res.ok || !res.data) {
+  if (!res.ok || !res.data || !res.data.authorizationToken) {
+    const errCode = res.data?.code || '';
+    if (res.status === 401 && errCode === 'bad_auth_token') {
+      throw new Error(
+        `Xác thực Backblaze B2 thất bại (401 - bad_auth_token): Sai định dạng Key ID hoặc Application Key. Hãy kiểm tra lại xem bạn có nhập nhầm Key Name, nhập ngược 2 ô hoặc thiếu ký tự hay không.`
+      );
+    }
+    if (res.status === 401 && errCode === 'unauthorized') {
+      throw new Error(
+        `Xác thực Backblaze B2 thất bại (401 - unauthorized): Key ID đúng định dạng nhưng Application Key không khớp hoặc khóa đã bị thu hồi trên Backblaze.com.`
+      );
+    }
     throw new Error(`Xác thực Backblaze B2 thất bại (${res.status}): ${res.rawText}`);
   }
 

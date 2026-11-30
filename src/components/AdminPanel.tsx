@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   Cloud,
   CloudUpload,
+  Eye,
+  EyeOff,
   FileAudio,
   KeyRound,
   Loader2,
@@ -108,6 +110,7 @@ export function AdminPanel({
   const [directBucketId, setDirectBucketId] = useState(
     () => loadDirectB2Credentials()?.bucketId || ''
   );
+  const [showDirectAppKey, setShowDirectAppKey] = useState(false);
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
@@ -120,6 +123,7 @@ export function AdminPanel({
   const [showB2Config, setShowB2Config] = useState(!b2Status.configured);
   const [keyId, setKeyId] = useState('');
   const [applicationKey, setApplicationKey] = useState('');
+  const [showB2AppKey, setShowB2AppKey] = useState(false);
   const [bucketName, setBucketName] = useState(b2Status.bucketName || '');
   const [bucketId, setBucketId] = useState(b2Status.bucketId || '');
   const [b2Saving, setB2Saving] = useState(false);
@@ -234,8 +238,8 @@ export function AdminPanel({
     e.preventDefault();
     setLoginError('');
 
-    const keyIdVal = directKeyId.trim();
-    const appKeyVal = directAppKey.trim();
+    const keyIdVal = directKeyId.replace(/\s+/g, '');
+    const appKeyVal = directAppKey.replace(/\s+/g, '');
     if (!keyIdVal || !appKeyVal) {
       setLoginError('Vui lòng nhập đầy đủ Key ID và Application Key của Backblaze B2.');
       return;
@@ -249,7 +253,7 @@ export function AdminPanel({
         keyId: keyIdVal,
         applicationKey: appKeyVal,
         bucketName: directBucketName.trim(),
-        bucketId: directBucketId.trim(),
+        bucketId: directBucketId.replace(/\s+/g, ''),
       };
       const result = await directB2SyncCatalog(creds);
       onTracksUpdated(result.tracks, result.b2Status);
@@ -949,30 +953,56 @@ export function AdminPanel({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Backblaze Key ID
+                  Backblaze Key ID (keyID)
                 </label>
                 <input
                   type="text"
                   value={directKeyId}
                   onChange={(e) => setDirectKeyId(e.target.value)}
                   placeholder="Ví dụ: 0044xxxxxxxx0001"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Mã hex trong mục App Keys (VD: <span className="font-mono">004...</span> / <span className="font-mono">005...</span> — không nhập Key Name như <span className="font-mono">Nhac</span>).
+                </p>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   Application Key
                 </label>
-                <input
-                  type="password"
-                  value={directAppKey}
-                  onChange={(e) => setDirectAppKey(e.target.value)}
-                  placeholder="Nhập Backblaze Application Key"
-                  required
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
-                />
+                <div className="relative">
+                  <input
+                    type={showDirectAppKey ? 'text' : 'password'}
+                    value={directAppKey}
+                    onChange={(e) => setDirectAppKey(e.target.value)}
+                    placeholder="Bắt đầu bằng K004... / K005..."
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
+                    className="w-full pl-3.5 pr-10 py-2.5 text-sm font-mono rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDirectAppKey((v) => !v)}
+                    aria-label={showDirectAppKey ? 'Ẩn Application Key' : 'Hiện Application Key'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    {showDirectAppKey ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Chuỗi bí mật chỉ hiện 1 lần khi tạo App Key (bấm biểu tượng mắt để kiểm tra).
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -984,7 +1014,10 @@ export function AdminPanel({
                     type="text"
                     value={directBucketName}
                     onChange={(e) => setDirectBucketName(e.target.value)}
-                    placeholder="Thumucnhac"
+                    placeholder="Nhac"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
                   />
                 </div>
@@ -997,7 +1030,10 @@ export function AdminPanel({
                     value={directBucketId}
                     onChange={(e) => setDirectBucketId(e.target.value)}
                     placeholder="Tự nhận nếu trống"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
                   />
                 </div>
               </div>
@@ -1176,6 +1212,9 @@ export function AdminPanel({
                 value={keyId}
                 onChange={(e) => setKeyId(e.target.value)}
                 placeholder={b2Status.configured ? b2Status.keyIdMasked : 'Ví dụ: 004a1b2c3d4e5f0000000001'}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
@@ -1184,17 +1223,30 @@ export function AdminPanel({
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Application Key
               </label>
-              <input
-                type="password"
-                value={applicationKey}
-                onChange={(e) => setApplicationKey(e.target.value)}
-                placeholder={
-                  b2Status.hasApplicationKey
-                    ? `${b2Status.appKeyMasked || '••••••••'} (đã nhúng sẵn trên máy chủ)`
-                    : 'K004...'
-                }
-                className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-              />
+              <div className="relative">
+                <input
+                  type={showB2AppKey ? 'text' : 'password'}
+                  value={applicationKey}
+                  onChange={(e) => setApplicationKey(e.target.value)}
+                  placeholder={
+                    b2Status.hasApplicationKey
+                      ? `${b2Status.appKeyMasked || '••••••••'} (đã nhúng sẵn trên máy chủ)`
+                      : 'K004...'
+                  }
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="w-full pl-3 pr-9 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowB2AppKey((v) => !v)}
+                  aria-label={showB2AppKey ? 'Ẩn Application Key' : 'Hiện Application Key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                >
+                  {showB2AppKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -1206,6 +1258,9 @@ export function AdminPanel({
                 value={bucketName}
                 onChange={(e) => setBucketName(e.target.value)}
                 placeholder="Ví dụ: my-personal-music"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
@@ -1219,6 +1274,9 @@ export function AdminPanel({
                 value={bucketId}
                 onChange={(e) => setBucketId(e.target.value)}
                 placeholder="Tự động tra cứu theo Bucket Name"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
