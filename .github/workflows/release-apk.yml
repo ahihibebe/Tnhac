@@ -5,11 +5,10 @@ on:
     branches:
       - main
       - master
-    paths-ignore:
-      - 'README.md'
-  push:
     tags:
       - 'v*'
+    paths-ignore:
+      - 'README.md'
   workflow_dispatch:
     inputs:
       version_tag:
@@ -139,7 +138,7 @@ jobs:
           echo "size_mb=${SIZE_MB}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release with APK
-        uses: softprops/action-gh-releases@v2
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "TNhac ${{ steps.meta.outputs.tag }} (Android APK)"
@@ -154,8 +153,13 @@ jobs:
             release-assets/TNhac-${{ steps.meta.outputs.tag }}.apk
 
       - name: Update README.md homepage with latest APK release link
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+          APK_SHA256: ${{ steps.sign.outputs.sha256 }}
+          APK_SIZE_MB: ${{ steps.sign.outputs.size_mb }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
           git fetch origin "$DEFAULT_BRANCH"
           git checkout -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
 
@@ -164,10 +168,10 @@ jobs:
           const readmePath = "README.md";
           let content = fs.existsSync(readmePath) ? fs.readFileSync(readmePath, "utf8") : "# TNhac\n\n<!-- APK_RELEASE_START -->\n<!-- APK_RELEASE_END -->\n";
           const repo = process.env.GITHUB_REPOSITORY;
-          const tag = "${{ steps.meta.outputs.tag }}";
-          const buildDate = "${{ steps.meta.outputs.build_date }}";
-          const sha256 = "${{ steps.sign.outputs.sha256 }}";
-          const sizeMb = "${{ steps.sign.outputs.size_mb }}";
+          const tag = process.env.RELEASE_TAG;
+          const buildDate = process.env.BUILD_DATE;
+          const sha256 = process.env.APK_SHA256;
+          const sizeMb = process.env.APK_SIZE_MB;
           const downloadLatest = `https://github.com/${repo}/releases/latest/download/TNhac-release.apk`;
           const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`;
           const block = [
@@ -195,6 +199,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git diff --quiet README.md; then
             git add README.md
-            git commit -m "chore: cập nhật link tải Release APK (${{ steps.meta.outputs.tag }}) [skip ci]"
+            git commit -m "chore: cập nhật link tải Release APK (${RELEASE_TAG}) [skip ci]"
             git push origin "HEAD:$DEFAULT_BRANCH"
           fi
