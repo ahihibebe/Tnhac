@@ -48,6 +48,14 @@ import type {
   VisualizerMode,
 } from './types/music';
 import { getServerBaseUrl, isCapacitorNative, readJsonResponse, resolveApiUrl } from './utils/api';
+import {
+  directB2SyncCatalog,
+  getDirectB2Status,
+  isDirectB2Configured,
+  loadCachedDirectB2Tracks,
+  resolveDirectB2TrackCoverUrl,
+  resolveDirectB2TrackStreamUrl,
+} from './utils/directB2';
 import { formatFileSize, formatTime } from './utils/format';
 import { filesToOfflineTracks, scanDirectoryWithPicker } from './utils/offlineScanner';
 
@@ -117,8 +125,11 @@ function loadSavedFavorites(): string[] {
 
 function resolveCoverUrl(track: Track | null): string {
   if (!track) return DEFAULT_COVER;
+  if (track.source === 'offline') return track.coverUrl || DEFAULT_COVER;
+  if (!getServerBaseUrl() && isDirectB2Configured() && track.source === 'b2') {
+    return resolveDirectB2TrackCoverUrl(track) || DEFAULT_COVER;
+  }
   if (track.coverUrl) return resolveApiUrl(track.coverUrl);
-  if (track.source === 'offline') return DEFAULT_COVER;
   return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/cover`);
 }
 
@@ -275,11 +286,37 @@ export default function App() {
       const sync = options?.sync ?? false;
       const silent = options?.silent ?? false;
 
+      if (!getServerBaseUrl() && isDirectB2Configured()) {
+        if (!silent) setLoadingTracks(true);
+        if (sync) setRefreshingOnline(true);
+        setTracksError('');
+        try {
+          const cached = loadCachedDirectB2Tracks();
+          if (cached.length > 0) {
+            applyServerTracks(cached, getDirectB2Status());
+          }
+          if (sync || cached.length === 0) {
+            const result = await directB2SyncCatalog();
+            applyServerTracks(result.tracks, result.b2Status);
+          }
+        } catch (err) {
+          if (!silent) {
+            setTracksError(
+              err instanceof Error ? err.message : 'Không thể đồng bộ trực tiếp Backblaze B2.'
+            );
+          }
+        } finally {
+          if (!silent) setLoadingTracks(false);
+          if (sync) setRefreshingOnline(false);
+        }
+        return;
+      }
+
       if (isCapacitorNative() && !getServerBaseUrl()) {
         if (!silent) {
           setLoadingTracks(false);
           setTracksError(
-            'Ứng dụng APK chưa cấu hình Địa chỉ máy chủ (Server URL). Vào Cài đặt → Quản trị để nhập URL máy chủ TNhac hoặc nghe nhạc offline.'
+            'Ứng dụng APK chưa cấu hình máy chủ hoặc Backblaze B2. Vào Quản trị để kết nối trực tiếp Backblaze B2 hoặc nghe nhạc offline.'
           );
         }
         return;
@@ -444,6 +481,10 @@ export default function App() {
   const getTrackAudioUrl = (track: Track): string => {
     if (track.source === 'offline' && track.localObjectUrl) {
       return track.localObjectUrl;
+    }
+    if (!getServerBaseUrl() && isDirectB2Configured() && track.source === 'b2') {
+      const directUrl = resolveDirectB2TrackStreamUrl(track);
+      if (directUrl) return directUrl;
     }
     return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
   };

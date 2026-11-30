@@ -2,6 +2,7 @@ import { Cloud, ImagePlus, Palette, RotateCcw, Server, Shield, X } from 'lucide-
 import { useState, type ChangeEvent } from 'react';
 import type { AppearanceSettings, B2ConfigStatus } from '../types/music';
 import {
+  diagnoseServerUrlHint,
   getServerBaseUrl,
   normalizeServerUrl,
   readJsonResponse,
@@ -79,6 +80,15 @@ export function AppearanceDrawer({
       setServerStatus({
         type: 'success',
         text: 'Đã xóa URL tùy chỉnh (dùng máy chủ mặc định cùng nguồn).',
+      });
+      return;
+    }
+
+    const hint = diagnoseServerUrlHint(trimmed);
+    if (hint) {
+      setServerStatus({
+        type: 'error',
+        text: hint,
       });
       return;
     }

@@ -113,3 +113,16 @@ export async function readJsonResponse<T = Record<string, unknown>>(res: Respons
     throw new Error('Phản hồi từ máy chủ không đúng định dạng JSON hợp lệ.');
   }
 }
+
+export function diagnoseServerUrlHint(rawUrl: string): string | null {
+  const lower = rawUrl.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.includes('backblazeb2.com')) {
+    return 'Địa chỉ bạn nhập là endpoint của Backblaze B2, không phải máy chủ TNhac. Hãy chuyển sang chế độ "Trực tiếp Backblaze B2" để nhập Key ID & Application Key.';
+  }
+  if (lower.includes('ais-dev-') || lower.includes('ais-pre-')) {
+    return 'URL xem trước AI Studio có lớp bảo vệ / không mở API công khai cho APK. Nếu không có máy chủ riêng, hãy chọn "Trực tiếp Backblaze B2" để APK kết nối thẳng tới kho nhạc B2 của bạn.';
+  }
+  return null;
+}
+
