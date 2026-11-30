@@ -1,0 +1,8 @@
+{
+  "name": "TTPod White — Trình Nghe Nhạc Cá Nhân",
+  "description": "Trình nghe nhạc cá nhân nền trắng phong cách TTPod với sóng nhạc thời gian thực, ảnh nền tùy chỉnh độ trong suốt và đồng bộ đám mây Backblaze B2.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
