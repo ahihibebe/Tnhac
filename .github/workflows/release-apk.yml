@@ -114,6 +114,8 @@ jobs:
           echo "build_date=$(date -u '+%Y-%m-%d %H:%M UTC')" >> "$GITHUB_OUTPUT"
 
       - name: Build web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.TNHAC_SERVER_URL || secrets.TNHAC_SERVER_URL }}
         run: npm run build
 
       - name: Prepare Capacitor Android project

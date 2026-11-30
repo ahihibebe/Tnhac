@@ -292,7 +292,25 @@ async function startServer() {
   // Ensure initial demo tracks exist on startup
   loadTracks();
 
+  // Global CORS for /api/* (supports Android APK / Capacitor WebView & Chromecast)
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // ---------------- Public Endpoints ----------------
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, service: 'tnhac' });
+  });
 
   app.get('/api/tracks', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -312,18 +330,6 @@ async function startServer() {
     const tracks = loadTracks();
     const b2Status = getPublicB2Status();
     res.json({ tracks, b2Status });
-  });
-
-  app.use(['/api/tracks/:id/cover', '/api/tracks/:id/stream'], (req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
   });
 
   app.get('/api/tracks/:id/cover', async (req: Request, res: Response) => {

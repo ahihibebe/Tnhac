@@ -1,6 +1,12 @@
-import { Cloud, ImagePlus, Palette, RotateCcw, Shield, X } from 'lucide-react';
+import { Cloud, ImagePlus, Palette, RotateCcw, Server, Shield, X } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
 import type { AppearanceSettings, B2ConfigStatus } from '../types/music';
+import {
+  getServerBaseUrl,
+  normalizeServerUrl,
+  readJsonResponse,
+  setServerBaseUrl,
+} from '../utils/api';
 
 interface AppearanceDrawerProps {
   open: boolean;
@@ -12,6 +18,7 @@ interface AppearanceDrawerProps {
   adminUsername: string | null;
   b2Status: B2ConfigStatus;
   onOpenAdmin: () => void;
+  onServerUrlChanged?: () => void;
 }
 
 const WALLPAPER_PRESETS = [
@@ -47,14 +54,76 @@ export function AppearanceDrawer({
   adminUsername,
   b2Status,
   onOpenAdmin,
+  onServerUrlChanged,
 }: AppearanceDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'admin'>('wallpaper');
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
   );
   const [uploadError, setUploadError] = useState('');
+  const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
+  const [serverTesting, setServerTesting] = useState(false);
+  const [serverStatus, setServerStatus] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   if (!open) return null;
+
+  const handleSaveAndTestServerUrl = async () => {
+    setServerStatus(null);
+    const trimmed = serverUrlInput.trim();
+    if (!trimmed) {
+      setServerBaseUrl('');
+      onServerUrlChanged?.();
+      setServerStatus({
+        type: 'success',
+        text: 'Đã xóa URL tùy chỉnh (dùng máy chủ mặc định cùng nguồn).',
+      });
+      return;
+    }
+
+    const normalized = normalizeServerUrl(trimmed);
+    if (!normalized) {
+      setServerStatus({
+        type: 'error',
+        text: 'Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-may-chu.com).',
+      });
+      return;
+    }
+
+    setServerTesting(true);
+    try {
+      const res = await fetch(`${normalized}/api/health`, { cache: 'no-store' });
+      const data = await readJsonResponse<{ ok?: boolean }>(res);
+      if (!res.ok || !data.ok) {
+        setServerStatus({
+          type: 'error',
+          text: 'Máy chủ phản hồi nhưng không đúng API của TNhac.',
+        });
+        return;
+      }
+      setServerBaseUrl(normalized);
+      setServerUrlInput(normalized);
+      onServerUrlChanged?.();
+      setServerStatus({
+        type: 'success',
+        text: `Đã kết nối và lưu máy chủ: ${normalized}`,
+      });
+    } catch (err) {
+      setServerBaseUrl(normalized);
+      setServerUrlInput(normalized);
+      setServerStatus({
+        type: 'error',
+        text:
+          err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
+            ? err.message
+            : 'Không thể kết nối tới địa chỉ này. Đã lưu URL để thử lại khi có mạng.',
+      });
+    } finally {
+      setServerTesting(false);
+    }
+  };
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     setUploadError('');
@@ -339,6 +408,42 @@ export function AppearanceDrawer({
                     </span>
                   </p>
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                  <Server className="w-4 h-4 text-sky-600" />
+                  <span>Địa chỉ máy chủ (cho ứng dụng APK / từ xa)</span>
+                </div>
+                <input
+                  type="url"
+                  value={serverUrlInput}
+                  onChange={(e) => setServerUrlInput(e.target.value)}
+                  placeholder="https://ten-may-chu-tnhac.com"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 focus:outline-none focus:border-sky-600"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">
+                    Để trống nếu chạy trực tiếp trên web máy chủ
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSaveAndTestServerUrl}
+                    disabled={serverTesting}
+                    className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
+                  >
+                    {serverTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra'}
+                  </button>
+                </div>
+                {serverStatus && (
+                  <p
+                    className={`text-xs font-medium ${
+                      serverStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
+                    }`}
+                  >
+                    {serverStatus.text}
+                  </p>
+                )}
               </div>
 
               <button

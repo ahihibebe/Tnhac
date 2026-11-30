@@ -47,6 +47,7 @@ import type {
   Track,
   VisualizerMode,
 } from './types/music';
+import { getServerBaseUrl, isCapacitorNative, readJsonResponse, resolveApiUrl } from './utils/api';
 import { formatFileSize, formatTime } from './utils/format';
 import { filesToOfflineTracks, scanDirectoryWithPicker } from './utils/offlineScanner';
 
@@ -116,9 +117,9 @@ function loadSavedFavorites(): string[] {
 
 function resolveCoverUrl(track: Track | null): string {
   if (!track) return DEFAULT_COVER;
-  if (track.coverUrl) return track.coverUrl;
+  if (track.coverUrl) return resolveApiUrl(track.coverUrl);
   if (track.source === 'offline') return DEFAULT_COVER;
-  return `/api/tracks/${encodeURIComponent(track.id)}/cover`;
+  return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/cover`);
 }
 
 function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
@@ -273,22 +274,43 @@ export default function App() {
     async (options?: { sync?: boolean; silent?: boolean }) => {
       const sync = options?.sync ?? false;
       const silent = options?.silent ?? false;
+
+      if (isCapacitorNative() && !getServerBaseUrl()) {
+        if (!silent) {
+          setLoadingTracks(false);
+          setTracksError(
+            'Ứng dụng APK chưa cấu hình Địa chỉ máy chủ (Server URL). Vào Cài đặt → Quản trị để nhập URL máy chủ TNhac hoặc nghe nhạc offline.'
+          );
+        }
+        return;
+      }
+
       if (!silent) setLoadingTracks(true);
       if (sync) setRefreshingOnline(true);
       setTracksError('');
       try {
-        const res = await fetch(`/api/tracks${sync ? '?sync=1' : ''}`, {
+        const res = await fetch(resolveApiUrl(`/api/tracks${sync ? '?sync=1' : ''}`), {
           cache: 'no-store',
         });
-        const data = await res.json();
+        const data = await readJsonResponse<{
+          tracks?: Track[];
+          b2Status?: B2ConfigStatus;
+          error?: string;
+        }>(res);
         if (!res.ok) {
           if (!silent) setTracksError(data.error || 'Không thể tải danh sách nhạc.');
           return;
         }
-        const list = Array.isArray(data.tracks) ? (data.tracks as Track[]) : [];
+        const list = Array.isArray(data.tracks) ? data.tracks : [];
         applyServerTracks(list, data.b2Status);
-      } catch {
-        if (!silent) setTracksError('Không thể kết nối máy chủ nhạc.');
+      } catch (err) {
+        if (!silent) {
+          setTracksError(
+            err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
+              ? err.message
+              : 'Không thể kết nối máy chủ nhạc.'
+          );
+        }
       } finally {
         if (!silent) setLoadingTracks(false);
         if (sync) setRefreshingOnline(false);
@@ -423,7 +445,7 @@ export default function App() {
     if (track.source === 'offline' && track.localObjectUrl) {
       return track.localObjectUrl;
     }
-    return `/api/tracks/${encodeURIComponent(track.id)}/stream`;
+    return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
   };
 
   const playTrack = useCallback(
@@ -1869,6 +1891,7 @@ export default function App() {
                 playTrack(track);
                 setActiveTab('player');
               }}
+              onServerUrlChanged={() => fetchTracks({ sync: true })}
             />
           )}
         </main>
@@ -2020,6 +2043,7 @@ export default function App() {
         adminUsername={adminUsername}
         b2Status={b2Status}
         onOpenAdmin={() => setActiveTab('admin')}
+        onServerUrlChanged={() => fetchTracks({ sync: true })}
       />
 
       {/* Chromecast TV Modal */}

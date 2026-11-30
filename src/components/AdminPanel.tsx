@@ -9,12 +9,21 @@ import {
   LogOut,
   Pencil,
   RefreshCw,
+  Server,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useState, type DragEvent, type FormEvent } from 'react';
 import type { B2ConfigStatus, Track } from '../types/music';
+import {
+  getServerBaseUrl,
+  isCapacitorNative,
+  normalizeServerUrl,
+  readJsonResponse,
+  resolveApiUrl,
+  setServerBaseUrl,
+} from '../utils/api';
 import { formatFileSize, formatTime } from '../utils/format';
 
 interface UploadQueueItem {
@@ -51,6 +60,7 @@ interface AdminPanelProps {
   onLogout: () => void;
   onTracksUpdated: (tracks: Track[], b2Status?: B2ConfigStatus) => void;
   onSelectTrackToPlay: (track: Track) => void;
+  onServerUrlChanged?: () => void;
 }
 
 export function AdminPanel({
@@ -63,8 +73,13 @@ export function AdminPanel({
   onLogout,
   onTracksUpdated,
   onSelectTrackToPlay,
+  onServerUrlChanged,
 }: AdminPanelProps) {
-  // Login state
+  // Server URL & Login state
+  const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
+  const [showServerConfig, setShowServerConfig] = useState(
+    () => isCapacitorNative() && !getServerBaseUrl()
+  );
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
@@ -122,22 +137,58 @@ export function AdminPanel({
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setLoginError('');
+
+    const trimmedInput = serverUrlInput.trim();
+    if (trimmedInput) {
+      const normalized = normalizeServerUrl(trimmedInput);
+      if (!normalized) {
+        setShowServerConfig(true);
+        setLoginError('Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-mien.com).');
+        return;
+      }
+      if (normalized !== getServerBaseUrl()) {
+        setServerBaseUrl(normalized);
+        setServerUrlInput(normalized);
+        onServerUrlChanged?.();
+      }
+    } else if (getServerBaseUrl()) {
+      setServerBaseUrl('');
+      onServerUrlChanged?.();
+    }
+
+    if (isCapacitorNative() && !getServerBaseUrl()) {
+      setShowServerConfig(true);
+      setLoginError(
+        'Ứng dụng APK chưa có Địa chỉ máy chủ (Server URL). Hãy nhập URL máy chủ TNhac đang chạy rồi thử lại.'
+      );
+      return;
+    }
+
     setLoginLoading(true);
     try {
-      const res = await fetch('/api/admin/login', {
+      const res = await fetch(resolveApiUrl('/api/admin/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonResponse<{
+        token?: string;
+        username?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.token) {
         setLoginError(data.error || 'Đăng nhập thất bại.');
         return;
       }
       setPassword('');
-      onLoginSuccess(data.token, data.username);
-    } catch {
-      setLoginError('Không thể kết nối máy chủ.');
+      onLoginSuccess(data.token, data.username || username.trim() || 'admin');
+      onServerUrlChanged?.();
+    } catch (err) {
+      setShowServerConfig(true);
+      const msg = err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
+        ? err.message
+        : 'Không thể kết nối máy chủ. Hãy kiểm tra mạng hoặc nhập Địa chỉ máy chủ TNhac (Server URL) bên trên.';
+      setLoginError(msg);
     } finally {
       setLoginLoading(false);
     }
@@ -148,7 +199,7 @@ export function AdminPanel({
     setFeedback(null);
     setB2Saving(true);
     try {
-      const res = await fetch('/api/admin/b2-config', {
+      const res = await fetch(resolveApiUrl('/api/admin/b2-config'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -156,7 +207,11 @@ export function AdminPanel({
         },
         body: JSON.stringify({ keyId, applicationKey, bucketName, bucketId }),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Lưu cấu hình B2 thất bại.' });
         return;
@@ -164,10 +219,13 @@ export function AdminPanel({
       setKeyId('');
       setApplicationKey('');
       onTracksUpdated(tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message });
+      setFeedback({ type: 'success', text: data.message || 'Đã lưu cấu hình Backblaze B2.' });
       setShowB2Config(false);
-    } catch {
-      setFeedback({ type: 'error', text: 'Lỗi kết nối khi lưu cấu hình Backblaze B2.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Lỗi kết nối khi lưu cấu hình Backblaze B2.',
+      });
     } finally {
       setB2Saving(false);
     }
@@ -177,18 +235,21 @@ export function AdminPanel({
     setFeedback(null);
     setB2Testing(true);
     try {
-      const res = await fetch('/api/admin/b2-test', {
+      const res = await fetch(resolveApiUrl('/api/admin/b2-test'), {
         method: 'POST',
         headers: authHeaders(),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{ message?: string; error?: string }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Kiểm tra kết nối thất bại.' });
         return;
       }
-      setFeedback({ type: 'success', text: data.message });
-    } catch {
-      setFeedback({ type: 'error', text: 'Lỗi mạng khi kiểm tra kết nối Backblaze B2.' });
+      setFeedback({ type: 'success', text: data.message || 'Kết nối Backblaze B2 thành công.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Lỗi mạng khi kiểm tra kết nối Backblaze B2.',
+      });
     } finally {
       setB2Testing(false);
     }
@@ -198,19 +259,27 @@ export function AdminPanel({
     setFeedback(null);
     setB2Syncing(true);
     try {
-      const res = await fetch('/api/admin/b2-sync', {
+      const res = await fetch(resolveApiUrl('/api/admin/b2-sync'), {
         method: 'POST',
         headers: authHeaders(),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{
+        tracks?: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Đồng bộ Backblaze B2 thất bại.' });
         return;
       }
-      onTracksUpdated(data.tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message });
-    } catch {
-      setFeedback({ type: 'error', text: 'Lỗi mạng khi đồng bộ Backblaze B2.' });
+      onTracksUpdated(data.tracks || tracks, data.b2Status);
+      setFeedback({ type: 'success', text: data.message || 'Đồng bộ Backblaze B2 thành công.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Lỗi mạng khi đồng bộ Backblaze B2.',
+      });
     } finally {
       setB2Syncing(false);
     }
@@ -340,12 +409,17 @@ export function AdminPanel({
           if (uploadAlbum.trim()) formData.append('album', uploadAlbum.trim());
         }
 
-        const res = await fetch('/api/tracks', {
+        const res = await fetch(resolveApiUrl('/api/tracks'), {
           method: 'POST',
           headers: authHeaders(),
           body: formData,
         });
-        const data = await res.json();
+        const data = await readJsonResponse<{
+          tracks: Track[];
+          b2Status?: B2ConfigStatus;
+          message?: string;
+          error?: string;
+        }>(res);
         if (!res.ok) {
           failCount += 1;
           setUploadQueue((prev) =>
@@ -419,7 +493,7 @@ export function AdminPanel({
     setSavingEdit(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/tracks/${encodeURIComponent(editingTrack.id)}`, {
+      const res = await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(editingTrack.id)}`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -434,14 +508,19 @@ export function AdminPanel({
           lyrics: editLyrics,
         }),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{
+        tracks: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Cập nhật bài hát thất bại.' });
         return;
       }
       onTracksUpdated(data.tracks, data.b2Status);
       setEditingTrack(null);
-      setFeedback({ type: 'success', text: data.message });
+      setFeedback({ type: 'success', text: data.message || 'Đã cập nhật bài hát.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi cập nhật bài hát.' });
     } finally {
@@ -454,18 +533,27 @@ export function AdminPanel({
     setDetectingCover(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/tracks/${encodeURIComponent(editingTrack.id)}/detect-cover`, {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      const data = await res.json();
+      const res = await fetch(
+        resolveApiUrl(`/api/tracks/${encodeURIComponent(editingTrack.id)}/detect-cover`),
+        {
+          method: 'POST',
+          headers: authHeaders(),
+        }
+      );
+      const data = await readJsonResponse<{
+        coverUrl?: string;
+        tracks: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Tự nhận cover thất bại.' });
         return;
       }
       setEditCoverUrl(data.coverUrl || '');
       onTracksUpdated(data.tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message });
+      setFeedback({ type: 'success', text: data.message || 'Đã nhận diện cover.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi tự nhận cover.' });
     } finally {
@@ -477,18 +565,23 @@ export function AdminPanel({
     setBusyTrackId(track.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/tracks/${encodeURIComponent(track.id)}`, {
+      const res = await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}`), {
         method: 'DELETE',
         headers: authHeaders(),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{
+        tracks: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Xóa bài hát thất bại.' });
         return;
       }
       onTracksUpdated(data.tracks, data.b2Status);
       if (editingTrack?.id === track.id) setEditingTrack(null);
-      setFeedback({ type: 'success', text: data.message });
+      setFeedback({ type: 'success', text: data.message || 'Đã xóa bài hát.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi xóa bài hát.' });
     } finally {
@@ -500,17 +593,22 @@ export function AdminPanel({
     setBusyTrackId(track.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/tracks/${encodeURIComponent(track.id)}/push-b2`, {
+      const res = await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/push-b2`), {
         method: 'POST',
         headers: authHeaders(),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{
+        tracks: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Đẩy bài hát lên Backblaze B2 thất bại.' });
         return;
       }
       onTracksUpdated(data.tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message });
+      setFeedback({ type: 'success', text: data.message || 'Đã đẩy bài hát lên Backblaze B2.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi đẩy tệp lên Backblaze B2.' });
     } finally {
@@ -523,7 +621,7 @@ export function AdminPanel({
     setChangingPass(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/admin/change-password', {
+      const res = await fetch(resolveApiUrl('/api/admin/change-password'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -531,14 +629,14 @@ export function AdminPanel({
         },
         body: JSON.stringify({ newPassword: newAdminPassword }),
       });
-      const data = await res.json();
+      const data = await readJsonResponse<{ message?: string; error?: string }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Đổi mật khẩu thất bại.' });
         return;
       }
       setNewAdminPassword('');
       setShowPassForm(false);
-      setFeedback({ type: 'success', text: data.message });
+      setFeedback({ type: 'success', text: data.message || 'Đã cập nhật mật khẩu quản trị.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi đổi mật khẩu.' });
     } finally {
@@ -561,6 +659,25 @@ export function AdminPanel({
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
+            {showServerConfig && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-2">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-sky-900">
+                  <Server className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Địa chỉ máy chủ TNhac (Server URL)</span>
+                </label>
+                <input
+                  type="url"
+                  value={serverUrlInput}
+                  onChange={(e) => setServerUrlInput(e.target.value)}
+                  placeholder="https://ten-may-chu-cua-ban.com"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-sky-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+                />
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Dùng khi mở từ ứng dụng APK trên điện thoại. Để trống nếu đang truy cập trực tiếp trên web của máy chủ.
+                </p>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Tên đăng nhập
@@ -589,7 +706,7 @@ export function AdminPanel({
             </div>
 
             {loginError && (
-              <p className="text-xs font-medium text-red-600">{loginError}</p>
+              <p className="text-xs font-medium text-red-600 leading-relaxed">{loginError}</p>
             )}
 
             <button
@@ -599,6 +716,19 @@ export function AdminPanel({
             >
               {loginLoading ? 'Đang xác thực...' : 'Đăng nhập quản trị'}
             </button>
+
+            <div className="pt-1 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowServerConfig((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-sky-700 transition-colors"
+              >
+                <Server className="w-3.5 h-3.5" />
+                <span>
+                  {showServerConfig ? 'Ẩn cấu hình máy chủ' : 'Cấu hình địa chỉ máy chủ'}
+                </span>
+              </button>
+            </div>
           </form>
         </div>
       </div>
@@ -1098,10 +1228,10 @@ export function AdminPanel({
                       className="min-w-0 flex-1 flex items-center gap-3 text-left"
                     >
                       <img
-                        src={
+                        src={resolveApiUrl(
                           track.coverUrl ||
-                          `/api/tracks/${encodeURIComponent(track.id)}/cover`
-                        }
+                            `/api/tracks/${encodeURIComponent(track.id)}/cover`
+                        )}
                         alt={track.title}
                         referrerPolicy="no-referrer"
                         onError={(e) => {
