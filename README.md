@@ -3,12 +3,12 @@
 <!-- APK_RELEASE_START -->
 ## 📦 Tải ứng dụng Android (Release APK)
 
-[![Tải APK Mới Nhất](https://img.shields.io/badge/Download_APK-v1.0.0.9-0284c7?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ahihibebe/Tnhac/releases/latest/download/TNhac-release.apk) [![GitHub Release](https://img.shields.io/github/v/release/ahihibebe/Tnhac?style=for-the-badge&color=0f172a)](https://github.com/ahihibebe/Tnhac/releases/tag/v1.0.0.9)
+[![Tải APK Mới Nhất](https://img.shields.io/badge/Download_APK-v1.0.0.10-0284c7?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ahihibebe/Tnhac/releases/latest/download/TNhac-release.apk) [![GitHub Release](https://img.shields.io/github/v/release/ahihibebe/Tnhac?style=for-the-badge&color=0f172a)](https://github.com/ahihibebe/Tnhac/releases/tag/v1.0.0.10)
 
-- **Phiên bản mới nhất:** [v1.0.0.9](https://github.com/ahihibebe/Tnhac/releases/tag/v1.0.0.9)
+- **Phiên bản mới nhất:** [v1.0.0.10](https://github.com/ahihibebe/Tnhac/releases/tag/v1.0.0.10)
 - **Tải trực tiếp APK:** [TNhac-release.apk](https://github.com/ahihibebe/Tnhac/releases/latest/download/TNhac-release.apk) (~6 MB)
-- **Cập nhật tự động:** 2026-11-30 17:13 UTC
-- **SHA-256:** `c0490edb065bee3e4c9004d5a90742d9a1932893de478712f815bffd8f9c1cd1`
+- **Cập nhật tự động:** 2026-11-30 17:32 UTC
+- **SHA-256:** `748a06211763b75895b7c2175c546c172b08d49d600d51e91e7fecbedd31866d`
 <!-- APK_RELEASE_END -->
 
 ---
