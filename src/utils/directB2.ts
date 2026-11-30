@@ -376,6 +376,28 @@ export async function authorizeDirectB2(rawCreds: DirectB2Credentials): Promise<
   return cachedDirectSession;
 }
 
+export function hasValidDirectB2Session(): boolean {
+  const creds = loadDirectB2Credentials();
+  if (!creds || !cachedDirectSession) return false;
+  return (
+    cachedDirectSession.configHash === hashCreds(creds) &&
+    Date.now() < cachedDirectSession.expiresAt
+  );
+}
+
+export function invalidateDirectB2Session(): void {
+  cachedDirectSession = null;
+}
+
+export async function ensureDirectB2Session(forceRefresh = false): Promise<DirectB2Session | null> {
+  const creds = loadDirectB2Credentials();
+  if (!creds) return null;
+  if (forceRefresh) {
+    cachedDirectSession = null;
+  }
+  return authorizeDirectB2(creds);
+}
+
 async function resolveDirectBucket(creds: DirectB2Credentials): Promise<{
   session: DirectB2Session;
   bucketId: string;

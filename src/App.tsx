@@ -50,14 +50,20 @@ import type {
 import { getServerBaseUrl, isCapacitorNative, readJsonResponse, resolveApiUrl } from './utils/api';
 import {
   directB2SyncCatalog,
+  ensureDirectB2Session,
   getDirectB2Status,
+  hasValidDirectB2Session,
   isDirectB2Configured,
   loadCachedDirectB2Tracks,
   resolveDirectB2TrackCoverUrl,
   resolveDirectB2TrackStreamUrl,
 } from './utils/directB2';
 import { formatFileSize, formatTime } from './utils/format';
-import { filesToOfflineTracks, scanDirectoryWithPicker } from './utils/offlineScanner';
+import {
+  filesToOfflineTracks,
+  scanAllOfflineMusicNative,
+  scanDirectoryWithPicker,
+} from './utils/offlineScanner';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
 type QueueFilter = 'all' | 'online' | 'offline' | 'favorites';
@@ -207,13 +213,21 @@ export default function App() {
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
 
-  // Audio + Web Audio API refs
+  // Audio + Web Audio API refs (audioRef = CORS/WebAudio EQ, plainAudioRef = direct remote streams without CORS)
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const plainAudioRef = useRef<HTMLAudioElement | null>(null);
+  const usePlainAudioRef = useRef(false);
+  const retriedTrackIdsRef = useRef<Set<string>>(new Set());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const eqNodesRef = useRef<BiquadFilterNode[]>([]);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const [analyserState, setAnalyserState] = useState<AnalyserNode | null>(null);
+
+  const getActiveAudioEl = useCallback(
+    () => (usePlainAudioRef.current ? plainAudioRef.current : audioRef.current),
+    []
+  );
 
   // Chromecast Wi-Fi TV integration
   const chromecast = useChromecast(audioRef);
@@ -243,7 +257,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       offlineTracks.forEach((t) => {
-        if (t.localObjectUrl) URL.revokeObjectURL(t.localObjectUrl);
+        if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
         if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
       });
     };
@@ -268,11 +282,12 @@ export default function App() {
       if (stillInOnline || stillInOffline) {
         return prevId;
       }
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-        audioRef.current.load();
-      }
+      [audioRef.current, plainAudioRef.current].forEach((el) => {
+        if (!el) return;
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      });
       setIsPlaying(false);
       setCurrentTime(0);
       setDuration(0);
@@ -298,6 +313,8 @@ export default function App() {
           if (sync || cached.length === 0) {
             const result = await directB2SyncCatalog();
             applyServerTracks(result.tracks, result.b2Status);
+          } else if (!hasValidDirectB2Session()) {
+            await ensureDirectB2Session();
           }
         } catch (err) {
           if (!silent) {
@@ -457,13 +474,19 @@ export default function App() {
   // Keep background audio graph alive across tab/screen-lock transitions
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (audioRef.current && !audioRef.current.paused && audioCtxRef.current?.state === 'suspended') {
+      const activeEl = getActiveAudioEl();
+      if (
+        !usePlainAudioRef.current &&
+        activeEl &&
+        !activeEl.paused &&
+        audioCtxRef.current?.state === 'suspended'
+      ) {
         audioCtxRef.current.resume().catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, []);
+  }, [getActiveAudioEl]);
 
   useEffect(() => {
     const gains = EQ_PRESETS[eqPreset].gains;
@@ -473,57 +496,139 @@ export default function App() {
   }, [eqPreset]);
 
   useEffect(() => {
-    if (!audioRef.current) return;
-    audioRef.current.volume = volume;
-    audioRef.current.muted = muted;
+    [audioRef.current, plainAudioRef.current].forEach((el) => {
+      if (!el) return;
+      el.volume = volume;
+      el.muted = muted;
+    });
   }, [volume, muted]);
 
-  const getTrackAudioUrl = (track: Track): string => {
+  const isDirectB2Active = () => !getServerBaseUrl() && isDirectB2Configured();
+
+  const shouldUsePlainAudio = useCallback((track: Track, streamUrl: string): boolean => {
+    if (!streamUrl) return false;
+    if (track.source === 'offline') return false;
+    if (isDirectB2Active() && track.source === 'b2') return true;
+    if (streamUrl.startsWith('http://') || streamUrl.startsWith('https://')) {
+      if (streamUrl.startsWith(window.location.origin)) return false;
+      const serverBase = getServerBaseUrl();
+      if (serverBase && streamUrl.startsWith(serverBase)) return false;
+      return true;
+    }
+    return false;
+  }, []);
+
+  const getTrackAudioUrl = useCallback((track: Track): string => {
     if (track.source === 'offline' && track.localObjectUrl) {
       return track.localObjectUrl;
     }
-    if (!getServerBaseUrl() && isDirectB2Configured() && track.source === 'b2') {
-      const directUrl = resolveDirectB2TrackStreamUrl(track);
-      if (directUrl) return directUrl;
+    if (isDirectB2Active() && track.source === 'b2') {
+      return resolveDirectB2TrackStreamUrl(track);
     }
     return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
-  };
+  }, []);
+
+  const startPlaybackWithUrl = useCallback(
+    (track: Track, streamUrl: string, forcePlain = false) => {
+      if (!streamUrl) {
+        setIsPlaying(false);
+        setAudioError(
+          track.source === 'b2'
+            ? 'Phiên Backblaze B2 chưa sẵn sàng hoặc đã hết hạn. Hãy thử phát lại.'
+            : 'Không tìm thấy đường dẫn phát nhạc hợp lệ.'
+        );
+        return;
+      }
+
+      const usePlain = forcePlain || shouldUsePlainAudio(track, streamUrl);
+      usePlainAudioRef.current = usePlain;
+
+      const targetEl = usePlain ? plainAudioRef.current : audioRef.current;
+      const inactiveEl = usePlain ? audioRef.current : plainAudioRef.current;
+
+      if (inactiveEl && !inactiveEl.paused) {
+        inactiveEl.pause();
+      }
+      if (inactiveEl?.getAttribute('src')) {
+        inactiveEl.removeAttribute('src');
+        inactiveEl.load();
+      }
+
+      if (!targetEl) return;
+
+      if (!usePlain) {
+        ensureAudioGraph();
+      }
+      targetEl.volume = volume;
+      targetEl.muted = muted;
+
+      if (targetEl.getAttribute('src') !== streamUrl) {
+        targetEl.src = streamUrl;
+      }
+
+      targetEl
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          setAudioError('');
+        })
+        .catch((err: unknown) => {
+          setIsPlaying(false);
+          const errName = err instanceof DOMException ? err.name : '';
+          if (errName === 'NotAllowedError') {
+            setAudioError('Thiết bị tạm chặn phát tự động — hãy bấm nút Phát để bắt đầu.');
+          } else {
+            setAudioError(
+              'Không thể phát luồng âm thanh này. Kiểm tra lại kết nối mạng hoặc tệp nhạc.'
+            );
+          }
+        });
+    },
+    [ensureAudioGraph, muted, shouldUsePlainAudio, volume]
+  );
 
   const playTrack = useCallback(
     (track: Track) => {
       setAudioError('');
       setCurrentTrackId(track.id);
-      const audioEl = audioRef.current;
+      retriedTrackIdsRef.current.delete(track.id);
 
       if (chromecast.castConnected) {
-        audioEl?.pause();
-        const streamUrl = getTrackAudioUrl(track);
-        const coverUrl = resolveCoverUrl(track);
-        chromecast.loadTrackToCast(track, streamUrl, coverUrl).then((ok) => {
+        [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
+        const prepareCast = async () => {
+          if (isDirectB2Active() && track.source === 'b2' && !hasValidDirectB2Session()) {
+            await ensureDirectB2Session();
+          }
+          const streamUrl = getTrackAudioUrl(track);
+          const coverUrl = resolveCoverUrl(track);
+          const ok = await chromecast.loadTrackToCast(track, streamUrl, coverUrl);
           if (!ok && track.source === 'offline') {
             setCastModalOpen(true);
           }
-        });
+        };
+        prepareCast().catch(() => {});
         return;
       }
 
-      if (!audioEl) return;
-
-      ensureAudioGraph();
-      const streamUrl = getTrackAudioUrl(track);
-      if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
-        audioEl.src = streamUrl;
+      if (isDirectB2Active() && track.source === 'b2' && !hasValidDirectB2Session()) {
+        ensureDirectB2Session()
+          .then(() => {
+            const freshUrl = getTrackAudioUrl(track);
+            startPlaybackWithUrl(track, freshUrl, true);
+          })
+          .catch((err) => {
+            setIsPlaying(false);
+            setAudioError(
+              err instanceof Error ? err.message : 'Không thể xác thực lại phiên Backblaze B2.'
+            );
+          });
+        return;
       }
-      audioEl
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-        })
-        .catch(() => {
-          setIsPlaying(false);
-        });
+
+      const streamUrl = getTrackAudioUrl(track);
+      startPlaybackWithUrl(track, streamUrl);
     },
-    [chromecast, ensureAudioGraph]
+    [chromecast, getTrackAudioUrl, startPlaybackWithUrl]
   );
 
   // When a Chromecast TV session connects, forward current online track to the TV
@@ -533,7 +638,7 @@ export default function App() {
     prevCastConnectedRef.current = chromecast.castConnected;
 
     if (justConnected && currentTrack) {
-      audioRef.current?.pause();
+      [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
       setIsPlaying(false);
       chromecast
         .loadTrackToCast(currentTrack, getTrackAudioUrl(currentTrack), resolveCoverUrl(currentTrack))
@@ -543,27 +648,41 @@ export default function App() {
           }
         });
     }
-  }, [chromecast, currentTrack]);
+  }, [chromecast, currentTrack, getTrackAudioUrl]);
 
   useEffect(() => {
-    const audioEl = audioRef.current;
-    if (!audioEl) return;
     if (!currentTrack) {
-      audioEl.pause();
-      audioEl.removeAttribute('src');
-      audioEl.load();
+      [audioRef.current, plainAudioRef.current].forEach((el) => {
+        if (!el) return;
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      });
       setIsPlaying(false);
       setCurrentTime(0);
       setDuration(0);
       return;
     }
+
     const streamUrl = getTrackAudioUrl(currentTrack);
-    if (!audioEl.src || (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl))) {
-      audioEl.src = streamUrl;
+    if (!streamUrl) return;
+    const usePlain = shouldUsePlainAudio(currentTrack, streamUrl);
+    usePlainAudioRef.current = usePlain;
+    const targetEl = usePlain ? plainAudioRef.current : audioRef.current;
+    const inactiveEl = usePlain ? audioRef.current : plainAudioRef.current;
+
+    if (inactiveEl && inactiveEl.getAttribute('src')) {
+      inactiveEl.pause();
+      inactiveEl.removeAttribute('src');
+      inactiveEl.load();
+    }
+
+    if (targetEl && targetEl.getAttribute('src') !== streamUrl) {
+      targetEl.src = streamUrl;
       setCurrentTime(0);
       setDuration(currentTrack.duration || 0);
     }
-  }, [currentTrack]);
+  }, [currentTrack, getTrackAudioUrl, shouldUsePlainAudio]);
 
   const togglePlayPause = useCallback(() => {
     if (chromecast.castConnected) {
@@ -571,28 +690,36 @@ export default function App() {
       return;
     }
 
-    const audioEl = audioRef.current;
-    if (!audioEl || !currentTrack) return;
+    if (!currentTrack) return;
     setAudioError('');
-    ensureAudioGraph();
 
-    if (audioEl.paused) {
-      const streamUrl = getTrackAudioUrl(currentTrack);
-      if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
-        audioEl.src = streamUrl;
-      }
-      audioEl
-        .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => {
-          setAudioError('Trình duyệt chặn phát tự động hoặc luồng âm thanh gặp sự cố.');
+    if (isDirectB2Active() && currentTrack.source === 'b2' && !hasValidDirectB2Session()) {
+      ensureDirectB2Session()
+        .then(() => {
+          const freshUrl = getTrackAudioUrl(currentTrack);
+          startPlaybackWithUrl(currentTrack, freshUrl, true);
+        })
+        .catch((err) => {
           setIsPlaying(false);
+          setAudioError(
+            err instanceof Error ? err.message : 'Không thể xác thực lại Backblaze B2.'
+          );
         });
+      return;
+    }
+
+    const streamUrl = getTrackAudioUrl(currentTrack);
+    const usePlain = shouldUsePlainAudio(currentTrack, streamUrl);
+    const activeEl = usePlain ? plainAudioRef.current : audioRef.current;
+    if (!activeEl) return;
+
+    if (activeEl.paused) {
+      startPlaybackWithUrl(currentTrack, streamUrl, usePlain);
     } else {
-      audioEl.pause();
+      activeEl.pause();
       setIsPlaying(false);
     }
-  }, [chromecast, currentTrack, ensureAudioGraph]);
+  }, [chromecast, currentTrack, getTrackAudioUrl, shouldUsePlainAudio, startPlaybackWithUrl]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -609,7 +736,7 @@ export default function App() {
 
   const handlePrev = useCallback(() => {
     if (allTracks.length === 0) return;
-    const audioEl = audioRef.current;
+    const audioEl = getActiveAudioEl();
     if (audioEl && audioEl.currentTime > 3) {
       audioEl.currentTime = 0;
       return;
@@ -617,14 +744,17 @@ export default function App() {
     const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
     const prevIdx = idx <= 0 ? allTracks.length - 1 : idx - 1;
     playTrack(allTracks[prevIdx]);
-  }, [allTracks, currentTrack, playTrack]);
+  }, [allTracks, currentTrack, getActiveAudioEl, playTrack]);
 
-  const handleSeek = useCallback((timeSec: number) => {
-    const audioEl = audioRef.current;
-    if (!audioEl) return;
-    audioEl.currentTime = timeSec;
-    setCurrentTime(timeSec);
-  }, []);
+  const handleSeek = useCallback(
+    (timeSec: number) => {
+      const audioEl = getActiveAudioEl();
+      if (!audioEl) return;
+      audioEl.currentTime = timeSec;
+      setCurrentTime(timeSec);
+    },
+    [getActiveAudioEl]
+  );
 
   const effectiveIsPlaying = chromecast.castConnected ? chromecast.castPlaying : isPlaying;
 
@@ -795,15 +925,33 @@ export default function App() {
     setOfflineMessage('');
     setScanningOffline(true);
     try {
+      if (isCapacitorNative()) {
+        const res = await scanAllOfflineMusicNative();
+        const label =
+          res.downloadsCount > 0
+            ? `toàn bộ máy (${res.downloadsCount} bài trong Download)`
+            : 'toàn bộ bộ nhớ thiết bị';
+        mergeOfflineTracks(res.tracks, label);
+        return;
+      }
+
       const { tracks: scanned, folderName } = await scanDirectoryWithPicker();
       mergeOfflineTracks(scanned, folderName);
     } catch (err) {
-      // If user canceled directory picker, do nothing
       if (err instanceof DOMException && err.name === 'AbortError') {
         setScanningOffline(false);
         return;
       }
-      // Fallback for iframe / Safari / mobile where showDirectoryPicker is restricted
+      if (isCapacitorNative()) {
+        const msg = err instanceof Error ? err.message : '';
+        setOfflineMessage(
+          msg && !/NATIVE_ONLY|UNIMPLEMENTED/i.test(msg)
+            ? msg
+            : 'Không thể quét tự động bộ nhớ. Hãy cấp quyền Âm thanh/Bộ nhớ cho TNhac hoặc bấm "Chọn tệp nhạc".'
+        );
+        return;
+      }
+      // Fallback for iframe / Safari / mobile browsers where showDirectoryPicker is restricted
       folderInputRef.current?.click();
     } finally {
       setScanningOffline(false);
@@ -844,7 +992,7 @@ export default function App() {
 
   const handleClearOffline = () => {
     offlineTracks.forEach((t) => {
-      if (t.localObjectUrl) URL.revokeObjectURL(t.localObjectUrl);
+      if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
       if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
     });
     setOfflineTracks([]);
@@ -892,23 +1040,32 @@ export default function App() {
         </div>
       )}
 
-      {/* Hidden HTML5 Audio Element (playsInline + background media sync) */}
+      {/* Hidden HTML5 Audio Elements: CORS/WebAudio element + CORS-free Direct B2 element */}
       <audio
         ref={audioRef}
         playsInline
         crossOrigin="anonymous"
         preload="metadata"
         onPlay={() => {
+          if (usePlainAudioRef.current) return;
           ensureAudioGraph();
           setIsPlaying(true);
         }}
-        onPause={() => setIsPlaying(false)}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onPause={() => {
+          if (usePlainAudioRef.current) return;
+          setIsPlaying(false);
+        }}
+        onTimeUpdate={(e) => {
+          if (usePlainAudioRef.current) return;
+          setCurrentTime(e.currentTarget.currentTime);
+        }}
         onLoadedMetadata={(e) => {
+          if (usePlainAudioRef.current) return;
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onEnded={() => {
+          if (usePlainAudioRef.current) return;
           if (repeatMode === 'one' && audioRef.current) {
             audioRef.current.currentTime = 0;
             audioRef.current.play().catch(() => {});
@@ -923,7 +1080,95 @@ export default function App() {
           }
           handleNext();
         }}
-        onError={() => {
+        onError={(e) => {
+          if (usePlainAudioRef.current || !e.currentTarget.getAttribute('src')) return;
+          if (
+            currentTrack &&
+            currentTrack.source === 'offline' &&
+            currentTrack.fallbackObjectUrl &&
+            e.currentTarget.getAttribute('src') !== currentTrack.fallbackObjectUrl
+          ) {
+            startPlaybackWithUrl(currentTrack, currentTrack.fallbackObjectUrl, false);
+            return;
+          }
+          const curSrc = e.currentTarget.getAttribute('src') || '';
+          if (
+            currentTrack &&
+            (curSrc.startsWith('http://') || curSrc.startsWith('https://')) &&
+            !retriedTrackIdsRef.current.has(currentTrack.id)
+          ) {
+            retriedTrackIdsRef.current.add(currentTrack.id);
+            startPlaybackWithUrl(currentTrack, curSrc, true);
+            return;
+          }
+          setIsPlaying(false);
+          setAudioError(
+            'Không thể phát bài hát này. Hãy kiểm tra lại quyền truy cập tệp hoặc kết nối mạng.'
+          );
+        }}
+      />
+
+      <audio
+        ref={plainAudioRef}
+        playsInline
+        preload="metadata"
+        onPlay={() => {
+          if (!usePlainAudioRef.current) return;
+          setIsPlaying(true);
+        }}
+        onPause={() => {
+          if (!usePlainAudioRef.current) return;
+          setIsPlaying(false);
+        }}
+        onTimeUpdate={(e) => {
+          if (!usePlainAudioRef.current) return;
+          setCurrentTime(e.currentTarget.currentTime);
+        }}
+        onLoadedMetadata={(e) => {
+          if (!usePlainAudioRef.current) return;
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onEnded={() => {
+          if (!usePlainAudioRef.current) return;
+          if (repeatMode === 'one' && plainAudioRef.current) {
+            plainAudioRef.current.currentTime = 0;
+            plainAudioRef.current.play().catch(() => {});
+            return;
+          }
+          if (repeatMode === 'off') {
+            const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
+            if (idx === allTracks.length - 1 && !shuffle) {
+              setIsPlaying(false);
+              return;
+            }
+          }
+          handleNext();
+        }}
+        onError={(e) => {
+          if (!usePlainAudioRef.current || !e.currentTarget.getAttribute('src')) return;
+          if (
+            currentTrack &&
+            isDirectB2Active() &&
+            currentTrack.source === 'b2' &&
+            !retriedTrackIdsRef.current.has(currentTrack.id)
+          ) {
+            retriedTrackIdsRef.current.add(currentTrack.id);
+            ensureDirectB2Session(true)
+              .then(() => {
+                const freshUrl = getTrackAudioUrl(currentTrack);
+                if (freshUrl) {
+                  startPlaybackWithUrl(currentTrack, freshUrl, true);
+                }
+              })
+              .catch(() => {
+                setIsPlaying(false);
+                setAudioError(
+                  'Không thể tải luồng âm thanh từ Backblaze B2. Hãy kiểm tra lại mạng hoặc đồng bộ lại danh sách.'
+                );
+              });
+            return;
+          }
           setIsPlaying(false);
           setAudioError(
             'Không thể phát bài hát này. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.'
@@ -1608,7 +1853,7 @@ export default function App() {
                       </p>
                       <p className="text-xs text-slate-500">
                         {offlineMessage ||
-                          'Chọn thư mục Download hoặc các tệp MP3, FLAC, WAV trên thiết bị để phát trực tiếp không cần tải lên mạng.'}
+                          'Quét toàn bộ thư mục Download, Music và các thư mục nhạc trên thiết bị để phát ngay không cần mạng.'}
                       </p>
                     </div>
 
@@ -1621,7 +1866,11 @@ export default function App() {
                       >
                         <FolderSearch className="w-3.5 h-3.5" />
                         <span>
-                          {scanningOffline ? 'Đang quét...' : 'Quét thư mục Download'}
+                          {scanningOffline
+                            ? 'Đang quét...'
+                            : isCapacitorNative()
+                              ? 'Quét tất cả nhạc (cả Download)'
+                              : 'Quét thư mục Download'}
                         </span>
                       </button>
 
@@ -1745,7 +1994,7 @@ export default function App() {
                     <h1 className="text-xl font-bold text-slate-900">Nhạc offline trên máy</h1>
                     <p className="text-xs text-slate-500 mt-0.5">
                       {offlineMessage ||
-                        `${offlineTracks.length} bài hát · Quét trực tiếp thư mục Download hoặc tệp nhạc trên thiết bị`}
+                        `${offlineTracks.length} bài hát · Quét tất cả nhạc trên thiết bị (bao gồm thư mục Download, Music)`}
                     </p>
                   </div>
 
@@ -1757,7 +2006,13 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                     >
                       <FolderSearch className="w-3.5 h-3.5" />
-                      <span>{scanningOffline ? 'Đang quét...' : 'Quét thư mục Download'}</span>
+                      <span>
+                        {scanningOffline
+                          ? 'Đang quét...'
+                          : isCapacitorNative()
+                            ? 'Quét tất cả nhạc (cả Download)'
+                            : 'Quét thư mục Download'}
+                      </span>
                     </button>
 
                     <button

@@ -1,6 +1,34 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { Track } from '../types/music';
 
 const AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
+const IGNORED_DIRS = new Set(['android', '.thumbnails', '.trash', '.git', 'node_modules']);
+
+interface NativeOfflineTrackItem {
+  id: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  duration?: number;
+  format?: string;
+  fileName: string;
+  fileSize?: number;
+  filePath?: string;
+  contentUri?: string;
+  coverUri?: string;
+  folderName?: string;
+  createdAt?: number;
+}
+
+interface OfflineMusicPluginInterface {
+  scanAllAudio(): Promise<{
+    tracks: NativeOfflineTrackItem[];
+    totalCount?: number;
+    downloadsCount?: number;
+  }>;
+}
+
+const OfflineMusicPlugin = registerPlugin<OfflineMusicPluginInterface>('OfflineMusic');
 
 export function isAudioFile(fileName: string): boolean {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
@@ -40,7 +68,6 @@ async function extractBrowserId3Cover(file: File): Promise<string | undefined> {
     const bytes = new Uint8Array(buf);
     if (bytes.length < 10) return undefined;
 
-    // Check ID3v2 header
     if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
       const version = bytes[3];
       const tagSize =
@@ -78,7 +105,7 @@ async function extractBrowserId3Cover(file: File): Promise<string | undefined> {
           const encoding = payload[0];
           const mimeEnd = payload.indexOf(0, 1);
           if (mimeEnd > 0) {
-            let p = mimeEnd + 2; // skip null + picType
+            let p = mimeEnd + 2;
             if (encoding === 1 || encoding === 2) {
               while (p + 1 < payload.length) {
                 if (payload[p] === 0 && payload[p + 1] === 0) {
@@ -128,43 +155,64 @@ function probeAudioDuration(objectUrl: string): Promise<number> {
   });
 }
 
-export async function filesToOfflineTracks(files: File[], folderLabel = 'Thư mục trên máy'): Promise<Track[]> {
+function extractFolderLabel(file: File, fallbackLabel: string): string {
+  const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+  if (rel && rel.includes('/')) {
+    const parts = rel.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.slice(0, -1).join('/');
+    }
+  }
+  return fallbackLabel;
+}
+
+async function fileToTrack(file: File, folderLabel: string): Promise<Track> {
+  const objectUrl = URL.createObjectURL(file);
+  const { title, artist } = parseNameAndArtist(file.name);
+  const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
+  const [coverUrl, duration] = await Promise.all([
+    extractBrowserId3Cover(file),
+    probeAudioDuration(objectUrl),
+  ]);
+
+  let bitrateKbps: number | undefined;
+  if (duration > 0 && file.size > 0) {
+    bitrateKbps = Math.round((file.size * 8) / (duration * 1000));
+  } else if (/320/.test(file.name)) {
+    bitrateKbps = 320;
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id: `offline-${crypto.randomUUID().slice(0, 8)}`,
+    title,
+    artist,
+    album: extractFolderLabel(file, folderLabel),
+    duration,
+    format: ext,
+    fileName: file.name,
+    fileSize: file.size,
+    source: 'offline',
+    localObjectUrl: objectUrl,
+    bitrateKbps,
+    coverUrl,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function filesToOfflineTracks(
+  files: File[],
+  folderLabel = 'Thư mục trên máy'
+): Promise<Track[]> {
   const audioFiles = files.filter((f) => isAudioFile(f.name));
   const tracks: Track[] = [];
+  const batchSize = 4;
 
-  for (const file of audioFiles) {
-    const objectUrl = URL.createObjectURL(file);
-    const { title, artist } = parseNameAndArtist(file.name);
-    const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
-    const [coverUrl, duration] = await Promise.all([
-      extractBrowserId3Cover(file),
-      probeAudioDuration(objectUrl),
-    ]);
-
-    let bitrateKbps: number | undefined;
-    if (duration > 0 && file.size > 0) {
-      bitrateKbps = Math.round((file.size * 8) / (duration * 1000));
-    } else if (/320/.test(file.name)) {
-      bitrateKbps = 320;
-    }
-
-    const now = new Date().toISOString();
-    tracks.push({
-      id: `offline-${crypto.randomUUID().slice(0, 8)}`,
-      title,
-      artist,
-      album: folderLabel,
-      duration,
-      format: ext,
-      fileName: file.name,
-      fileSize: file.size,
-      source: 'offline',
-      localObjectUrl: objectUrl,
-      bitrateKbps,
-      coverUrl,
-      createdAt: now,
-      updatedAt: now,
-    });
+  for (let i = 0; i < audioFiles.length; i += batchSize) {
+    const batch = audioFiles.slice(i, i + batchSize);
+    const parsedBatch = await Promise.all(batch.map((f) => fileToTrack(f, folderLabel)));
+    tracks.push(...parsedBatch);
   }
 
   return tracks;
@@ -201,21 +249,108 @@ export async function scanDirectoryWithPicker(): Promise<{
     startIn: 'downloads',
   });
 
-  const collectedFiles: File[] = [];
+  const collected: Array<{ file: File; folder: string }> = [];
 
-  const walk = async (dir: DirectoryHandleLike, depth = 0) => {
-    if (depth > 4 || !dir.values) return;
+  const walk = async (dir: DirectoryHandleLike, folderPath: string, depth = 0) => {
+    if (depth > 10 || !dir.values) return;
     for await (const entry of dir.values()) {
       if (entry.kind === 'file' && entry.getFile && isAudioFile(entry.name)) {
         const file = await entry.getFile();
-        collectedFiles.push(file);
+        collected.push({ file, folder: folderPath });
       } else if (entry.kind === 'directory') {
-        await walk(entry, depth + 1);
+        const lower = entry.name.toLowerCase();
+        if (lower.startsWith('.') || IGNORED_DIRS.has(lower)) continue;
+        const nextFolder = folderPath ? `${folderPath}/${entry.name}` : entry.name;
+        await walk(entry, nextFolder, depth + 1);
       }
     }
   };
 
-  await walk(rootHandle);
-  const tracks = await filesToOfflineTracks(collectedFiles, rootHandle.name || 'Download');
-  return { tracks, folderName: rootHandle.name || 'Download' };
+  const rootName = rootHandle.name || 'Download';
+  await walk(rootHandle, rootName, 0);
+
+  const tracks: Track[] = [];
+  const batchSize = 4;
+  for (let i = 0; i < collected.length; i += batchSize) {
+    const batch = collected.slice(i, i + batchSize);
+    const parsed = await Promise.all(batch.map((item) => fileToTrack(item.file, item.folder)));
+    tracks.push(...parsed);
+  }
+
+  return { tracks, folderName: rootName };
+}
+
+export async function scanAllOfflineMusicNative(): Promise<{
+  tracks: Track[];
+  totalCount: number;
+  downloadsCount: number;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('NATIVE_ONLY');
+  }
+
+  const res = await OfflineMusicPlugin.scanAllAudio();
+  const items = Array.isArray(res?.tracks) ? res.tracks : [];
+  const tracks: Track[] = [];
+
+  for (const item of items) {
+    const primarySource = item.filePath || item.contentUri || '';
+    if (!primarySource) continue;
+    const localObjectUrl = Capacitor.convertFileSrc(primarySource);
+    const fallbackObjectUrl =
+      item.filePath && item.contentUri && item.filePath !== item.contentUri
+        ? Capacitor.convertFileSrc(item.contentUri)
+        : undefined;
+
+    const parsed = parseNameAndArtist(item.fileName || item.title || 'Nhạc trên máy');
+    const cleanTitle =
+      item.title && item.title.trim() && !/^\d+$/.test(item.title.trim())
+        ? item.title.trim()
+        : parsed.title;
+    const cleanArtist =
+      item.artist && item.artist.trim() && !/^<unknown>$/i.test(item.artist.trim())
+        ? item.artist.trim()
+        : parsed.artist;
+
+    const ext =
+      item.format?.toUpperCase().slice(0, 6) ||
+      (item.fileName.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
+    const duration = typeof item.duration === 'number' && item.duration > 0 ? item.duration : 0;
+    const fileSize = typeof item.fileSize === 'number' && item.fileSize > 0 ? item.fileSize : 0;
+
+    let bitrateKbps: number | undefined;
+    if (duration > 0 && fileSize > 0) {
+      bitrateKbps = Math.round((fileSize * 8) / (duration * 1000));
+    } else if (/320/.test(item.fileName)) {
+      bitrateKbps = 320;
+    }
+
+    const createdIso = item.createdAt
+      ? new Date(item.createdAt).toISOString()
+      : new Date().toISOString();
+
+    tracks.push({
+      id: item.id || `offline-native-${crypto.randomUUID().slice(0, 8)}`,
+      title: cleanTitle,
+      artist: cleanArtist,
+      album: item.folderName || item.album || 'Bộ nhớ thiết bị',
+      duration,
+      format: ext,
+      fileName: item.fileName,
+      fileSize,
+      source: 'offline',
+      localObjectUrl,
+      fallbackObjectUrl,
+      bitrateKbps,
+      coverUrl: item.coverUri ? Capacitor.convertFileSrc(item.coverUri) : undefined,
+      createdAt: createdIso,
+      updatedAt: createdIso,
+    });
+  }
+
+  return {
+    tracks,
+    totalCount: res?.totalCount ?? tracks.length,
+    downloadsCount: res?.downloadsCount ?? 0,
+  };
 }

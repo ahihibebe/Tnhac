@@ -58,9 +58,16 @@ export function TTPodVisualizer({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);
 
+      let hasLiveEnergy = false;
       if (analyser && isPlaying) {
         analyser.getByteFrequencyData(freqData);
         analyser.getByteTimeDomainData(timeData);
+        for (let i = 0; i < Math.min(40, freqData.length); i += 1) {
+          if (freqData[i] > 2) {
+            hasLiveEnergy = true;
+            break;
+          }
+        }
       } else {
         freqData.fill(0);
         timeData.fill(128);
@@ -93,11 +100,17 @@ export function TTPodVisualizer({
             binLimit - 1,
             Math.floor(Math.pow(i / barCount, 1.15) * binLimit)
           );
-          const rawVal = analyser && isPlaying ? freqData[binIdx] / 255 : 0;
+          const rawVal = hasLiveEnergy
+            ? freqData[binIdx] / 255
+            : isPlaying
+              ? 0.22 +
+                0.28 * Math.abs(Math.sin(phaseRef.current * 2.1 + i * 0.34)) +
+                0.22 * Math.abs(Math.cos(phaseRef.current * 3.4 - i * 0.52)) * Math.max(0.25, 1 - i / (barCount * 1.15))
+              : 0;
 
           // Idle gentle breathing curve when paused
           const idleVal = 0.03 + 0.025 * Math.sin(phaseRef.current * 1.4 + i * 0.25);
-          const target = isPlaying ? Math.max(0.03, rawVal) : idleVal;
+          const target = isPlaying ? Math.max(0.05, rawVal) : idleVal;
 
           smoothBarsRef.current[i] =
             smoothBarsRef.current[i] * 0.68 + target * 0.32;
@@ -146,9 +159,11 @@ export function TTPodVisualizer({
 
         // Calculate average energy for layered wave amplitude
         let avgEnergy = 0;
-        if (analyser && isPlaying) {
+        if (hasLiveEnergy) {
           for (let i = 0; i < 32; i += 1) avgEnergy += freqData[i];
           avgEnergy = avgEnergy / (32 * 255);
+        } else if (isPlaying) {
+          avgEnergy = 0.35 + 0.16 * Math.sin(phaseRef.current * 1.8);
         } else {
           avgEnergy = 0.08;
         }
@@ -167,7 +182,7 @@ export function TTPodVisualizer({
             const x = ratio * width;
             const envelope = Math.sin(ratio * Math.PI); // taper ends gracefully
             const timeIdx = Math.min(timeData.length - 1, Math.floor(ratio * (timeData.length * 0.75)));
-            const liveSample = analyser && isPlaying ? (timeData[timeIdx] - 128) / 128 : 0;
+            const liveSample = hasLiveEnergy ? (timeData[timeIdx] - 128) / 128 : 0;
             const harmonic =
               Math.sin(ratio * Math.PI * layer.freq + phaseRef.current * layer.speed + layerIdx) *
               (0.18 + avgEnergy * 0.65);
@@ -201,7 +216,11 @@ export function TTPodVisualizer({
         for (let i = 0; i < bars; i += 1) {
           const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
           const binIdx = Math.min(freqData.length - 1, Math.floor((i / bars) * (freqData.length * 0.6)));
-          const val = analyser && isPlaying ? freqData[binIdx] / 255 : 0.06 + 0.03 * Math.sin(phaseRef.current + i * 0.3);
+          const val = hasLiveEnergy
+            ? freqData[binIdx] / 255
+            : isPlaying
+              ? 0.25 + 0.32 * Math.abs(Math.sin(phaseRef.current * 2.2 + i * 0.35))
+              : 0.06 + 0.03 * Math.sin(phaseRef.current + i * 0.3);
           const len = 6 + val * maxSpike;
 
           const x1 = cx + Math.cos(angle) * (baseRadius + 6);

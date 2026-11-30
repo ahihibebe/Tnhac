@@ -10,7 +10,8 @@ export interface Track {
   fileName: string; // original or B2 object key
   fileSize: number; // bytes
   source: TrackSource;
-  localObjectUrl?: string; // blob: URL for offline scanned files
+  localObjectUrl?: string; // blob: or capacitor local file URL for offline scanned files
+  fallbackObjectUrl?: string; // content:// proxy fallback on Android Scoped Storage
   bitrateKbps?: number;
   b2FileId?: string;
   b2BucketId?: string;
