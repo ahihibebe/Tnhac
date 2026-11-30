@@ -95,7 +95,7 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund || npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Determine release version
         id: meta
