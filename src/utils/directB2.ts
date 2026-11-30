@@ -475,6 +475,30 @@ export function resolveDirectB2TrackStreamUrl(track: Track): string {
   });
 }
 
+export function getDirectB2StreamRequestInfo(track: Track): {
+  url: string;
+  authorizationToken: string;
+  mimeType: string;
+} | null {
+  const session = cachedDirectSession;
+  if (!session) return null;
+  const rawUrl = track.b2FileId
+    ? `${session.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(
+        track.b2FileId
+      )}`
+    : track.b2BucketName && track.fileName
+      ? `${session.downloadUrl}/file/${encodeURIComponent(track.b2BucketName)}/${encodeB2Path(
+          track.fileName
+        )}`
+      : '';
+  if (!rawUrl) return null;
+  return {
+    url: rawUrl,
+    authorizationToken: session.authorizationToken,
+    mimeType: getMimeType(track.fileName),
+  };
+}
+
 export function resolveDirectB2TrackCoverUrl(track: Track): string | null {
   if (!track.coverUrl) return null;
   if (

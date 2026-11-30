@@ -15,20 +15,65 @@ interface NativeOfflineTrackItem {
   fileSize?: number;
   filePath?: string;
   contentUri?: string;
+  streamUrl?: string;
+  coverUrl?: string;
   coverUri?: string;
   folderName?: string;
   createdAt?: number;
 }
 
+interface NativeProxyInfo {
+  port: number;
+  token: string;
+  baseUrl: string;
+}
+
 interface OfflineMusicPluginInterface {
+  getServerInfo(): Promise<NativeProxyInfo>;
   scanAllAudio(): Promise<{
     tracks: NativeOfflineTrackItem[];
     totalCount?: number;
     downloadsCount?: number;
+    port?: number;
+    token?: string;
   }>;
 }
 
 const OfflineMusicPlugin = registerPlugin<OfflineMusicPluginInterface>('OfflineMusic');
+
+let cachedNativeProxyInfo: NativeProxyInfo | null = null;
+
+export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  if (cachedNativeProxyInfo && cachedNativeProxyInfo.port > 0 && cachedNativeProxyInfo.token) {
+    return cachedNativeProxyInfo;
+  }
+  try {
+    const info = await OfflineMusicPlugin.getServerInfo();
+    if (info && info.port > 0 && info.token) {
+      cachedNativeProxyInfo = info;
+      return info;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function buildNativeB2ProxyUrl(params: {
+  url: string;
+  authorizationToken: string;
+  mimeType: string;
+}): string | null {
+  if (!Capacitor.isNativePlatform() || !cachedNativeProxyInfo) return null;
+  const { baseUrl, token } = cachedNativeProxyInfo;
+  if (!baseUrl || !token) return null;
+  return `${baseUrl}/b2?token=${encodeURIComponent(token)}&url=${encodeURIComponent(
+    params.url
+  )}&auth=${encodeURIComponent(params.authorizationToken)}&mime=${encodeURIComponent(
+    params.mimeType
+  )}`;
+}
 
 export function isAudioFile(fileName: string): boolean {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
@@ -290,17 +335,31 @@ export async function scanAllOfflineMusicNative(): Promise<{
   }
 
   const res = await OfflineMusicPlugin.scanAllAudio();
+  if (res?.port && res.token) {
+    cachedNativeProxyInfo = {
+      port: res.port,
+      token: res.token,
+      baseUrl: `http://127.0.0.1:${res.port}`,
+    };
+  }
   const items = Array.isArray(res?.tracks) ? res.tracks : [];
   const tracks: Track[] = [];
 
   for (const item of items) {
     const primarySource = item.filePath || item.contentUri || '';
-    if (!primarySource) continue;
-    const localObjectUrl = Capacitor.convertFileSrc(primarySource);
-    const fallbackObjectUrl =
-      item.filePath && item.contentUri && item.filePath !== item.contentUri
-        ? Capacitor.convertFileSrc(item.contentUri)
-        : undefined;
+    if (!primarySource && !item.streamUrl) continue;
+
+    const convertedPrimary = primarySource ? Capacitor.convertFileSrc(primarySource) : '';
+    const convertedContent = item.contentUri ? Capacitor.convertFileSrc(item.contentUri) : '';
+    const localObjectUrl = item.streamUrl || convertedPrimary;
+    if (!localObjectUrl) continue;
+
+    let fallbackObjectUrl: string | undefined;
+    if (item.streamUrl && convertedPrimary && convertedPrimary !== item.streamUrl) {
+      fallbackObjectUrl = convertedPrimary;
+    } else if (convertedContent && convertedContent !== localObjectUrl) {
+      fallbackObjectUrl = convertedContent;
+    }
 
     const parsed = parseNameAndArtist(item.fileName || item.title || 'Nhạc trên máy');
     const cleanTitle =
@@ -342,7 +401,7 @@ export async function scanAllOfflineMusicNative(): Promise<{
       localObjectUrl,
       fallbackObjectUrl,
       bitrateKbps,
-      coverUrl: item.coverUri ? Capacitor.convertFileSrc(item.coverUri) : undefined,
+      coverUrl: item.coverUrl || (item.coverUri ? Capacitor.convertFileSrc(item.coverUri) : undefined),
       createdAt: createdIso,
       updatedAt: createdIso,
     });

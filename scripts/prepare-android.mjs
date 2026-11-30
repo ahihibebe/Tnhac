@@ -68,6 +68,7 @@ const offlineMusicPluginJava = `package com.tnhac.player;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
@@ -84,13 +85,33 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @CapacitorPlugin(
     name = "OfflineMusic",
@@ -109,6 +130,415 @@ public class OfflineMusicPlugin extends Plugin {
         Arrays.asList("android", ".thumbnails", ".trash", ".git")
     );
 
+    private ServerSocket serverSocket;
+    private int serverPort = 0;
+    private final String serverToken = UUID.randomUUID().toString().replace("-", "");
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private volatile boolean serverRunning = false;
+
+    @Override
+    public void load() {
+        super.load();
+        ensureLocalServerStarted();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        serverRunning = false;
+        if (serverSocket != null) {
+            try {
+                serverSocket.close();
+            } catch (IOException ignored) {}
+        }
+        executor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    private synchronized void ensureLocalServerStarted() {
+        if (serverRunning && serverPort > 0 && serverSocket != null && !serverSocket.isClosed()) {
+            return;
+        }
+        try {
+            serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+            serverPort = serverSocket.getLocalPort();
+            serverRunning = true;
+            Thread acceptThread = new Thread(() -> {
+                while (serverRunning && serverSocket != null && !serverSocket.isClosed()) {
+                    try {
+                        Socket client = serverSocket.accept();
+                        executor.execute(() -> handleHttpClient(client));
+                    } catch (IOException ignored) {
+                        if (!serverRunning) break;
+                    }
+                }
+            }, "TNhac-LocalAudioProxy");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+        } catch (IOException ignored) {
+            serverRunning = false;
+            serverPort = 0;
+        }
+    }
+
+    @PluginMethod
+    public void getServerInfo(PluginCall call) {
+        ensureLocalServerStarted();
+        JSObject ret = new JSObject();
+        ret.put("port", serverPort);
+        ret.put("token", serverToken);
+        ret.put("baseUrl", serverPort > 0 ? "http://127.0.0.1:" + serverPort : "");
+        call.resolve(ret);
+    }
+
+    private void handleHttpClient(Socket client) {
+        try {
+            client.setSoTimeout(30000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), "UTF-8"));
+            OutputStream out = client.getOutputStream();
+
+            String requestLine = reader.readLine();
+            if (requestLine == null || requestLine.isEmpty()) {
+                client.close();
+                return;
+            }
+
+            String[] reqParts = requestLine.split(" ");
+            String method = reqParts.length >= 1 ? reqParts[0].toUpperCase(Locale.ROOT) : "GET";
+            String rawTarget = reqParts.length >= 2 ? reqParts[1] : "/";
+
+            Map<String, String> headers = new HashMap<>();
+            String line;
+            while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    headers.put(
+                        line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
+                        line.substring(colon + 1).trim()
+                    );
+                }
+            }
+
+            if ("OPTIONS".equals(method)) {
+                sendSimpleResponse(out, 204, "No Content", "text/plain", new byte[0]);
+                client.close();
+                return;
+            }
+
+            String path = rawTarget;
+            Map<String, String> query = new HashMap<>();
+            int qIdx = rawTarget.indexOf('?');
+            if (qIdx >= 0) {
+                path = rawTarget.substring(0, qIdx);
+                String qs = rawTarget.substring(qIdx + 1);
+                for (String pair : qs.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq > 0) {
+                        String k = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
+                        String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+                        query.put(k, v);
+                    }
+                }
+            }
+
+            if (!serverToken.equals(query.get("token"))) {
+                sendSimpleResponse(out, 403, "Forbidden", "text/plain", "Forbidden".getBytes("UTF-8"));
+                client.close();
+                return;
+            }
+
+            boolean isHead = "HEAD".equals(method);
+            String rangeHeader = headers.get("range");
+
+            if ("/local".equals(path)) {
+                serveLocalMedia(out, query, rangeHeader, isHead);
+            } else if ("/b2".equals(path)) {
+                serveRemoteB2Media(out, query, rangeHeader, isHead);
+            } else {
+                sendSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found".getBytes("UTF-8"));
+            }
+
+            out.flush();
+            client.close();
+        } catch (IOException ignored) {
+            try {
+                client.close();
+            } catch (IOException ignored2) {}
+        }
+    }
+
+    private void sendSimpleResponse(OutputStream out, int code, String reason, String contentType, byte[] body) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(code).append(" ").append(reason).append("\\r\\n");
+        sb.append("Access-Control-Allow-Origin: *\\r\\n");
+        sb.append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\\r\\n");
+        sb.append("Access-Control-Allow-Headers: Range, Authorization, Content-Type\\r\\n");
+        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
+        sb.append("Content-Type: ").append(contentType).append("\\r\\n");
+        sb.append("Content-Length: ").append(body.length).append("\\r\\n");
+        sb.append("Connection: close\\r\\n\\r\\n");
+        out.write(sb.toString().getBytes("UTF-8"));
+        if (body.length > 0) {
+            out.write(body);
+        }
+    }
+
+    private void serveLocalMedia(OutputStream out, Map<String, String> query, String rangeHeader, boolean isHead) throws IOException {
+        String filePath = query.get("path");
+        String contentUriStr = query.get("uri");
+        String mimeType = query.get("mime");
+        if (mimeType == null || mimeType.isEmpty()) {
+            mimeType = guessAudioMime(filePath != null ? filePath : contentUriStr);
+        }
+
+        if (filePath != null && !filePath.isEmpty()) {
+            File file = new File(filePath);
+            if (file.exists() && file.canRead() && file.isFile()) {
+                long totalLen = file.length();
+                serveSeekableFile(out, file, totalLen, mimeType, rangeHeader, isHead);
+                return;
+            }
+        }
+
+        if (contentUriStr != null && !contentUriStr.isEmpty()) {
+            Uri uri = Uri.parse(contentUriStr);
+            ContentResolver resolver = getContext().getContentResolver();
+            try (AssetFileDescriptor afd = resolver.openAssetFileDescriptor(uri, "r")) {
+                if (afd != null) {
+                    long totalLen = afd.getLength();
+                    try (FileInputStream fis = afd.createInputStream()) {
+                        if (totalLen < 0) {
+                            try {
+                                totalLen = fis.getChannel().size();
+                            } catch (Exception ignored) {}
+                        }
+                        if (totalLen > 0) {
+                            serveSeekableChannel(out, fis.getChannel(), totalLen, mimeType, rangeHeader, isHead);
+                            return;
+                        } else {
+                            // Unknown total length: stream 200 OK
+                            StringBuilder sb = new StringBuilder();
+                            sb.append("HTTP/1.1 200 OK\\r\\n");
+                            sb.append("Access-Control-Allow-Origin: *\\r\\n");
+                            sb.append("Content-Type: ").append(mimeType).append("\\r\\n");
+                            sb.append("Connection: close\\r\\n\\r\\n");
+                            out.write(sb.toString().getBytes("UTF-8"));
+                            if (!isHead) {
+                                byte[] buf = new byte[32768];
+                                int n;
+                                while ((n = fis.read(buf)) != -1) {
+                                    out.write(buf, 0, n);
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        sendSimpleResponse(out, 404, "Not Found", "text/plain", "Audio not found".getBytes("UTF-8"));
+    }
+
+    private long[] parseByteRange(String rangeHeader, long totalLen) {
+        if (rangeHeader == null || !rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+            return null;
+        }
+        String spec = rangeHeader.substring(6).trim();
+        int comma = spec.indexOf(',');
+        if (comma >= 0) spec = spec.substring(0, comma).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) return null;
+
+        String startStr = spec.substring(0, dash).trim();
+        String endStr = spec.substring(dash + 1).trim();
+
+        long start;
+        long end;
+        try {
+            if (startStr.isEmpty()) {
+                long suffixLen = Long.parseLong(endStr);
+                start = Math.max(0L, totalLen - suffixLen);
+                end = totalLen - 1;
+            } else {
+                start = Long.parseLong(startStr);
+                end = endStr.isEmpty() ? totalLen - 1 : Math.min(totalLen - 1, Long.parseLong(endStr));
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
+
+        if (start < 0 || start >= totalLen || end < start) {
+            return new long[] { -1L, -1L };
+        }
+        return new long[] { start, end };
+    }
+
+    private void serveSeekableFile(OutputStream out, File file, long totalLen, String mimeType, String rangeHeader, boolean isHead) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long[] parsed = parseByteRange(rangeHeader, totalLen);
+            if (parsed != null && parsed[0] == -1L) {
+                String hdr = "HTTP/1.1 416 Range Not Satisfiable\\r\\nAccess-Control-Allow-Origin: *\\r\\nContent-Range: bytes */" + totalLen + "\\r\\nConnection: close\\r\\n\\r\\n";
+                out.write(hdr.getBytes("UTF-8"));
+                return;
+            }
+
+            long start = parsed != null ? parsed[0] : 0L;
+            long end = parsed != null ? parsed[1] : (totalLen - 1L);
+            long contentLen = Math.max(0L, end - start + 1L);
+
+            StringBuilder sb = new StringBuilder();
+            if (parsed != null) {
+                sb.append("HTTP/1.1 206 Partial Content\\r\\n");
+                sb.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\\r\\n");
+            } else {
+                sb.append("HTTP/1.1 200 OK\\r\\n");
+            }
+            sb.append("Access-Control-Allow-Origin: *\\r\\n");
+            sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
+            sb.append("Accept-Ranges: bytes\\r\\n");
+            sb.append("Content-Type: ").append(mimeType).append("\\r\\n");
+            sb.append("Content-Length: ").append(contentLen).append("\\r\\n");
+            sb.append("Connection: close\\r\\n\\r\\n");
+            out.write(sb.toString().getBytes("UTF-8"));
+
+            if (!isHead && contentLen > 0) {
+                raf.seek(start);
+                byte[] buf = new byte[32768];
+                long remaining = contentLen;
+                while (remaining > 0) {
+                    int toRead = (int) Math.min(buf.length, remaining);
+                    int n = raf.read(buf, 0, toRead);
+                    if (n == -1) break;
+                    out.write(buf, 0, n);
+                    remaining -= n;
+                }
+            }
+        }
+    }
+
+    private void serveSeekableChannel(OutputStream out, FileChannel channel, long totalLen, String mimeType, String rangeHeader, boolean isHead) throws IOException {
+        long[] parsed = parseByteRange(rangeHeader, totalLen);
+        if (parsed != null && parsed[0] == -1L) {
+            String hdr = "HTTP/1.1 416 Range Not Satisfiable\\r\\nAccess-Control-Allow-Origin: *\\r\\nContent-Range: bytes */" + totalLen + "\\r\\nConnection: close\\r\\n\\r\\n";
+            out.write(hdr.getBytes("UTF-8"));
+            return;
+        }
+
+        long start = parsed != null ? parsed[0] : 0L;
+        long end = parsed != null ? parsed[1] : (totalLen - 1L);
+        long contentLen = Math.max(0L, end - start + 1L);
+
+        StringBuilder sb = new StringBuilder();
+        if (parsed != null) {
+            sb.append("HTTP/1.1 206 Partial Content\\r\\n");
+            sb.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\\r\\n");
+        } else {
+            sb.append("HTTP/1.1 200 OK\\r\\n");
+        }
+        sb.append("Access-Control-Allow-Origin: *\\r\\n");
+        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
+        sb.append("Accept-Ranges: bytes\\r\\n");
+        sb.append("Content-Type: ").append(mimeType).append("\\r\\n");
+        sb.append("Content-Length: ").append(contentLen).append("\\r\\n");
+        sb.append("Connection: close\\r\\n\\r\\n");
+        out.write(sb.toString().getBytes("UTF-8"));
+
+        if (!isHead && contentLen > 0) {
+            channel.position(start);
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(32768);
+            long remaining = contentLen;
+            while (remaining > 0) {
+                bb.clear();
+                if (remaining < bb.capacity()) {
+                    bb.limit((int) remaining);
+                }
+                int n = channel.read(bb);
+                if (n <= 0) break;
+                out.write(bb.array(), 0, n);
+                remaining -= n;
+            }
+        }
+    }
+
+    private void serveRemoteB2Media(OutputStream out, Map<String, String> query, String rangeHeader, boolean isHead) throws IOException {
+        String targetUrlStr = query.get("url");
+        String authToken = query.get("auth");
+        String fallbackMime = query.get("mime");
+        if (targetUrlStr == null || targetUrlStr.isEmpty()) {
+            sendSimpleResponse(out, 400, "Bad Request", "text/plain", "Missing url".getBytes("UTF-8"));
+            return;
+        }
+
+        URL url = new URL(targetUrlStr);
+        String host = url.getHost() != null ? url.getHost().toLowerCase(Locale.ROOT) : "";
+        if (!"https".equalsIgnoreCase(url.getProtocol()) || (!host.endsWith(".backblazeb2.com") && !"backblazeb2.com".equals(host))) {
+            sendSimpleResponse(out, 403, "Forbidden", "text/plain", "Host not allowed".getBytes("UTF-8"));
+            return;
+        }
+
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod(isHead ? "HEAD" : "GET");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        if (authToken != null && !authToken.isEmpty()) {
+            conn.setRequestProperty("Authorization", authToken);
+        }
+        if (rangeHeader != null && !rangeHeader.isEmpty()) {
+            conn.setRequestProperty("Range", rangeHeader);
+        }
+
+        int status = conn.getResponseCode();
+        String statusMsg = conn.getResponseMessage();
+        if (statusMsg == null || statusMsg.isEmpty()) statusMsg = status == 206 ? "Partial Content" : "OK";
+
+        String upstreamMime = conn.getContentType();
+        String contentType = (upstreamMime != null && !upstreamMime.isEmpty() && !upstreamMime.startsWith("b2/") && !upstreamMime.equals("application/octet-stream"))
+            ? upstreamMime
+            : (fallbackMime != null && !fallbackMime.isEmpty() ? fallbackMime : "audio/mpeg");
+
+        String contentLength = conn.getHeaderField("Content-Length");
+        String contentRange = conn.getHeaderField("Content-Range");
+        String acceptRanges = conn.getHeaderField("Accept-Ranges");
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(status).append(" ").append(statusMsg).append("\\r\\n");
+        sb.append("Access-Control-Allow-Origin: *\\r\\n");
+        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
+        sb.append("Accept-Ranges: ").append(acceptRanges != null ? acceptRanges : "bytes").append("\\r\\n");
+        sb.append("Content-Type: ").append(contentType).append("\\r\\n");
+        if (contentLength != null) sb.append("Content-Length: ").append(contentLength).append("\\r\\n");
+        if (contentRange != null) sb.append("Content-Range: ").append(contentRange).append("\\r\\n");
+        sb.append("Connection: close\\r\\n\\r\\n");
+        out.write(sb.toString().getBytes("UTF-8"));
+
+        if (!isHead) {
+            InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (stream != null) {
+                try (InputStream in = stream) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                }
+            }
+        }
+        conn.disconnect();
+    }
+
+    private String guessAudioMime(String fileName) {
+        if (fileName == null) return "audio/mpeg";
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".aac")) return "audio/aac";
+        if (lower.endsWith(".webm")) return "audio/webm";
+        return "audio/mpeg";
+    }
+
     private String getRequiredAlias() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             return "audioMedia";
@@ -118,6 +548,7 @@ public class OfflineMusicPlugin extends Plugin {
 
     @PluginMethod
     public void scanAllAudio(PluginCall call) {
+        ensureLocalServerStarted();
         String alias = getRequiredAlias();
         if (getPermissionState(alias) != PermissionState.GRANTED) {
             requestPermissionForAlias(alias, call, "audioPermissionsCallback");
@@ -162,6 +593,27 @@ public class OfflineMusicPlugin extends Plugin {
         return name.substring(dot + 1).toUpperCase(Locale.ROOT);
     }
 
+    private String buildLocalStreamUrl(String filePath, String contentUri, String mime) {
+        if (serverPort <= 0) return "";
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append("http://127.0.0.1:").append(serverPort).append("/local?token=")
+                .append(URLEncoder.encode(serverToken, "UTF-8"));
+            if (filePath != null && !filePath.isEmpty()) {
+                sb.append("&path=").append(URLEncoder.encode(filePath, "UTF-8"));
+            }
+            if (contentUri != null && !contentUri.isEmpty()) {
+                sb.append("&uri=").append(URLEncoder.encode(contentUri, "UTF-8"));
+            }
+            if (mime != null && !mime.isEmpty()) {
+                sb.append("&mime=").append(URLEncoder.encode(mime, "UTF-8"));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private String extractFolderLabel(String fullPath, String relativePath) {
         if (relativePath != null && !relativePath.trim().isEmpty()) {
             String trimmed = relativePath.replaceAll("^/+|/+$", "");
@@ -188,6 +640,7 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private JSObject performFullAudioScan() {
+        ensureLocalServerStarted();
         JSArray tracksArray = new JSArray();
         Set<String> seenPaths = new HashSet<>();
         Set<String> seenSignatures = new HashSet<>();
@@ -269,6 +722,9 @@ public class OfflineMusicPlugin extends Plugin {
                         }
                     }
 
+                    String mime = guessAudioMime(displayName);
+                    String streamUrl = buildLocalStreamUrl(readablePath, contentUri.toString(), mime);
+
                     JSObject item = new JSObject();
                     item.put("id", "offline-ms-" + id);
                     item.put("fileName", displayName);
@@ -284,6 +740,9 @@ public class OfflineMusicPlugin extends Plugin {
                         item.put("filePath", readablePath);
                     }
                     item.put("contentUri", contentUri.toString());
+                    if (!streamUrl.isEmpty()) {
+                        item.put("streamUrl", streamUrl);
+                    }
 
                     if (albumIdCol >= 0) {
                         long albumId = cursor.getLong(albumIdCol);
@@ -292,6 +751,10 @@ public class OfflineMusicPlugin extends Plugin {
                                 Uri.parse("content://media/external/audio/albumart"),
                                 albumId
                             );
+                            String coverStream = buildLocalStreamUrl(null, artUri.toString(), "image/jpeg");
+                            if (!coverStream.isEmpty()) {
+                                item.put("coverUrl", coverStream);
+                            }
                             item.put("coverUri", artUri.toString());
                         }
                     }
@@ -347,6 +810,8 @@ public class OfflineMusicPlugin extends Plugin {
         result.put("tracks", tracksArray);
         result.put("totalCount", tracksArray.length());
         result.put("downloadsCount", downloadsCount);
+        result.put("port", serverPort);
+        result.put("token", serverToken);
         return result;
     }
 
@@ -428,6 +893,9 @@ public class OfflineMusicPlugin extends Plugin {
                     // Fallback to filename parsing in JS
                 }
 
+                String mime = guessAudioMime(name);
+                String streamUrl = buildLocalStreamUrl(canonical, null, mime);
+
                 JSObject item = new JSObject();
                 item.put("id", "offline-fs-" + Math.abs(canonical.hashCode()));
                 item.put("fileName", name);
@@ -439,6 +907,9 @@ public class OfflineMusicPlugin extends Plugin {
                 item.put("format", getExtension(name));
                 item.put("fileSize", size);
                 item.put("filePath", canonical);
+                if (!streamUrl.isEmpty()) {
+                    item.put("streamUrl", streamUrl);
+                }
                 item.put("createdAt", child.lastModified() > 0 ? child.lastModified() : System.currentTimeMillis());
 
                 if (inDownload) dlAdded++;
@@ -466,6 +937,7 @@ public class MainActivity extends BridgeActivity {
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings settings = this.bridge.getWebView().getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
     }
 }
@@ -488,4 +960,4 @@ if (fs.existsSync(buildGradlePath)) {
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
 }
 
-console.log('Android project prepared successfully for TNhac (with OfflineMusicPlugin + media playback config).');
+console.log('Android project prepared successfully for TNhac (with local HTTP range proxy & OfflineMusicPlugin).');
