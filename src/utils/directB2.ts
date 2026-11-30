@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { B2ConfigStatus, Track } from '../types/music';
 import { readJsonResponse } from './api';
 
@@ -38,6 +39,57 @@ const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'we
 export const DIRECT_B2_ADMIN_TOKEN = 'direct-b2-session';
 
 let cachedDirectSession: DirectB2Session | null = null;
+
+async function b2Request<T = Record<string, unknown>>(
+  url: string,
+  options: {
+    method: 'GET' | 'POST';
+    headers?: Record<string, string>;
+    body?: Record<string, unknown>;
+  }
+): Promise<{ ok: boolean; status: number; data: T | null; rawText: string }> {
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({
+      url,
+      method: options.method,
+      headers: options.headers,
+      ...(options.body !== undefined ? { data: options.body } : {}),
+    });
+    const ok = res.status >= 200 && res.status < 300;
+    let parsed: T | null = null;
+    let rawText = '';
+    if (typeof res.data === 'string') {
+      rawText = res.data;
+      try {
+        parsed = JSON.parse(res.data) as T;
+      } catch {
+        parsed = null;
+      }
+    } else if (res.data !== undefined && res.data !== null) {
+      parsed = res.data as T;
+      try {
+        rawText = JSON.stringify(res.data);
+      } catch {
+        rawText = String(res.data);
+      }
+    }
+    return { ok, status: res.status, data: parsed, rawText };
+  }
+
+  const res = await fetch(url, {
+    method: options.method,
+    headers: options.headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  });
+  const rawText = await res.text();
+  let parsed: T | null = null;
+  try {
+    parsed = rawText ? (JSON.parse(rawText) as T) : null;
+  } catch {
+    parsed = null;
+  }
+  return { ok: res.ok, status: res.status, data: parsed, rawText };
+}
 
 function maskValue(val: string): string {
   if (!val) return '';
@@ -226,19 +278,7 @@ export async function authorizeDirectB2(creds: DirectB2Credentials): Promise<Dir
   }
 
   const basicAuth = btoa(`${creds.keyId}:${creds.applicationKey}`);
-  const res = await fetch('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
-    method: 'GET',
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-    },
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Xác thực Backblaze B2 thất bại (${res.status}): ${errText}`);
-  }
-
-  const data = await readJsonResponse<{
+  const res = await b2Request<{
     accountId: string;
     authorizationToken: string;
     apiUrl: string;
@@ -247,7 +287,18 @@ export async function authorizeDirectB2(creds: DirectB2Credentials): Promise<Dir
       bucketId?: string;
       bucketName?: string;
     };
-  }>(res);
+  }>('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
+    method: 'GET',
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+    },
+  });
+
+  if (!res.ok || !res.data) {
+    throw new Error(`Xác thực Backblaze B2 thất bại (${res.status}): ${res.rawText}`);
+  }
+
+  const data = res.data;
 
   cachedDirectSession = {
     accountId: data.accountId,
@@ -276,31 +327,29 @@ async function resolveDirectBucket(creds: DirectB2Credentials): Promise<{
     return { session, bucketId, bucketName };
   }
 
-  const res = await fetch(`${session.apiUrl}/b2api/v2/b2_list_buckets`, {
+  const res = await b2Request<{
+    buckets?: Array<{ bucketId: string; bucketName: string }>;
+  }>(`${session.apiUrl}/b2api/v2/b2_list_buckets`, {
     method: 'POST',
     headers: {
       Authorization: session.authorizationToken,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
+    body: {
       accountId: session.accountId,
       ...(bucketId ? { bucketId } : {}),
       ...(bucketName ? { bucketName } : {}),
-    }),
+    },
   });
 
-  if (!res.ok) {
+  if (!res.ok || !res.data) {
     if (bucketId) {
       return { session, bucketId, bucketName: bucketName || 'b2-bucket' };
     }
-    const errText = await res.text();
-    throw new Error(`Không thể truy vấn Bucket Backblaze B2 (${res.status}): ${errText}`);
+    throw new Error(`Không thể truy vấn Bucket Backblaze B2 (${res.status}): ${res.rawText}`);
   }
 
-  const data = await readJsonResponse<{
-    buckets?: Array<{ bucketId: string; bucketName: string }>;
-  }>(res);
-  const buckets = data.buckets || [];
+  const buckets = res.data.buckets || [];
   const matched =
     buckets.find(
       (b) => (bucketId && b.bucketId === bucketId) || (bucketName && b.bucketName === bucketName)
@@ -366,24 +415,23 @@ async function uploadPayloadToDirectB2(
 ): Promise<B2FileEntry> {
   const { session, bucketId } = await resolveDirectBucket(creds);
 
-  const getUrlRes = await fetch(`${session.apiUrl}/b2api/v2/b2_get_upload_url`, {
+  const getUrlRes = await b2Request<{
+    uploadUrl: string;
+    authorizationToken: string;
+  }>(`${session.apiUrl}/b2api/v2/b2_get_upload_url`, {
     method: 'POST',
     headers: {
       Authorization: session.authorizationToken,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ bucketId }),
+    body: { bucketId },
   });
 
-  if (!getUrlRes.ok) {
-    const errText = await getUrlRes.text();
-    throw new Error(`Không lấy được URL tải lên B2 (${getUrlRes.status}): ${errText}`);
+  if (!getUrlRes.ok || !getUrlRes.data) {
+    throw new Error(`Không lấy được URL tải lên B2 (${getUrlRes.status}): ${getUrlRes.rawText}`);
   }
 
-  const { uploadUrl, authorizationToken } = await readJsonResponse<{
-    uploadUrl: string;
-    authorizationToken: string;
-  }>(getUrlRes);
+  const { uploadUrl, authorizationToken } = getUrlRes.data;
 
   const buffer = await params.file.arrayBuffer();
   const sha1 = await sha1Hex(buffer);
@@ -443,13 +491,12 @@ async function fetchDirectCatalogManifest(
     const url = `${session.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodeB2Path(
       CATALOG_MANIFEST_FILE
     )}`;
-    const res = await fetch(url, {
+    const res = await b2Request<{ tracks?: Track[] }>(url, {
       method: 'GET',
       headers: { Authorization: session.authorizationToken },
     });
-    if (!res.ok) return null;
-    const json = await readJsonResponse<{ tracks?: Track[] }>(res);
-    return Array.isArray(json.tracks) ? json.tracks : null;
+    if (!res.ok || !res.data) return null;
+    return Array.isArray(res.data.tracks) ? res.data.tracks : null;
   } catch {
     return null;
   }
@@ -460,34 +507,34 @@ async function deleteDirectB2FileAllVersions(
   params: { fileId?: string; fileName: string }
 ): Promise<void> {
   const { session, bucketId } = await resolveDirectBucket(creds);
-  const versionsRes = await fetch(`${session.apiUrl}/b2api/v2/b2_list_file_versions`, {
-    method: 'POST',
-    headers: {
-      Authorization: session.authorizationToken,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      bucketId,
-      startFileName: params.fileName,
-      prefix: params.fileName,
-      maxFileCount: 100,
-    }),
-  });
+  const versionsRes = await b2Request<{ files?: Array<{ fileId: string; fileName: string }> }>(
+    `${session.apiUrl}/b2api/v2/b2_list_file_versions`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: session.authorizationToken,
+        'Content-Type': 'application/json',
+      },
+      body: {
+        bucketId,
+        startFileName: params.fileName,
+        prefix: params.fileName,
+        maxFileCount: 100,
+      },
+    }
+  );
 
   const deletedIds = new Set<string>();
-  if (versionsRes.ok) {
-    const data = await readJsonResponse<{ files?: Array<{ fileId: string; fileName: string }> }>(
-      versionsRes
-    );
-    for (const entry of data.files || []) {
+  if (versionsRes.ok && versionsRes.data) {
+    for (const entry of versionsRes.data.files || []) {
       if (entry.fileName === params.fileName) {
-        const delRes = await fetch(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
+        const delRes = await b2Request(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
           method: 'POST',
           headers: {
             Authorization: session.authorizationToken,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ fileId: entry.fileId, fileName: entry.fileName }),
+          body: { fileId: entry.fileId, fileName: entry.fileName },
         });
         if (delRes.ok) deletedIds.add(entry.fileId);
       }
@@ -495,16 +542,16 @@ async function deleteDirectB2FileAllVersions(
   }
 
   if (params.fileId && !deletedIds.has(params.fileId)) {
-    const delRes = await fetch(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
+    const delRes = await b2Request(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
       method: 'POST',
       headers: {
         Authorization: session.authorizationToken,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ fileId: params.fileId, fileName: params.fileName }),
+      body: { fileId: params.fileId, fileName: params.fileName },
     });
     if (!delRes.ok) {
-      const errText = await delRes.text();
+      const errText = delRes.rawText;
       const alreadyGone =
         delRes.status === 404 ||
         errText.includes('file_not_present') ||
@@ -526,14 +573,13 @@ export async function lookupItunesCoverUrl(
       .join(' ')
       .trim();
     if (!query) return undefined;
-    const res = await fetch(
-      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&limit=1`
-    );
-    if (!res.ok) return undefined;
-    const data = await readJsonResponse<{
+    const res = await b2Request<{
       results?: Array<{ artworkUrl100?: string }>;
-    }>(res);
-    const art = data.results?.[0]?.artworkUrl100;
+    }>(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&limit=1`, {
+      method: 'GET',
+    });
+    if (!res.ok || !res.data) return undefined;
+    const art = res.data.results?.[0]?.artworkUrl100;
     return art ? art.replace(/100x100bb/, '600x600bb') : undefined;
   } catch {
     return undefined;
@@ -563,32 +609,27 @@ export async function directB2SyncCatalog(credsOverride?: DirectB2Credentials): 
 
   const allFiles: B2FileEntry[] = [];
   let nextFileName: string | null = null;
+  type B2ListPage = { files?: B2FileEntry[]; nextFileName?: string | null };
   for (let page = 0; page < 5; page += 1) {
-    const res: Response = await fetch(`${session.apiUrl}/b2api/v2/b2_list_file_names`, {
-      method: 'POST',
-      headers: {
-        Authorization: session.authorizationToken,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        bucketId,
-        maxFileCount: 500,
-        ...(nextFileName ? { startFileName: nextFileName } : {}),
-      }),
-    });
+    const res: { ok: boolean; status: number; data: B2ListPage | null; rawText: string } =
+      await b2Request<B2ListPage>(`${session.apiUrl}/b2api/v2/b2_list_file_names`, {
+        method: 'POST',
+        headers: {
+          Authorization: session.authorizationToken,
+          'Content-Type': 'application/json',
+        },
+        body: {
+          bucketId,
+          maxFileCount: 500,
+          ...(nextFileName ? { startFileName: nextFileName } : {}),
+        },
+      });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Không thể đọc danh sách tệp từ Backblaze B2 (${res.status}): ${errText}`);
+    if (!res.ok || !res.data) {
+      throw new Error(`Không thể đọc danh sách tệp từ Backblaze B2 (${res.status}): ${res.rawText}`);
     }
 
-    const data: {
-      files?: B2FileEntry[];
-      nextFileName?: string | null;
-    } = await readJsonResponse<{
-      files?: B2FileEntry[];
-      nextFileName?: string | null;
-    }>(res);
+    const data: B2ListPage = res.data;
     for (const f of data.files || []) {
       if (!f.action || f.action === 'upload') {
         allFiles.push(f);
@@ -787,13 +828,13 @@ export async function directB2UpdateTrack(
   let nextFileId = track.b2FileId;
 
   if (nextFileName !== track.fileName && track.b2FileId) {
-    const copyRes = await fetch(`${session.apiUrl}/b2api/v2/b2_copy_file`, {
+    const copyRes = await b2Request<B2FileEntry>(`${session.apiUrl}/b2api/v2/b2_copy_file`, {
       method: 'POST',
       headers: {
         Authorization: session.authorizationToken,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
+      body: {
         sourceFileId: track.b2FileId,
         destinationBucketId: bucketId,
         fileName: nextFileName,
@@ -804,13 +845,12 @@ export async function directB2UpdateTrack(
           artist: encodeURIComponent(updates.artist.slice(0, 500)),
           album: encodeURIComponent(updates.album.slice(0, 500)),
         },
-      }),
+      },
     });
-    if (!copyRes.ok) {
-      const errText = await copyRes.text();
-      throw new Error(`Không thể đổi tên tệp trên Backblaze B2 (${copyRes.status}): ${errText}`);
+    if (!copyRes.ok || !copyRes.data) {
+      throw new Error(`Không thể đổi tên tệp trên Backblaze B2 (${copyRes.status}): ${copyRes.rawText}`);
     }
-    const copied = await readJsonResponse<B2FileEntry>(copyRes);
+    const copied = copyRes.data;
     await deleteDirectB2FileAllVersions(creds, {
       fileId: track.b2FileId,
       fileName: track.fileName,
