@@ -17,6 +17,19 @@ interface AdminCredentials {
   password: string;
 }
 
+export interface AdminTxtB2Config {
+  keyId: string;
+  applicationKey: string;
+  bucketName: string;
+  bucketId: string;
+}
+
+interface ParsedAdminTxt {
+  username: string;
+  password: string;
+  b2: AdminTxtB2Config;
+}
+
 interface SessionPayload {
   sub: string;
   role: 'admin';
@@ -30,11 +43,17 @@ export function ensureDataDir(): void {
   }
 }
 
-export function readAdminCredentials(): AdminCredentials {
+function parseAdminTxtFile(): ParsedAdminTxt {
   ensureDataDir();
 
   let fileUsername = 'admin';
   let filePassword = '';
+  const b2: AdminTxtB2Config = {
+    keyId: '',
+    applicationKey: '',
+    bucketName: '',
+    bucketId: '',
+  };
 
   if (fs.existsSync(ADMIN_FILE)) {
     const raw = fs.readFileSync(ADMIN_FILE, 'utf8');
@@ -47,7 +66,19 @@ export function readAdminCredentials(): AdminCredentials {
         const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
         const val = trimmed.slice(eqIdx + 1).trim();
         if (key === 'username' && val) fileUsername = val;
-        if (key === 'password' && val) filePassword = val;
+        else if (key === 'password' && val) filePassword = val;
+        else if (key === 'b2_key_id' || key === 'keyid' || key === 'key_id') b2.keyId = val;
+        else if (
+          key === 'b2_application_key' ||
+          key === 'applicationkey' ||
+          key === 'application_key'
+        ) {
+          b2.applicationKey = val;
+        } else if (key === 'b2_bucket_name' || key === 'bucketname' || key === 'bucket_name') {
+          b2.bucketName = val;
+        } else if (key === 'b2_bucket_id' || key === 'bucketid' || key === 'bucket_id') {
+          b2.bucketId = val;
+        }
       } else if (trimmed.includes(':')) {
         const colonIdx = trimmed.indexOf(':');
         const userPart = trimmed.slice(0, colonIdx).trim();
@@ -60,20 +91,71 @@ export function readAdminCredentials(): AdminCredentials {
     }
   }
 
+  return {
+    username: fileUsername,
+    password: filePassword,
+    b2,
+  };
+}
+
+function writeAdminTxtFile(data: ParsedAdminTxt): void {
+  ensureDataDir();
+  const content = [
+    '# Cau hinh quan tri vien TNhac (mat khau dung 4 chu so 0-9)',
+    `username=${data.username || 'admin'}`,
+    `password=${data.password}`,
+    '',
+    '# Cau hinh tu dong Backblaze B2 (co the sua truc tiep tai day)',
+    `b2_key_id=${data.b2.keyId}`,
+    `b2_application_key=${data.b2.applicationKey}`,
+    `b2_bucket_name=${data.b2.bucketName}`,
+    `b2_bucket_id=${data.b2.bucketId}`,
+    '',
+  ].join('\n');
+
+  const tmpFile = `${ADMIN_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpFile, ADMIN_FILE);
+}
+
+export function readAdminCredentials(): AdminCredentials {
+  const parsed = parseAdminTxtFile();
   const envUsername = process.env.ADMIN_USERNAME?.trim();
   const envPassword = process.env.ADMIN_PASSWORD?.trim();
 
   return {
-    username: envUsername || fileUsername || 'admin',
-    password: envPassword || filePassword,
+    username: envUsername || parsed.username || 'admin',
+    password: envPassword || parsed.password,
   };
 }
 
+export function readB2ConfigFromAdminTxt(): AdminTxtB2Config {
+  return parseAdminTxtFile().b2;
+}
+
 export function updateAdminPasswordInTxt(newPassword: string): void {
-  ensureDataDir();
-  const current = readAdminCredentials();
-  const content = `username=${current.username}\npassword=${newPassword}\n`;
-  fs.writeFileSync(ADMIN_FILE, content, { encoding: 'utf8', mode: 0o600 });
+  const parsed = parseAdminTxtFile();
+  const envUsername = process.env.ADMIN_USERNAME?.trim();
+  writeAdminTxtFile({
+    username: envUsername || parsed.username || 'admin',
+    password: newPassword,
+    b2: parsed.b2,
+  });
+}
+
+export function updateB2ConfigInAdminTxt(b2: Partial<AdminTxtB2Config>): void {
+  const parsed = parseAdminTxtFile();
+  writeAdminTxtFile({
+    username: parsed.username || 'admin',
+    password: parsed.password,
+    b2: {
+      keyId: b2.keyId !== undefined ? b2.keyId : parsed.b2.keyId,
+      applicationKey:
+        b2.applicationKey !== undefined ? b2.applicationKey : parsed.b2.applicationKey,
+      bucketName: b2.bucketName !== undefined ? b2.bucketName : parsed.b2.bucketName,
+      bucketId: b2.bucketId !== undefined ? b2.bucketId : parsed.b2.bucketId,
+    },
+  });
 }
 
 function timingSafeMatch(input: string, expected: string): boolean {

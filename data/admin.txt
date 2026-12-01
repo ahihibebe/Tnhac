@@ -1,2 +1,9 @@
+# Cau hinh quan tri vien TNhac (mat khau dung 4 chu so 0-9)
 username=admin
-password=ngumani123
+password=0000
+
+# Cau hinh tu dong Backblaze B2 (co the sua truc tiep tai day)
+b2_key_id=00446f57311e5b10000000002
+b2_application_key=K004QsF4r+fEiYpNNcrD+8s5+kzVfAQ
+b2_bucket_name=
+b2_bucket_id=

@@ -65,11 +65,18 @@ import {
 import { formatFileSize, formatTime } from './utils/format';
 import {
   buildNativeB2ProxyUrl,
+  clearOfflineCacheDB,
   ensureNativeAudioProxyInfo,
   filesToOfflineTracks,
+  getCachedNativeProxyInfo,
+  getOfflineTrackKey,
+  rebindNativeProxyTracks,
+  rebindNativeProxyUrl,
+  rehydrateOfflineTracksFromCache,
   scanAllOfflineMusicNative,
   scanDirectoryWithPicker,
   scanFolderNative,
+  scanSavedDirectoryHandle,
 } from './utils/offlineScanner';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
@@ -84,6 +91,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
 const FAVORITES_STORAGE_KEY = 'ttpod_white_favorites_v1';
+const OFFLINE_TRACKS_STORAGE_KEY = 'tnhac_offline_tracks_v1';
 const DEFAULT_COVER = '/src/assets/images/cover_default_vinyl_1796010501924.jpg';
 
 const EQ_PRESETS: Record<EqPresetId, { label: string; gains: number[] }> = {
@@ -136,9 +144,60 @@ function loadSavedFavorites(): string[] {
   }
 }
 
+function loadSavedOfflineTracks(): Track[] {
+  try {
+    const raw = localStorage.getItem(OFFLINE_TRACKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is Track =>
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof item.id === 'string' &&
+              typeof item.fileName === 'string' &&
+              item.source === 'offline'
+          )
+      )
+      .map((item) => ({
+        ...item,
+        localObjectUrl: item.localObjectUrl?.startsWith('blob:')
+          ? undefined
+          : item.localObjectUrl,
+        coverUrl: item.coverUrl?.startsWith('blob:') ? undefined : item.coverUrl,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineTracksToStorage(list: Track[]): void {
+  try {
+    if (list.length === 0) {
+      localStorage.removeItem(OFFLINE_TRACKS_STORAGE_KEY);
+      return;
+    }
+    const serializable = list.map((t) => ({
+      ...t,
+      localObjectUrl: t.localObjectUrl?.startsWith('blob:') ? undefined : t.localObjectUrl,
+      coverUrl: t.coverUrl?.startsWith('blob:') ? undefined : t.coverUrl,
+    }));
+    localStorage.setItem(OFFLINE_TRACKS_STORAGE_KEY, JSON.stringify(serializable));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 function resolveCoverUrl(track: Track | null): string {
   if (!track) return DEFAULT_COVER;
-  if (track.source === 'offline') return track.coverUrl || DEFAULT_COVER;
+  if (track.source === 'offline') {
+    if (track.coverUrl && isCapacitorNative()) {
+      return rebindNativeProxyUrl(track.coverUrl, getCachedNativeProxyInfo()) || track.coverUrl;
+    }
+    return track.coverUrl || DEFAULT_COVER;
+  }
   if (!getServerBaseUrl() && isDirectB2Configured() && track.source === 'b2') {
     return resolveDirectB2TrackCoverUrl(track) || DEFAULT_COVER;
   }
@@ -180,7 +239,7 @@ function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('player');
   const [tracks, setTracks] = useState<Track[]>([]);
-  const [offlineTracks, setOfflineTracks] = useState<Track[]>([]);
+  const [offlineTracks, setOfflineTracks] = useState<Track[]>(loadSavedOfflineTracks);
   const [b2Status, setB2Status] = useState<B2ConfigStatus>({
     configured: false,
     keyIdMasked: '',
@@ -278,20 +337,21 @@ export default function App() {
     }
   }, [favorites]);
 
-  // Revoke offline blob URLs on unmount
+  const offlineTracksRef = useRef<Track[]>(offlineTracks);
+  useEffect(() => {
+    offlineTracksRef.current = offlineTracks;
+    saveOfflineTracksToStorage(offlineTracks);
+  }, [offlineTracks]);
+
+  // Revoke offline blob URLs only on unmount
   useEffect(() => {
     return () => {
-      offlineTracks.forEach((t) => {
+      offlineTracksRef.current.forEach((t) => {
         if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
         if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
       });
     };
-  }, [offlineTracks]);
-
-  const offlineTracksRef = useRef<Track[]>([]);
-  useEffect(() => {
-    offlineTracksRef.current = offlineTracks;
-  }, [offlineTracks]);
+  }, []);
 
   const applyServerTracks = useCallback((nextTracks: Track[], nextB2?: B2ConfigStatus) => {
     setTracks(nextTracks);
@@ -400,7 +460,32 @@ export default function App() {
 
   useEffect(() => {
     if (isCapacitorNative()) {
-      ensureNativeAudioProxyInfo().catch(() => null);
+      ensureNativeAudioProxyInfo()
+        .then((info) => {
+          if (info) {
+            setOfflineTracks((prev) => rebindNativeProxyTracks(prev, info));
+          }
+        })
+        .catch(() => null);
+    } else if (offlineTracksRef.current.length > 0) {
+      rehydrateOfflineTracksFromCache(offlineTracksRef.current)
+        .then((restored) => {
+          setOfflineTracks((prev) => {
+            if (prev.length === 0) return prev;
+            const restoredMap = new Map(restored.map((t) => [t.id, t]));
+            let changed = false;
+            const next = prev.map((t) => {
+              const hit = restoredMap.get(t.id);
+              if (hit && hit.localObjectUrl && hit.localObjectUrl !== t.localObjectUrl) {
+                changed = true;
+                return { ...t, localObjectUrl: hit.localObjectUrl };
+              }
+              return t;
+            });
+            return changed ? next : prev;
+          });
+        })
+        .catch(() => {});
     }
     fetchTracks({ sync: true });
   }, [fetchTracks]);
@@ -613,8 +698,17 @@ export default function App() {
   }, []);
 
   const getTrackAudioUrl = useCallback((track: Track): string => {
-    if (track.source === 'offline' && track.localObjectUrl) {
-      return track.localObjectUrl;
+    if (track.source === 'offline') {
+      if (track.localObjectUrl) {
+        if (isCapacitorNative()) {
+          return (
+            rebindNativeProxyUrl(track.localObjectUrl, getCachedNativeProxyInfo()) ||
+            track.localObjectUrl
+          );
+        }
+        return track.localObjectUrl;
+      }
+      return track.fallbackObjectUrl || '';
     }
     if (isDirectB2Active() && track.source === 'b2') {
       if (isCapacitorNative()) {
@@ -1077,12 +1171,15 @@ export default function App() {
   };
 
   // Offline Download / Folder Scanning Handlers
-  const offlineKnownKeysRef = useRef<Set<string>>(new Set());
+  const offlineKnownKeysRef = useRef<Set<string>>(
+    new Set(offlineTracks.map((t) => getOfflineTrackKey(t)))
+  );
+  const offlineUpdateOnlyRef = useRef(false);
 
   const collectUniqueOfflineTracks = useCallback((incoming: Track[]): Track[] => {
     const unique: Track[] = [];
     for (const t of incoming) {
-      const key = `${t.fileName}:${t.fileSize}`;
+      const key = getOfflineTrackKey(t);
       if (offlineKnownKeysRef.current.has(key)) continue;
       offlineKnownKeysRef.current.add(key);
       unique.push(t);
@@ -1091,10 +1188,10 @@ export default function App() {
   }, []);
 
   const appendOfflineBatch = useCallback(
-    (incomingBatch: Track[]) => {
-      if (incomingBatch.length === 0) return;
+    (incomingBatch: Track[]): number => {
+      if (incomingBatch.length === 0) return 0;
       const unique = collectUniqueOfflineTracks(incomingBatch);
-      if (unique.length === 0) return;
+      if (unique.length === 0) return 0;
 
       setOfflineTracks((prev) => [...unique, ...prev]);
       setRecentOfflineIds((ids) => [...unique.map((u) => u.id), ...ids].slice(0, 300));
@@ -1103,12 +1200,18 @@ export default function App() {
         latestTitle: unique[unique.length - 1].title,
         recentTitles: [...unique.map((u) => u.title), ...(live?.recentTitles || [])].slice(0, 4),
       }));
+      return unique.length;
     },
     [collectUniqueOfflineTracks]
   );
 
-  const mergeOfflineTracks = (incoming: Track[], folderName: string) => {
-    if (incoming.length === 0) {
+  const mergeOfflineTracks = (
+    incoming: Track[],
+    folderName: string,
+    alreadyAddedCount = 0,
+    updateOnly = false
+  ) => {
+    if (incoming.length === 0 && !updateOnly) {
       setOfflineScanLive(null);
       setOfflineMessage(`Không tìm thấy tệp nhạc nào trong "${folderName}".`);
       return;
@@ -1123,8 +1226,20 @@ export default function App() {
         recentTitles: [...unique.map((u) => u.title), ...(live?.recentTitles || [])].slice(0, 4),
       }));
     }
+    const totalNew = alreadyAddedCount + unique.length;
     setOfflineFolderFilter('all');
-    setOfflineMessage(`Đã quét ${incoming.length} bài hát từ "${folderName}".`);
+    if (updateOnly) {
+      if (totalNew > 0) {
+        setOfflineMessage(`Đã cập nhật thêm ${totalNew} bài hát mới từ "${folderName}".`);
+      } else {
+        setOfflineScanLive(null);
+        setOfflineMessage(
+          `Danh sách đã đầy đủ, chưa có bài hát mới (${offlineTracksRef.current.length} bài hiện có).`
+        );
+      }
+    } else {
+      setOfflineMessage(`Đã quét ${incoming.length} bài hát từ "${folderName}".`);
+    }
   };
 
   const resetOfflineFiltersForScan = () => {
@@ -1136,26 +1251,28 @@ export default function App() {
   };
 
   const handleScanDownloadsFolder = async () => {
+    offlineUpdateOnlyRef.current = false;
     setOfflineMessage('');
     resetOfflineFiltersForScan();
     setScanningOffline(true);
+    let added = 0;
     try {
       if (isCapacitorNative()) {
         const res = await scanAllOfflineMusicNative((batch) => {
-          appendOfflineBatch(batch);
+          added += appendOfflineBatch(batch);
         });
         const label =
           res.downloadsCount > 0
             ? `toàn bộ máy (${res.downloadsCount} bài trong Download)`
             : 'toàn bộ bộ nhớ thiết bị';
-        mergeOfflineTracks(res.tracks, label);
+        mergeOfflineTracks(res.tracks, label, added);
         return;
       }
 
       const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
-        appendOfflineBatch(batch);
+        added += appendOfflineBatch(batch);
       });
-      mergeOfflineTracks(scanned, folderName);
+      mergeOfflineTracks(scanned, folderName, added);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setOfflineScanLive(null);
@@ -1178,23 +1295,73 @@ export default function App() {
     }
   };
 
-  const handleScanSpecificFolder = async () => {
+  const handleUpdateOfflineMusic = async () => {
     setOfflineMessage('');
-    resetOfflineFiltersForScan();
+    setOfflineScanLive({ addedCount: 0, latestTitle: '', recentTitles: [] });
     setScanningOffline(true);
+    let added = 0;
     try {
       if (isCapacitorNative()) {
-        const { tracks: scanned, folderName } = await scanFolderNative((batch) => {
-          appendOfflineBatch(batch);
+        const res = await scanAllOfflineMusicNative((batch) => {
+          added += appendOfflineBatch(batch);
         });
-        mergeOfflineTracks(scanned, folderName);
+        mergeOfflineTracks(res.tracks, 'bộ nhớ thiết bị', added, true);
+        return;
+      }
+
+      const savedScan = await scanSavedDirectoryHandle((batch) => {
+        added += appendOfflineBatch(batch);
+      });
+      if (savedScan) {
+        mergeOfflineTracks(savedScan.tracks, savedScan.folderName, added, true);
         return;
       }
 
       const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
-        appendOfflineBatch(batch);
+        added += appendOfflineBatch(batch);
       });
-      mergeOfflineTracks(scanned, folderName);
+      mergeOfflineTracks(scanned, folderName, added, true);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setOfflineScanLive(null);
+        setScanningOffline(false);
+        return;
+      }
+      if (isCapacitorNative()) {
+        const msg = err instanceof Error ? err.message : '';
+        setOfflineMessage(
+          msg && !/NATIVE_ONLY|UNIMPLEMENTED/i.test(msg)
+            ? msg
+            : 'Không thể cập nhật tự động. Hãy kiểm tra quyền Âm thanh/Bộ nhớ hoặc thử "Quét thư mục".'
+        );
+        return;
+      }
+      offlineUpdateOnlyRef.current = true;
+      folderInputRef.current?.click();
+    } finally {
+      setScanningOffline(false);
+    }
+  };
+
+  const handleScanSpecificFolder = async () => {
+    offlineUpdateOnlyRef.current = false;
+    setOfflineMessage('');
+    resetOfflineFiltersForScan();
+    setScanningOffline(true);
+    let added = 0;
+    try {
+      if (isCapacitorNative()) {
+        const { tracks: scanned, folderName } = await scanFolderNative((batch) => {
+          added += appendOfflineBatch(batch);
+        });
+        mergeOfflineTracks(scanned, folderName, added);
+        return;
+      }
+
+      const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
+        added += appendOfflineBatch(batch);
+      });
+      mergeOfflineTracks(scanned, folderName, added);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '';
       if (
@@ -1221,18 +1388,28 @@ export default function App() {
 
   const handleFolderInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0) {
+      offlineUpdateOnlyRef.current = false;
+      return;
+    }
+    const isUpdateOnly = offlineUpdateOnlyRef.current;
+    offlineUpdateOnlyRef.current = false;
     setScanningOffline(true);
     setOfflineMessage('');
-    resetOfflineFiltersForScan();
+    if (!isUpdateOnly) {
+      resetOfflineFiltersForScan();
+    } else {
+      setOfflineScanLive({ addedCount: 0, latestTitle: '', recentTitles: [] });
+    }
+    let added = 0;
     try {
       const files = Array.from(fileList);
       const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
       const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Thư mục trên máy';
       const scanned = await filesToOfflineTracks(files, folderName, (batch) => {
-        appendOfflineBatch(batch);
+        added += appendOfflineBatch(batch);
       });
-      mergeOfflineTracks(scanned, folderName);
+      mergeOfflineTracks(scanned, folderName, added, isUpdateOnly);
     } finally {
       setScanningOffline(false);
       e.target.value = '';
@@ -1245,11 +1422,17 @@ export default function App() {
       if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
     });
     offlineKnownKeysRef.current.clear();
+    try {
+      localStorage.removeItem(OFFLINE_TRACKS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    clearOfflineCacheDB().catch(() => {});
     setOfflineTracks([]);
     setRecentOfflineIds([]);
     setOfflineScanLive(null);
     setOfflineFolderFilter('all');
-    setOfflineMessage('Đã xóa danh sách nhạc Offline tạm thời.');
+    setOfflineMessage('Đã xóa danh sách nhạc Offline đã lưu.');
   };
 
   const surfaceStyle: CSSProperties = useMemo(() => {
@@ -2211,6 +2394,17 @@ export default function App() {
                     >
                       <FolderSearch className="w-3.5 h-3.5" />
                       <span>{scanningOffline ? 'Đang quét...' : 'Quét nhạc'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={scanningOffline}
+                      onClick={handleUpdateOfflineMusic}
+                      title="Kiểm tra và chỉ thêm các bài hát mới vào danh sách đã lưu"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${scanningOffline ? 'animate-spin' : ''}`} />
+                      <span>Cập nhật</span>
                     </button>
 
                     <button

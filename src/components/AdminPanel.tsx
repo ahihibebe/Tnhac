@@ -266,6 +266,11 @@ export function AdminPanel({
       return;
     }
 
+    if (!/^\d{4}$/.test(password)) {
+      setLoginError('Vui lòng nhập mật khẩu gồm đúng 4 chữ số (0-9).');
+      return;
+    }
+
     setLoginLoading(true);
     try {
       const res = await fetch(resolveApiUrl('/api/admin/login'), {
@@ -862,6 +867,10 @@ export function AdminPanel({
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
+    if (!/^\d{4}$/.test(newAdminPassword)) {
+      setFeedback({ type: 'error', text: 'Mật khẩu mới phải gồm đúng 4 chữ số (0-9).' });
+      return;
+    }
     setChangingPass(true);
     setFeedback(null);
     try {
@@ -950,15 +959,20 @@ export function AdminPanel({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Mật khẩu quản trị
+                  Mật khẩu quản trị (4 chữ số)
                 </label>
                 <input
                   type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{4}"
+                  minLength={4}
+                  maxLength={4}
+                  autoComplete="current-password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Nhập mật khẩu trong tệp admin.txt"
+                  onChange={(e) => setPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="Nhập 4 chữ số (0-9)"
                   required
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600 tracking-widest"
                 />
               </div>
 
@@ -1254,16 +1268,19 @@ export function AdminPanel({
         >
           <div className="flex-1 min-w-[220px]">
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Mật khẩu quản trị mới (lưu vào data/admin.txt)
+              Mật khẩu quản trị mới (4 chữ số, lưu vào data/admin.txt)
             </label>
             <input
               type="password"
+              inputMode="numeric"
+              pattern="[0-9]{4}"
+              minLength={4}
+              maxLength={4}
               value={newAdminPassword}
-              onChange={(e) => setNewAdminPassword(e.target.value)}
-              placeholder="Ít nhất 6 ký tự"
-              minLength={6}
+              onChange={(e) => setNewAdminPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="Nhập đúng 4 chữ số"
               required
-              className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600 tracking-widest"
             />
           </div>
           <button

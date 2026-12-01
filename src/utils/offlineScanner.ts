@@ -4,6 +4,11 @@ import type { Track } from '../types/music';
 const AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
 const IGNORED_DIRS = new Set(['android', '.thumbnails', '.trash', '.git', 'node_modules']);
 
+const OFFLINE_IDB_NAME = 'tnhac_offline_cache_v1';
+const OFFLINE_IDB_FILES_STORE = 'files';
+const OFFLINE_IDB_HANDLES_STORE = 'handles';
+const LAST_DIR_HANDLE_KEY = 'lastDirectory';
+
 export type OfflineScanProgressCallback = (
   batchTracks: Track[],
   info: { totalFound: number; latestTitle: string }
@@ -27,7 +32,7 @@ interface NativeOfflineTrackItem {
   createdAt?: number;
 }
 
-interface NativeProxyInfo {
+export interface NativeProxyInfo {
   port: number;
   token: string;
   baseUrl: string;
@@ -67,6 +72,10 @@ const OfflineMusicPlugin = registerPlugin<OfflineMusicPluginInterface>('OfflineM
 
 let cachedNativeProxyInfo: NativeProxyInfo | null = null;
 
+export function getCachedNativeProxyInfo(): NativeProxyInfo | null {
+  return cachedNativeProxyInfo;
+}
+
 export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | null> {
   if (!Capacitor.isNativePlatform()) return null;
   if (cachedNativeProxyInfo && cachedNativeProxyInfo.port > 0 && cachedNativeProxyInfo.token) {
@@ -82,6 +91,48 @@ export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | nu
     return null;
   }
   return null;
+}
+
+export function rebindNativeProxyUrl(
+  url: string | undefined,
+  proxyInfo: NativeProxyInfo | null
+): string | undefined {
+  if (!url || !proxyInfo || !proxyInfo.port || !proxyInfo.token) return url;
+  if (!url.startsWith('http://127.0.0.1:')) return url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.pathname !== '/local' && parsed.pathname !== '/b2') {
+      return url;
+    }
+    parsed.port = String(proxyInfo.port);
+    parsed.searchParams.set('token', proxyInfo.token);
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function rebindNativeProxyTracks(
+  tracks: Track[],
+  proxyInfo: NativeProxyInfo | null
+): Track[] {
+  if (!proxyInfo || tracks.length === 0) return tracks;
+  let changed = false;
+  const next = tracks.map((track) => {
+    if (track.source !== 'offline') return track;
+    const nextAudio = rebindNativeProxyUrl(track.localObjectUrl, proxyInfo);
+    const nextCover = rebindNativeProxyUrl(track.coverUrl, proxyInfo);
+    if (nextAudio === track.localObjectUrl && nextCover === track.coverUrl) {
+      return track;
+    }
+    changed = true;
+    return {
+      ...track,
+      localObjectUrl: nextAudio,
+      coverUrl: nextCover,
+    };
+  });
+  return changed ? next : tracks;
 }
 
 export function buildNativeB2ProxyUrl(params: {
@@ -112,6 +163,10 @@ export async function openNativeCastSettings(): Promise<boolean> {
 export function isAudioFile(fileName: string): boolean {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
   return AUDIO_EXTS.has(ext);
+}
+
+export function getOfflineTrackKey(track: Pick<Track, 'fileName' | 'fileSize'>): string {
+  return `${track.fileName}:${track.fileSize}`;
 }
 
 function parseNameAndArtist(fileName: string): { title: string; artist: string } {
@@ -245,6 +300,185 @@ function extractFolderLabel(file: File, fallbackLabel: string): string {
   return fallbackLabel;
 }
 
+// ---------------- Web IndexedDB Persistence Helpers ----------------
+
+function openOfflineCacheDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(OFFLINE_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(OFFLINE_IDB_FILES_STORE)) {
+          db.createObjectStore(OFFLINE_IDB_FILES_STORE, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(OFFLINE_IDB_HANDLES_STORE)) {
+          db.createObjectStore(OFFLINE_IDB_HANDLES_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function saveOfflineFilesToCache(files: File[]): Promise<void> {
+  if (Capacitor.isNativePlatform() || files.length === 0) return;
+  const db = await openOfflineCacheDb();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(OFFLINE_IDB_FILES_STORE, 'readwrite');
+      const store = tx.objectStore(OFFLINE_IDB_FILES_STORE);
+      for (const file of files) {
+        try {
+          store.put({
+            key: `${file.name}:${file.size}`,
+            file,
+            savedAt: Date.now(),
+          });
+        } catch {
+          // Ignore single-file serialization error
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // Ignore storage quota or transaction issues
+  } finally {
+    db.close();
+  }
+}
+
+export async function rehydrateOfflineTracksFromCache(tracks: Track[]): Promise<Track[]> {
+  if (Capacitor.isNativePlatform() || tracks.length === 0) return tracks;
+  const needsRestore = tracks.some(
+    (t) => t.source === 'offline' && (!t.localObjectUrl || t.localObjectUrl.startsWith('blob:'))
+  );
+  if (!needsRestore) return tracks;
+
+  const db = await openOfflineCacheDb();
+  if (!db) return tracks;
+
+  try {
+    const fileMap = new Map<string, File>();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(OFFLINE_IDB_FILES_STORE, 'readonly');
+      const store = tx.objectStore(OFFLINE_IDB_FILES_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rows = Array.isArray(req.result) ? req.result : [];
+        for (const row of rows as Array<{ key?: string; file?: File }>) {
+          if (row?.key && row?.file instanceof Blob) {
+            fileMap.set(row.key, row.file as File);
+          }
+        }
+        resolve();
+      };
+      req.onerror = () => resolve();
+    });
+
+    if (fileMap.size === 0) return tracks;
+
+    let changed = false;
+    const restored = tracks.map((track) => {
+      if (track.source !== 'offline') return track;
+      if (track.localObjectUrl && !track.localObjectUrl.startsWith('blob:')) {
+        return track;
+      }
+      const cachedFile = fileMap.get(getOfflineTrackKey(track));
+      if (!cachedFile) return track;
+      changed = true;
+      return {
+        ...track,
+        localObjectUrl: URL.createObjectURL(cachedFile),
+      };
+    });
+
+    return changed ? restored : tracks;
+  } catch {
+    return tracks;
+  } finally {
+    db.close();
+  }
+}
+
+interface DirectoryHandleLike {
+  kind: 'directory' | 'file';
+  name: string;
+  values?: () => AsyncIterable<DirectoryHandleLike>;
+  getFile?: () => Promise<File>;
+  queryPermission?: (desc?: { mode?: 'read' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?: (desc?: { mode?: 'read' }) => Promise<'granted' | 'denied' | 'prompt'>;
+}
+
+async function saveLastDirectoryHandle(handle: DirectoryHandleLike): Promise<void> {
+  if (Capacitor.isNativePlatform()) return;
+  const db = await openOfflineCacheDb();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(OFFLINE_IDB_HANDLES_STORE, 'readwrite');
+      tx.objectStore(OFFLINE_IDB_HANDLES_STORE).put({ id: LAST_DIR_HANDLE_KEY, handle });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Handle may not be structured-cloneable in all browsers
+  } finally {
+    db.close();
+  }
+}
+
+async function getLastDirectoryHandle(): Promise<DirectoryHandleLike | null> {
+  if (Capacitor.isNativePlatform()) return null;
+  const db = await openOfflineCacheDb();
+  if (!db) return null;
+  try {
+    return await new Promise<DirectoryHandleLike | null>((resolve) => {
+      const tx = db.transaction(OFFLINE_IDB_HANDLES_STORE, 'readonly');
+      const req = tx.objectStore(OFFLINE_IDB_HANDLES_STORE).get(LAST_DIR_HANDLE_KEY);
+      req.onsuccess = () => {
+        const res = req.result as { handle?: DirectoryHandleLike } | undefined;
+        resolve(res?.handle || null);
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+export async function clearOfflineCacheDB(): Promise<void> {
+  if (Capacitor.isNativePlatform()) return;
+  const db = await openOfflineCacheDb();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(
+        [OFFLINE_IDB_FILES_STORE, OFFLINE_IDB_HANDLES_STORE],
+        'readwrite'
+      );
+      tx.objectStore(OFFLINE_IDB_FILES_STORE).clear();
+      tx.objectStore(OFFLINE_IDB_HANDLES_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore
+  } finally {
+    db.close();
+  }
+}
+
 async function fileToTrack(
   file: File,
   folderLabel: string,
@@ -291,6 +525,8 @@ export async function filesToOfflineTracks(
   onProgress?: OfflineScanProgressCallback
 ): Promise<Track[]> {
   const audioFiles = files.filter((f) => isAudioFile(f.name));
+  saveOfflineFilesToCache(audioFiles).catch(() => {});
+
   const tracks: Track[] = [];
   const fastMode = audioFiles.length > 24;
   const batchSize = 12;
@@ -310,39 +546,10 @@ export async function filesToOfflineTracks(
   return tracks;
 }
 
-interface DirectoryHandleLike {
-  kind: 'directory' | 'file';
-  name: string;
-  values?: () => AsyncIterable<DirectoryHandleLike>;
-  getFile?: () => Promise<File>;
-}
-
-export async function scanDirectoryWithPicker(
+async function scanDirectoryHandle(
+  rootHandle: DirectoryHandleLike,
   onProgress?: OfflineScanProgressCallback
-): Promise<{
-  tracks: Track[];
-  folderName: string;
-}> {
-  const pickerFn = (
-    window as unknown as {
-      showDirectoryPicker?: (opts?: {
-        id?: string;
-        mode?: 'read';
-        startIn?: string;
-      }) => Promise<DirectoryHandleLike>;
-    }
-  ).showDirectoryPicker;
-
-  if (!pickerFn) {
-    throw new Error('UNSUPPORTED');
-  }
-
-  const rootHandle = await pickerFn({
-    id: 'tnhac-downloads',
-    mode: 'read',
-    startIn: 'downloads',
-  });
-
+): Promise<{ tracks: Track[]; folderName: string }> {
   const tracks: Track[] = [];
   let pending: Array<{ file: File; folder: string }> = [];
   const batchSize = 12;
@@ -351,6 +558,7 @@ export async function scanDirectoryWithPicker(
     if (pending.length === 0) return;
     const chunk = pending;
     pending = [];
+    saveOfflineFilesToCache(chunk.map((item) => item.file)).catch(() => {});
     const fastMode = tracks.length + chunk.length > 24;
     const parsed = await Promise.all(
       chunk.map((item) => fileToTrack(item.file, item.folder, fastMode))
@@ -387,6 +595,58 @@ export async function scanDirectoryWithPicker(
   await flushPending();
 
   return { tracks, folderName: rootName };
+}
+
+export async function scanDirectoryWithPicker(
+  onProgress?: OfflineScanProgressCallback
+): Promise<{
+  tracks: Track[];
+  folderName: string;
+}> {
+  const pickerFn = (
+    window as unknown as {
+      showDirectoryPicker?: (opts?: {
+        id?: string;
+        mode?: 'read';
+        startIn?: string;
+      }) => Promise<DirectoryHandleLike>;
+    }
+  ).showDirectoryPicker;
+
+  if (!pickerFn) {
+    throw new Error('UNSUPPORTED');
+  }
+
+  const rootHandle = await pickerFn({
+    id: 'tnhac-downloads',
+    mode: 'read',
+    startIn: 'downloads',
+  });
+
+  saveLastDirectoryHandle(rootHandle).catch(() => {});
+  return scanDirectoryHandle(rootHandle, onProgress);
+}
+
+export async function scanSavedDirectoryHandle(
+  onProgress?: OfflineScanProgressCallback
+): Promise<{
+  tracks: Track[];
+  folderName: string;
+} | null> {
+  const handle = await getLastDirectoryHandle();
+  if (!handle) return null;
+  try {
+    if (handle.queryPermission) {
+      let state = await handle.queryPermission({ mode: 'read' });
+      if (state !== 'granted' && handle.requestPermission) {
+        state = await handle.requestPermission({ mode: 'read' });
+      }
+      if (state !== 'granted') return null;
+    }
+    return await scanDirectoryHandle(handle, onProgress);
+  } catch {
+    return null;
+  }
 }
 
 function mapNativeItemsToTracks(items: NativeOfflineTrackItem[]): Track[] {

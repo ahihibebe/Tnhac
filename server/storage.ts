@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { B2ConfigStatus, Track } from '../src/types/music.ts';
-import { ensureDataDir } from './auth.ts';
+import { ensureDataDir, readB2ConfigFromAdminTxt } from './auth.ts';
 import type { B2Credentials } from './b2.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -251,12 +251,18 @@ export function getActiveB2Credentials(): {
   const envBucketId = process.env.B2_BUCKET_ID?.trim() || '';
   const envBucketName = process.env.B2_BUCKET_NAME?.trim() || '';
 
+  const adminTxtB2 = readB2ConfigFromAdminTxt();
   const saved = getStoredB2Config();
 
-  const keyId = envKeyId || saved?.keyId || '';
-  const applicationKey = envAppKey || saved?.applicationKey || '';
-  const bucketId = envBucketId || saved?.bucketId || '';
-  const bucketName = envBucketName || saved?.bucketName || '';
+  const keyId = envKeyId || adminTxtB2.keyId || saved?.keyId || '';
+  const applicationKey = envAppKey || adminTxtB2.applicationKey || saved?.applicationKey || '';
+
+  // Avoid reusing bucket metadata from an unrelated prior keyId
+  const savedMatchesKey = Boolean(saved && saved.keyId && saved.keyId === keyId);
+  const bucketId =
+    envBucketId || adminTxtB2.bucketId || (savedMatchesKey ? saved?.bucketId || '' : '');
+  const bucketName =
+    envBucketName || adminTxtB2.bucketName || (savedMatchesKey ? saved?.bucketName || '' : '');
 
   const hasApplicationKey = Boolean(applicationKey);
   const appKeyMasked =
@@ -267,7 +273,13 @@ export function getActiveB2Credentials(): {
         : '';
 
   const source: 'env' | 'saved' | 'none' =
-    envKeyId && envAppKey ? 'env' : saved?.keyId || envAppKey ? (saved ? 'saved' : 'env') : 'none';
+    envKeyId && envAppKey
+      ? 'env'
+      : (adminTxtB2.keyId && adminTxtB2.applicationKey) || (saved?.keyId && saved?.applicationKey)
+        ? 'saved'
+        : hasApplicationKey
+          ? 'env'
+          : 'none';
 
   if (keyId && applicationKey) {
     return {

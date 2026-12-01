@@ -10,6 +10,7 @@ import {
   requireAdmin,
   signAdminToken,
   updateAdminPasswordInTxt,
+  updateB2ConfigInAdminTxt,
   verifyAdminCredentials,
   verifyAdminToken,
   type AuthenticatedRequest,
@@ -291,6 +292,11 @@ async function startServer() {
 
   // Ensure initial demo tracks exist on startup
   loadTracks();
+  if (getActiveB2Credentials().creds) {
+    syncCatalogWithB2().catch((err) => {
+      console.warn('Initial Backblaze B2 auto-sync skipped:', err instanceof Error ? err.message : err);
+    });
+  }
 
   // Global CORS for /api/* (supports Android APK / Capacitor WebView & Chromecast)
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
@@ -542,8 +548,8 @@ async function startServer() {
 
   app.post('/api/admin/change-password', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
-    if (newPassword.length < 6) {
-      res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+    if (!/^\d{4}$/.test(newPassword)) {
+      res.status(400).json({ error: 'Mật khẩu quản trị phải gồm đúng 4 chữ số (0-9).' });
       return;
     }
     updateAdminPasswordInTxt(newPassword);
@@ -559,22 +565,26 @@ async function startServer() {
   app.post('/api/admin/b2-config', requireAdmin, async (req: Request, res: Response) => {
     try {
       const existing = getStoredB2Config();
+      const active = getActiveB2Credentials().creds;
       const keyId =
         typeof req.body?.keyId === 'string' && req.body.keyId.trim()
           ? req.body.keyId.trim()
-          : process.env.B2_KEY_ID?.trim() || existing?.keyId || '';
+          : process.env.B2_KEY_ID?.trim() || active?.keyId || existing?.keyId || '';
       const applicationKey =
         typeof req.body?.applicationKey === 'string' && req.body.applicationKey.trim()
           ? req.body.applicationKey.trim()
-          : process.env.B2_APPLICATION_KEY?.trim() || existing?.applicationKey || '';
+          : process.env.B2_APPLICATION_KEY?.trim() ||
+            active?.applicationKey ||
+            existing?.applicationKey ||
+            '';
       const bucketName =
         typeof req.body?.bucketName === 'string'
           ? req.body.bucketName.trim()
-          : process.env.B2_BUCKET_NAME?.trim() || existing?.bucketName || '';
+          : process.env.B2_BUCKET_NAME?.trim() || active?.bucketName || existing?.bucketName || '';
       const bucketId =
         typeof req.body?.bucketId === 'string'
           ? req.body.bucketId.trim()
-          : process.env.B2_BUCKET_ID?.trim() || existing?.bucketId || '';
+          : process.env.B2_BUCKET_ID?.trim() || active?.bucketId || existing?.bucketId || '';
 
       if (!keyId || !applicationKey) {
         res.status(400).json({ error: 'Vui lòng nhập đầy đủ Key ID và Application Key của Backblaze B2.' });
@@ -595,6 +605,13 @@ async function startServer() {
         bucketId: resolved.bucketId,
         bucketName: resolved.bucketName,
         lastSyncedAt: existing?.lastSyncedAt,
+      });
+
+      updateB2ConfigInAdminTxt({
+        keyId,
+        applicationKey,
+        bucketId: resolved.bucketId,
+        bucketName: resolved.bucketName,
       });
 
       res.json({
