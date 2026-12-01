@@ -1,14 +1,18 @@
 import {
   AudioLines,
   Cast,
+  CheckCircle2,
   FolderOpen,
   FolderSearch,
   HardDrive,
   Heart,
   ListMusic,
+  Loader2,
+  Minus,
   Music2,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Repeat,
   Repeat1,
@@ -191,6 +195,12 @@ export default function App() {
   // Offline scanner state
   const [scanningOffline, setScanningOffline] = useState(false);
   const [offlineMessage, setOfflineMessage] = useState('');
+  const [offlineScanLive, setOfflineScanLive] = useState<{
+    addedCount: number;
+    latestTitle: string;
+    recentTitles: string[];
+  } | null>(null);
+  const [recentOfflineIds, setRecentOfflineIds] = useState<string[]>([]);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   // Playback state
@@ -200,6 +210,8 @@ export default function App() {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
+  const [volumePopoverOpen, setVolumePopoverOpen] = useState(false);
+  const volumePopoverRef = useRef<HTMLDivElement | null>(null);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
   const [audioError, setAudioError] = useState('');
@@ -543,6 +555,46 @@ export default function App() {
       el.muted = muted;
     });
   }, [volume, muted]);
+
+  useEffect(() => {
+    if (!volumePopoverOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (volumePopoverRef.current && !volumePopoverRef.current.contains(e.target as Node)) {
+        setVolumePopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setVolumePopoverOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [volumePopoverOpen]);
+
+  const applyVolumeLevel = useCallback(
+    (nextLevel: number) => {
+      const clamped = Math.max(0, Math.min(1, Math.round(nextLevel * 100) / 100));
+      setVolume(clamped);
+      setMuted(clamped === 0);
+      if (chromecast.castConnected) {
+        chromecast.setCastVolumeLevel(clamped);
+      }
+    },
+    [chromecast]
+  );
+
+  const stepVolume = useCallback(
+    (delta: number) => {
+      const base = muted ? 0 : volume;
+      applyVolumeLevel(base + delta);
+    },
+    [applyVolumeLevel, muted, volume]
+  );
 
   const isDirectB2Active = () => !getServerBaseUrl() && isDirectB2Configured();
 
@@ -1025,26 +1077,73 @@ export default function App() {
   };
 
   // Offline Download / Folder Scanning Handlers
+  const offlineKnownKeysRef = useRef<Set<string>>(new Set());
+
+  const collectUniqueOfflineTracks = useCallback((incoming: Track[]): Track[] => {
+    const unique: Track[] = [];
+    for (const t of incoming) {
+      const key = `${t.fileName}:${t.fileSize}`;
+      if (offlineKnownKeysRef.current.has(key)) continue;
+      offlineKnownKeysRef.current.add(key);
+      unique.push(t);
+    }
+    return unique;
+  }, []);
+
+  const appendOfflineBatch = useCallback(
+    (incomingBatch: Track[]) => {
+      if (incomingBatch.length === 0) return;
+      const unique = collectUniqueOfflineTracks(incomingBatch);
+      if (unique.length === 0) return;
+
+      setOfflineTracks((prev) => [...unique, ...prev]);
+      setRecentOfflineIds((ids) => [...unique.map((u) => u.id), ...ids].slice(0, 300));
+      setOfflineScanLive((live) => ({
+        addedCount: (live?.addedCount || 0) + unique.length,
+        latestTitle: unique[unique.length - 1].title,
+        recentTitles: [...unique.map((u) => u.title), ...(live?.recentTitles || [])].slice(0, 4),
+      }));
+    },
+    [collectUniqueOfflineTracks]
+  );
+
   const mergeOfflineTracks = (incoming: Track[], folderName: string) => {
     if (incoming.length === 0) {
+      setOfflineScanLive(null);
       setOfflineMessage(`Không tìm thấy tệp nhạc nào trong "${folderName}".`);
       return;
     }
-    setOfflineTracks((prev) => {
-      const existingNames = new Set(prev.map((t) => `${t.fileName}:${t.fileSize}`));
-      const unique = incoming.filter((t) => !existingNames.has(`${t.fileName}:${t.fileSize}`));
-      return [...unique, ...prev];
-    });
+    const unique = collectUniqueOfflineTracks(incoming);
+    if (unique.length > 0) {
+      setOfflineTracks((prev) => [...unique, ...prev]);
+      setRecentOfflineIds((ids) => [...unique.map((u) => u.id), ...ids].slice(0, 300));
+      setOfflineScanLive((live) => ({
+        addedCount: (live?.addedCount || 0) + unique.length,
+        latestTitle: unique[unique.length - 1].title,
+        recentTitles: [...unique.map((u) => u.title), ...(live?.recentTitles || [])].slice(0, 4),
+      }));
+    }
     setOfflineFolderFilter('all');
     setOfflineMessage(`Đã quét ${incoming.length} bài hát từ "${folderName}".`);
   };
 
+  const resetOfflineFiltersForScan = () => {
+    setOfflineFolderFilter('all');
+    setFormatFilter('all');
+    setSearchQuery('');
+    setRecentOfflineIds([]);
+    setOfflineScanLive({ addedCount: 0, latestTitle: '', recentTitles: [] });
+  };
+
   const handleScanDownloadsFolder = async () => {
     setOfflineMessage('');
+    resetOfflineFiltersForScan();
     setScanningOffline(true);
     try {
       if (isCapacitorNative()) {
-        const res = await scanAllOfflineMusicNative();
+        const res = await scanAllOfflineMusicNative((batch) => {
+          appendOfflineBatch(batch);
+        });
         const label =
           res.downloadsCount > 0
             ? `toàn bộ máy (${res.downloadsCount} bài trong Download)`
@@ -1053,10 +1152,13 @@ export default function App() {
         return;
       }
 
-      const { tracks: scanned, folderName } = await scanDirectoryWithPicker();
+      const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
+        appendOfflineBatch(batch);
+      });
       mergeOfflineTracks(scanned, folderName);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
+        setOfflineScanLive(null);
         setScanningOffline(false);
         return;
       }
@@ -1078,15 +1180,20 @@ export default function App() {
 
   const handleScanSpecificFolder = async () => {
     setOfflineMessage('');
+    resetOfflineFiltersForScan();
     setScanningOffline(true);
     try {
       if (isCapacitorNative()) {
-        const { tracks: scanned, folderName } = await scanFolderNative();
+        const { tracks: scanned, folderName } = await scanFolderNative((batch) => {
+          appendOfflineBatch(batch);
+        });
         mergeOfflineTracks(scanned, folderName);
         return;
       }
 
-      const { tracks: scanned, folderName } = await scanDirectoryWithPicker();
+      const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
+        appendOfflineBatch(batch);
+      });
       mergeOfflineTracks(scanned, folderName);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '';
@@ -1094,6 +1201,7 @@ export default function App() {
         (err instanceof DOMException && err.name === 'AbortError') ||
         errMsg === 'CANCELLED'
       ) {
+        setOfflineScanLive(null);
         setScanningOffline(false);
         return;
       }
@@ -1116,11 +1224,14 @@ export default function App() {
     if (!fileList || fileList.length === 0) return;
     setScanningOffline(true);
     setOfflineMessage('');
+    resetOfflineFiltersForScan();
     try {
       const files = Array.from(fileList);
       const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
       const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Thư mục trên máy';
-      const scanned = await filesToOfflineTracks(files, folderName);
+      const scanned = await filesToOfflineTracks(files, folderName, (batch) => {
+        appendOfflineBatch(batch);
+      });
       mergeOfflineTracks(scanned, folderName);
     } finally {
       setScanningOffline(false);
@@ -1133,7 +1244,11 @@ export default function App() {
       if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
       if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
     });
+    offlineKnownKeysRef.current.clear();
     setOfflineTracks([]);
+    setRecentOfflineIds([]);
+    setOfflineScanLive(null);
+    setOfflineFolderFilter('all');
     setOfflineMessage('Đã xóa danh sách nhạc Offline tạm thời.');
   };
 
@@ -1649,12 +1764,68 @@ export default function App() {
                     </div>
 
                     {/* Right: Volume + Favorite Heart pinned at bottom-right corner */}
-                    <div className="flex items-center justify-end gap-1.5 shrink-0">
+                    <div
+                      ref={volumePopoverRef}
+                      className="relative flex items-center justify-end gap-1.5 shrink-0"
+                    >
+                      {volumePopoverOpen && (
+                        <div className="absolute bottom-full right-0 mb-2.5 w-64 rounded-2xl border border-slate-200 bg-white shadow-xl p-3.5 space-y-2.5 z-30">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-slate-800">
+                              Âm lượng{' '}
+                              <span className="font-mono text-sky-700">
+                                {Math.round((muted ? 0 : volume) * 100)}%
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setMuted((m) => !m)}
+                              className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                            >
+                              {muted || volume === 0 ? 'Bật tiếng' : 'Tắt tiếng'}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => stepVolume(-0.1)}
+                              aria-label="Giảm âm lượng"
+                              className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:scale-95 flex items-center justify-center shrink-0 transition-colors"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="range"
+                              aria-label="Thanh trượt âm lượng"
+                              min={0}
+                              max={1}
+                              step={0.02}
+                              value={muted ? 0 : volume}
+                              onChange={(e) => applyVolumeLevel(Number(e.target.value))}
+                              className="flex-1 ttpod-range"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => stepVolume(0.1)}
+                              aria-label="Tăng âm lượng"
+                              className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:scale-95 flex items-center justify-center shrink-0 transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => setMuted((m) => !m)}
-                        aria-label={muted ? 'Bật âm thanh' : 'Tắt tiếng'}
-                        className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+                        onClick={() => setVolumePopoverOpen((v) => !v)}
+                        aria-label="Điều chỉnh âm lượng"
+                        aria-expanded={volumePopoverOpen}
+                        className={`p-2 rounded-lg transition-colors ${
+                          volumePopoverOpen
+                            ? 'text-sky-700 bg-sky-50'
+                            : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                        }`}
                       >
                         {muted || volume === 0 ? (
                           <VolumeX className="w-4 h-4" />
@@ -1669,10 +1840,7 @@ export default function App() {
                         max={1}
                         step={0.02}
                         value={muted ? 0 : volume}
-                        onChange={(e) => {
-                          setMuted(false);
-                          setVolume(Number(e.target.value));
-                        }}
+                        onChange={(e) => applyVolumeLevel(Number(e.target.value))}
                         className="hidden sm:block w-20 md:w-24 ttpod-range"
                       />
                       <button
@@ -2133,6 +2301,41 @@ export default function App() {
                 </div>
               </div>
 
+              {(scanningOffline || (offlineScanLive && offlineScanLive.addedCount > 0)) && (
+                <div
+                  className={`px-6 py-3 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    scanningOffline
+                      ? 'bg-sky-50/80 border-sky-100 text-sky-900'
+                      : 'bg-emerald-50/75 border-emerald-100 text-emerald-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {scanningOffline ? (
+                      <Loader2 className="w-4 h-4 text-sky-600 animate-spin shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-semibold truncate">
+                        {scanningOffline
+                          ? offlineScanLive && offlineScanLive.addedCount > 0
+                            ? `Đang quét nhạc... Đã thêm ${offlineScanLive.addedCount} bài vào danh sách`
+                            : 'Đang tìm kiếm tệp nhạc trên thiết bị...'
+                          : `Đã thêm trực tiếp ${offlineScanLive?.addedCount || 0} bài hát mới vào danh sách`}
+                      </p>
+                      {offlineScanLive && offlineScanLive.recentTitles.length > 0 && (
+                        <p className="text-[11px] opacity-80 truncate">
+                          Vừa thêm: {offlineScanLive.recentTitles.join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[11px] font-semibold shrink-0">
+                    Tổng: {offlineTracks.length} bài
+                  </span>
+                </div>
+              )}
+
               {filteredOfflineTracks.length === 0 ? (
                 <div className="p-12 text-center space-y-3">
                   <HardDrive className="w-8 h-8 text-slate-300 mx-auto" />
@@ -2147,11 +2350,16 @@ export default function App() {
                   {filteredOfflineTracks.map((track, idx) => {
                     const isActive = currentTrack?.id === track.id;
                     const isFav = favorites.includes(track.id);
+                    const isNewlyAdded = recentOfflineIds.includes(track.id);
                     return (
                       <div
                         key={track.id}
                         className={`px-5 py-3 flex items-center gap-3 transition-colors ${
-                          isActive ? 'bg-sky-50/75' : 'hover:bg-slate-50/80'
+                          isActive
+                            ? 'bg-sky-50/75'
+                            : isNewlyAdded
+                              ? 'bg-emerald-50/40 hover:bg-slate-50/80'
+                              : 'hover:bg-slate-50/80'
                         }`}
                       >
                         <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0 tabular-nums">
@@ -2177,6 +2385,12 @@ export default function App() {
                             {track.artist} · {track.format} · {formatFileSize(track.fileSize)}
                           </p>
                         </button>
+
+                        {isNewlyAdded && (
+                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded shrink-0">
+                            Mới
+                          </span>
+                        )}
 
                         {track.duration > 0 && (
                           <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">

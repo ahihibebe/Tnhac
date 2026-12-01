@@ -255,9 +255,33 @@ public class OfflineMusicPlugin extends Plugin {
         }).start();
     }
 
+    private void emitScanProgressBatch(JSArray pendingBatch, int totalFound) {
+        if (pendingBatch == null || pendingBatch.length() == 0) return;
+        try {
+            JSObject payload = new JSObject();
+            payload.put("tracks", pendingBatch);
+            payload.put("totalFound", totalFound);
+            payload.put("port", serverPort);
+            payload.put("token", serverToken);
+            notifyListeners("scanProgress", payload);
+        } catch (Exception ignored) {}
+    }
+
+    private void pushScannedTrack(JSObject item, JSArray tracksArray, JSArray[] batchHolder) {
+        tracksArray.put(item);
+        if (batchHolder != null && batchHolder.length > 0) {
+            batchHolder[0].put(item);
+            if (batchHolder[0].length() >= 12) {
+                emitScanProgressBatch(batchHolder[0], tracksArray.length());
+                batchHolder[0] = new JSArray();
+            }
+        }
+    }
+
     private JSObject scanDocumentTreeUri(Uri treeUri) {
         ensureLocalServerStarted();
         JSArray tracksArray = new JSArray();
+        JSArray[] batchHolder = new JSArray[] { new JSArray() };
         String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
         String folderLabel = rootDocId;
         int colonIdx = rootDocId.lastIndexOf(':');
@@ -266,7 +290,10 @@ public class OfflineMusicPlugin extends Plugin {
         } else if (rootDocId.endsWith(":")) {
             folderLabel = "Bộ nhớ thiết bị";
         }
-        walkDocumentTree(treeUri, rootDocId, folderLabel, 0, tracksArray);
+        walkDocumentTree(treeUri, rootDocId, folderLabel, 0, tracksArray, batchHolder);
+        if (batchHolder[0].length() > 0) {
+            emitScanProgressBatch(batchHolder[0], tracksArray.length());
+        }
         JSObject result = new JSObject();
         result.put("tracks", tracksArray);
         result.put("totalCount", tracksArray.length());
@@ -281,7 +308,8 @@ public class OfflineMusicPlugin extends Plugin {
         String parentDocId,
         String folderLabel,
         int depth,
-        JSArray tracksArray
+        JSArray tracksArray,
+        JSArray[] batchHolder
     ) {
         if (depth > 8) return;
         ContentResolver resolver = getContext().getContentResolver();
@@ -311,7 +339,7 @@ public class OfflineMusicPlugin extends Plugin {
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     if (IGNORED_DIRS.contains(name.toLowerCase(Locale.ROOT))) continue;
                     String nextLabel = folderLabel.isEmpty() ? name : (folderLabel + "/" + name);
-                    walkDocumentTree(treeUri, docId, nextLabel, depth + 1, tracksArray);
+                    walkDocumentTree(treeUri, docId, nextLabel, depth + 1, tracksArray, batchHolder);
                 } else if (isAudioFileName(name) || (mime != null && mime.startsWith("audio/"))) {
                     long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
                     long mod = modCol >= 0 ? cursor.getLong(modCol) : System.currentTimeMillis();
@@ -334,7 +362,7 @@ public class OfflineMusicPlugin extends Plugin {
                         item.put("streamUrl", streamUrl);
                     }
                     item.put("createdAt", mod > 0 ? mod : System.currentTimeMillis());
-                    tracksArray.put(item);
+                    pushScannedTrack(item, tracksArray, batchHolder);
                 }
             }
         } catch (Exception ignored) {}
@@ -792,6 +820,7 @@ public class OfflineMusicPlugin extends Plugin {
     private JSObject performFullAudioScan() {
         ensureLocalServerStarted();
         JSArray tracksArray = new JSArray();
+        JSArray[] batchHolder = new JSArray[] { new JSArray() };
         Set<String> seenPaths = new HashSet<>();
         Set<String> seenSignatures = new HashSet<>();
         List<String> unindexedPaths = new ArrayList<>();
@@ -912,7 +941,7 @@ public class OfflineMusicPlugin extends Plugin {
                     item.put("createdAt", dateSec > 0 ? dateSec * 1000L : System.currentTimeMillis());
 
                     if (inDownload) downloadsCount++;
-                    tracksArray.put(item);
+                    pushScannedTrack(item, tracksArray, batchHolder);
                 }
             }
         }
@@ -943,8 +972,13 @@ public class OfflineMusicPlugin extends Plugin {
                 seenPaths,
                 seenSignatures,
                 tracksArray,
+                batchHolder,
                 unindexedPaths
             );
+        }
+
+        if (batchHolder[0].length() > 0) {
+            emitScanProgressBatch(batchHolder[0], tracksArray.length());
         }
 
         if (!unindexedPaths.isEmpty()) {
@@ -984,6 +1018,7 @@ public class OfflineMusicPlugin extends Plugin {
         Set<String> seenPaths,
         Set<String> seenSignatures,
         JSArray tracksArray,
+        JSArray[] batchHolder,
         List<String> unindexedPaths
     ) {
         if (depth > 10 || dir == null || !dir.exists() || !dir.isDirectory() || !dir.canRead()) {
@@ -1005,6 +1040,7 @@ public class OfflineMusicPlugin extends Plugin {
                     seenPaths,
                     seenSignatures,
                     tracksArray,
+                    batchHolder,
                     unindexedPaths
                 );
             } else if (child.isFile() && child.canRead() && isAudioFileName(name)) {
@@ -1046,7 +1082,7 @@ public class OfflineMusicPlugin extends Plugin {
                 item.put("createdAt", child.lastModified() > 0 ? child.lastModified() : System.currentTimeMillis());
 
                 if (inDownload) dlAdded++;
-                tracksArray.put(item);
+                pushScannedTrack(item, tracksArray, batchHolder);
             }
         }
         return dlAdded;

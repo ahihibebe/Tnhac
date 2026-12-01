@@ -399,20 +399,38 @@ export function AppearanceDrawer({
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Tải nhạc mới lên, tự động nhận diện cover, chỉnh sửa thông tin, đổi tên tệp hoặc xóa bài hát đồng bộ trực tiếp trên Backblaze.com.
                 </p>
-                <div className="pt-2 space-y-1 text-xs text-slate-500">
+                <div className="pt-2 space-y-1.5 text-xs text-slate-500">
                   <p>
                     Trạng thái đăng nhập:{' '}
-                    <span className="font-medium text-slate-800">
+                    <span
+                      className={
+                        adminAuthenticated
+                          ? 'font-semibold text-emerald-700'
+                          : 'font-medium text-slate-700'
+                      }
+                    >
                       {adminAuthenticated ? `Đã đăng nhập (${adminUsername || 'admin'})` : 'Chưa đăng nhập'}
                     </span>
                   </p>
                   <p className="flex items-center gap-1.5">
-                    <Cloud className="w-3.5 h-3.5 text-sky-600" />
+                    <Cloud
+                      className={`w-3.5 h-3.5 ${
+                        b2Status.configured ? 'text-emerald-600' : 'text-sky-600'
+                      }`}
+                    />
                     <span>
-                      Backblaze B2:{' '}
-                      {b2Status.configured
-                        ? `Đã kết nối (${b2Status.bucketName})`
-                        : 'Chưa kết nối'}
+                      Trạng thái kết nối Backblaze B2:{' '}
+                      <span
+                        className={
+                          b2Status.configured
+                            ? 'font-semibold text-emerald-700'
+                            : 'font-medium text-slate-700'
+                        }
+                      >
+                        {b2Status.configured
+                          ? `Đã kết nối (${b2Status.bucketName})`
+                          : 'Chưa kết nối'}
+                      </span>
                     </span>
                   </p>
                 </div>

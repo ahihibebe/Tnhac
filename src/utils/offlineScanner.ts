@@ -1,8 +1,13 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { Track } from '../types/music';
 
 const AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
 const IGNORED_DIRS = new Set(['android', '.thumbnails', '.trash', '.git', 'node_modules']);
+
+export type OfflineScanProgressCallback = (
+  batchTracks: Track[],
+  info: { totalFound: number; latestTitle: string }
+) => void;
 
 interface NativeOfflineTrackItem {
   id: string;
@@ -28,6 +33,13 @@ interface NativeProxyInfo {
   baseUrl: string;
 }
 
+interface ScanProgressEvent {
+  tracks?: NativeOfflineTrackItem[];
+  totalFound?: number;
+  port?: number;
+  token?: string;
+}
+
 interface OfflineMusicPluginInterface {
   getServerInfo(): Promise<NativeProxyInfo>;
   openCastSettings(): Promise<{ opened?: boolean }>;
@@ -45,6 +57,10 @@ interface OfflineMusicPluginInterface {
     port?: number;
     token?: string;
   }>;
+  addListener(
+    eventName: 'scanProgress',
+    listenerFunc: (event: ScanProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const OfflineMusicPlugin = registerPlugin<OfflineMusicPluginInterface>('OfflineMusic');
@@ -271,17 +287,24 @@ async function fileToTrack(
 
 export async function filesToOfflineTracks(
   files: File[],
-  folderLabel = 'Thư mục trên máy'
+  folderLabel = 'Thư mục trên máy',
+  onProgress?: OfflineScanProgressCallback
 ): Promise<Track[]> {
   const audioFiles = files.filter((f) => isAudioFile(f.name));
   const tracks: Track[] = [];
   const fastMode = audioFiles.length > 24;
-  const batchSize = 16;
+  const batchSize = 12;
 
   for (let i = 0; i < audioFiles.length; i += batchSize) {
     const batch = audioFiles.slice(i, i + batchSize);
     const parsedBatch = await Promise.all(batch.map((f) => fileToTrack(f, folderLabel, fastMode)));
     tracks.push(...parsedBatch);
+    if (onProgress && parsedBatch.length > 0) {
+      onProgress(parsedBatch, {
+        totalFound: tracks.length,
+        latestTitle: parsedBatch[parsedBatch.length - 1].title,
+      });
+    }
   }
 
   return tracks;
@@ -294,7 +317,9 @@ interface DirectoryHandleLike {
   getFile?: () => Promise<File>;
 }
 
-export async function scanDirectoryWithPicker(): Promise<{
+export async function scanDirectoryWithPicker(
+  onProgress?: OfflineScanProgressCallback
+): Promise<{
   tracks: Track[];
   folderName: string;
 }> {
@@ -318,14 +343,36 @@ export async function scanDirectoryWithPicker(): Promise<{
     startIn: 'downloads',
   });
 
-  const collected: Array<{ file: File; folder: string }> = [];
+  const tracks: Track[] = [];
+  let pending: Array<{ file: File; folder: string }> = [];
+  const batchSize = 12;
+
+  const flushPending = async () => {
+    if (pending.length === 0) return;
+    const chunk = pending;
+    pending = [];
+    const fastMode = tracks.length + chunk.length > 24;
+    const parsed = await Promise.all(
+      chunk.map((item) => fileToTrack(item.file, item.folder, fastMode))
+    );
+    tracks.push(...parsed);
+    if (onProgress && parsed.length > 0) {
+      onProgress(parsed, {
+        totalFound: tracks.length,
+        latestTitle: parsed[parsed.length - 1].title,
+      });
+    }
+  };
 
   const walk = async (dir: DirectoryHandleLike, folderPath: string, depth = 0) => {
     if (depth > 10 || !dir.values) return;
     for await (const entry of dir.values()) {
       if (entry.kind === 'file' && entry.getFile && isAudioFile(entry.name)) {
         const file = await entry.getFile();
-        collected.push({ file, folder: folderPath });
+        pending.push({ file, folder: folderPath });
+        if (pending.length >= batchSize) {
+          await flushPending();
+        }
       } else if (entry.kind === 'directory') {
         const lower = entry.name.toLowerCase();
         if (lower.startsWith('.') || IGNORED_DIRS.has(lower)) continue;
@@ -337,17 +384,7 @@ export async function scanDirectoryWithPicker(): Promise<{
 
   const rootName = rootHandle.name || 'Download';
   await walk(rootHandle, rootName, 0);
-
-  const tracks: Track[] = [];
-  const fastMode = collected.length > 24;
-  const batchSize = 16;
-  for (let i = 0; i < collected.length; i += batchSize) {
-    const batch = collected.slice(i, i + batchSize);
-    const parsed = await Promise.all(
-      batch.map((item) => fileToTrack(item.file, item.folder, fastMode))
-    );
-    tracks.push(...parsed);
-  }
+  await flushPending();
 
   return { tracks, folderName: rootName };
 }
@@ -422,7 +459,9 @@ function mapNativeItemsToTracks(items: NativeOfflineTrackItem[]): Track[] {
   return tracks;
 }
 
-export async function scanAllOfflineMusicNative(): Promise<{
+export async function scanAllOfflineMusicNative(
+  onProgress?: OfflineScanProgressCallback
+): Promise<{
   tracks: Track[];
   totalCount: number;
   downloadsCount: number;
@@ -431,25 +470,56 @@ export async function scanAllOfflineMusicNative(): Promise<{
     throw new Error('NATIVE_ONLY');
   }
 
-  const res = await OfflineMusicPlugin.scanAllAudio();
-  if (res?.port && res.token) {
-    cachedNativeProxyInfo = {
-      port: res.port,
-      token: res.token,
-      baseUrl: `http://127.0.0.1:${res.port}`,
-    };
+  let listenerHandle: PluginListenerHandle | null = null;
+  if (onProgress) {
+    try {
+      listenerHandle = await OfflineMusicPlugin.addListener('scanProgress', (event) => {
+        if (event?.port && event.token) {
+          cachedNativeProxyInfo = {
+            port: event.port,
+            token: event.token,
+            baseUrl: `http://127.0.0.1:${event.port}`,
+          };
+        }
+        const batchItems = Array.isArray(event?.tracks) ? event.tracks : [];
+        const mapped = mapNativeItemsToTracks(batchItems);
+        if (mapped.length > 0) {
+          onProgress(mapped, {
+            totalFound: event?.totalFound ?? mapped.length,
+            latestTitle: mapped[mapped.length - 1].title,
+          });
+        }
+      });
+    } catch {
+      listenerHandle = null;
+    }
   }
-  const items = Array.isArray(res?.tracks) ? res.tracks : [];
-  const tracks = mapNativeItemsToTracks(items);
 
-  return {
-    tracks,
-    totalCount: res?.totalCount ?? tracks.length,
-    downloadsCount: res?.downloadsCount ?? 0,
-  };
+  try {
+    const res = await OfflineMusicPlugin.scanAllAudio();
+    if (res?.port && res.token) {
+      cachedNativeProxyInfo = {
+        port: res.port,
+        token: res.token,
+        baseUrl: `http://127.0.0.1:${res.port}`,
+      };
+    }
+    const items = Array.isArray(res?.tracks) ? res.tracks : [];
+    const tracks = mapNativeItemsToTracks(items);
+
+    return {
+      tracks,
+      totalCount: res?.totalCount ?? tracks.length,
+      downloadsCount: res?.downloadsCount ?? 0,
+    };
+  } finally {
+    await listenerHandle?.remove().catch(() => {});
+  }
 }
 
-export async function scanFolderNative(): Promise<{
+export async function scanFolderNative(
+  onProgress?: OfflineScanProgressCallback
+): Promise<{
   tracks: Track[];
   folderName: string;
 }> {
@@ -457,17 +527,46 @@ export async function scanFolderNative(): Promise<{
     throw new Error('NATIVE_ONLY');
   }
 
-  const res = await OfflineMusicPlugin.pickAndScanFolder();
-  if (res?.port && res.token) {
-    cachedNativeProxyInfo = {
-      port: res.port,
-      token: res.token,
-      baseUrl: `http://127.0.0.1:${res.port}`,
-    };
+  let listenerHandle: PluginListenerHandle | null = null;
+  if (onProgress) {
+    try {
+      listenerHandle = await OfflineMusicPlugin.addListener('scanProgress', (event) => {
+        if (event?.port && event.token) {
+          cachedNativeProxyInfo = {
+            port: event.port,
+            token: event.token,
+            baseUrl: `http://127.0.0.1:${event.port}`,
+          };
+        }
+        const batchItems = Array.isArray(event?.tracks) ? event.tracks : [];
+        const mapped = mapNativeItemsToTracks(batchItems);
+        if (mapped.length > 0) {
+          onProgress(mapped, {
+            totalFound: event?.totalFound ?? mapped.length,
+            latestTitle: mapped[mapped.length - 1].title,
+          });
+        }
+      });
+    } catch {
+      listenerHandle = null;
+    }
   }
-  const items = Array.isArray(res?.tracks) ? res.tracks : [];
-  return {
-    tracks: mapNativeItemsToTracks(items),
-    folderName: res?.folderName || 'Thư mục đã chọn',
-  };
+
+  try {
+    const res = await OfflineMusicPlugin.pickAndScanFolder();
+    if (res?.port && res.token) {
+      cachedNativeProxyInfo = {
+        port: res.port,
+        token: res.token,
+        baseUrl: `http://127.0.0.1:${res.port}`,
+      };
+    }
+    const items = Array.isArray(res?.tracks) ? res.tracks : [];
+    return {
+      tracks: mapNativeItemsToTracks(items),
+      folderName: res?.folderName || 'Thư mục đã chọn',
+    };
+  } finally {
+    await listenerHandle?.remove().catch(() => {});
+  }
 }
