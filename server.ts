@@ -521,7 +521,7 @@ async function startServer() {
     }
 
     if (!verifyAdminCredentials(username, password)) {
-      res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
+      res.status(401).json({ error: 'Mật khẩu sai' });
       return;
     }
 

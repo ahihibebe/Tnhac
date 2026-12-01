@@ -332,7 +332,7 @@ export function AdminPanel({
     }
 
     if (!/^\d{4}$/.test(password)) {
-      setLoginError('Vui lòng nhập mật khẩu gồm đúng 4 chữ số (0-9).');
+      setLoginError('Mật khẩu sai');
       return;
     }
 
@@ -354,7 +354,7 @@ export function AdminPanel({
         error?: string;
       }>(res);
       if (!res.ok || !data.token) {
-        setLoginError(data.error || 'Đăng nhập thất bại.');
+        setLoginError(res.status === 401 ? 'Mật khẩu sai' : data.error || 'Mật khẩu sai');
         return;
       }
       setPassword('');
@@ -1219,7 +1219,9 @@ export function AdminPanel({
               </div>
 
               {loginError && (
-                <p className="text-xs font-medium text-red-600 leading-relaxed">{loginError}</p>
+                <p role="alert" className="text-xs font-semibold text-red-600 leading-relaxed">
+                  {loginError}
+                </p>
               )}
 
               <button
@@ -1506,6 +1508,24 @@ export function AdminPanel({
         </div>
       </div>
 
+      {/* Logged-in quick action guide */}
+      <div
+        style={surfaceStyle}
+        className="rounded-2xl border border-sky-200/90 bg-sky-50/70 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+      >
+        <p className="text-xs sm:text-sm font-medium text-slate-800">
+          Bấm vào để cấu hình server, upload, sửa, xóa
+        </p>
+        <button
+          type="button"
+          onClick={() => setShowB2Config((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Cloud className="w-3.5 h-3.5" />
+          <span>Cấu hình Backblaze</span>
+        </button>
+      </div>
+
       {feedback && (
         <div
           className={`rounded-xl border px-4 py-3 text-sm flex items-center gap-2 ${
@@ -1553,13 +1573,45 @@ export function AdminPanel({
         </form>
       )}
 
-      {/* Backblaze B2 Connection Settings */}
+      {/* Server URL + Backblaze B2 Connection Settings */}
       {showB2Config && (
         <form
           onSubmit={handleSaveB2Config}
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-6 space-y-4"
+          className="rounded-2xl border border-slate-200/80 p-6 space-y-5"
         >
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <Server className="w-3.5 h-3.5 text-sky-600" />
+              <span>Địa chỉ máy chủ TNhac (Server URL)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="url"
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder="http://192.168.1.x:3000 hoặc https://ten-mien.com"
+                className="flex-1 min-w-[220px] px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              />
+              <button
+                type="button"
+                onClick={handleSaveServerUrlConfig}
+                disabled={serverConfigTesting}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
+              >
+                {serverConfigTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra Server'}
+              </button>
+            </div>
+            {serverConfigStatus && (
+              <p
+                className={`text-xs font-medium ${
+                  serverConfigStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
+                {serverConfigStatus.text}
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
