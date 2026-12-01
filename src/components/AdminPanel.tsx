@@ -36,7 +36,6 @@ import {
   directB2SyncCatalog,
   directB2UpdateTrack,
   directB2UploadTrack,
-  isDirectB2Configured,
   loadDirectB2Credentials,
   saveDirectB2Credentials,
 } from '../utils/directB2';
@@ -141,8 +140,7 @@ export function AdminPanel({
   onSelectTrackToPlay,
   onServerUrlChanged,
 }: AdminPanelProps) {
-  // Admin entry tabs ('login' | 'config') & Server URL / Direct B2 state
-  const [adminEntryTab, setAdminEntryTab] = useState<'login' | 'config'>('login');
+  // Server URL & Login state
   const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
   const [serverConfigTesting, setServerConfigTesting] = useState(false);
   const [serverConfigStatus, setServerConfigStatus] = useState<{
@@ -151,17 +149,6 @@ export function AdminPanel({
   } | null>(null);
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
-  const [directKeyId, setDirectKeyId] = useState(() => loadDirectB2Credentials()?.keyId || '');
-  const [directAppKey, setDirectAppKey] = useState(
-    () => loadDirectB2Credentials()?.applicationKey || ''
-  );
-  const [directBucketName, setDirectBucketName] = useState(
-    () => loadDirectB2Credentials()?.bucketName || ''
-  );
-  const [directBucketId, setDirectBucketId] = useState(
-    () => loadDirectB2Credentials()?.bucketId || ''
-  );
-  const [showDirectAppKey, setShowDirectAppKey] = useState(false);
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
@@ -170,8 +157,8 @@ export function AdminPanel({
   // Feedback banner
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Backblaze B2 Config form
-  const [showB2Config, setShowB2Config] = useState(!b2Status.configured);
+  // Post-login tab & Backblaze B2 Config form (only available after login)
+  const [loggedInTab, setLoggedInTab] = useState<'library' | 'backblaze'>('library');
   const [keyId, setKeyId] = useState('');
   const [applicationKey, setApplicationKey] = useState('');
   const [showB2AppKey, setShowB2AppKey] = useState(false);
@@ -180,20 +167,22 @@ export function AdminPanel({
   const [b2Saving, setB2Saving] = useState(false);
   const [b2Testing, setB2Testing] = useState(false);
   const [b2Syncing, setB2Syncing] = useState(false);
-  const directTxtInputRef = useRef<HTMLInputElement | null>(null);
   const adminTxtInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (b2Status.configured) {
-      setShowB2Config(false);
+    if (!adminToken) {
+      setLoggedInTab('library');
     }
+  }, [adminToken]);
+
+  useEffect(() => {
     if (b2Status.bucketName) {
       setBucketName(b2Status.bucketName);
     }
     if (b2Status.bucketId) {
       setBucketId(b2Status.bucketId);
     }
-  }, [b2Status.configured, b2Status.bucketName, b2Status.bucketId]);
+  }, [b2Status.bucketName, b2Status.bucketId]);
 
   // Upload track queue & metadata form
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
@@ -299,19 +288,14 @@ export function AdminPanel({
     const trimmedInput = serverUrlInput.trim();
     const hint = diagnoseServerUrlHint(trimmedInput);
     if (hint) {
-      setAdminEntryTab('config');
-      setServerConfigStatus({ type: 'error', text: hint });
+      setLoginError(hint);
       return;
     }
 
     if (trimmedInput) {
       const normalized = normalizeServerUrl(trimmedInput);
       if (!normalized) {
-        setAdminEntryTab('config');
-        setServerConfigStatus({
-          type: 'error',
-          text: 'Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-mien.com).',
-        });
+        setLoginError('Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-mien.com).');
         return;
       }
       if (normalized !== getServerBaseUrl()) {
@@ -325,9 +309,7 @@ export function AdminPanel({
     }
 
     if (isCapacitorNative() && !getServerBaseUrl()) {
-      setLoginError(
-        'Ứng dụng APK chưa có Địa chỉ máy chủ (Server URL). Hãy chuyển sang tab "Cấu hình Backblaze" để nhập URL máy chủ hoặc kết nối Trực tiếp Backblaze B2.'
-      );
+      setLoginError('Vui lòng nhập Địa chỉ máy chủ (Server URL) trước khi đăng nhập.');
       return;
     }
 
@@ -379,45 +361,8 @@ export function AdminPanel({
       const msg =
         err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
           ? err.message
-          : 'Không thể kết nối máy chủ. Kiểm tra lại Server URL hoặc dùng Trực tiếp Backblaze B2 ở tab "Cấu hình Backblaze".';
+          : 'Không thể kết nối máy chủ.';
       setLoginError(msg);
-    } finally {
-      setLoginLoading(false);
-    }
-  };
-
-  const handleDirectB2Login = async (e: FormEvent) => {
-    e.preventDefault();
-    setLoginError('');
-
-    const keyIdVal = directKeyId.replace(/\s+/g, '');
-    const appKeyVal = directAppKey.replace(/\s+/g, '');
-    if (!keyIdVal || !appKeyVal) {
-      setLoginError('Vui lòng nhập đầy đủ Key ID và Application Key của Backblaze B2.');
-      return;
-    }
-
-    setLoginLoading(true);
-    try {
-      setServerBaseUrl('');
-      setServerUrlInput('');
-      const creds = {
-        keyId: keyIdVal,
-        applicationKey: appKeyVal,
-        bucketName: directBucketName.trim(),
-        bucketId: directBucketId.replace(/\s+/g, ''),
-      };
-      const result = await directB2SyncCatalog(creds);
-      onTracksUpdated(result.tracks, result.b2Status);
-      onLoginSuccess(DIRECT_B2_ADMIN_TOKEN, `B2 · ${result.bucketName}`);
-      onServerUrlChanged?.();
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '';
-      setLoginError(
-        rawMsg && !/failed to fetch|networkerror/i.test(rawMsg)
-          ? rawMsg
-          : 'Không thể kết nối tới api.backblazeb2.com. Hãy kiểm tra mạng hoặc thử trên ứng dụng Android APK.'
-      );
     } finally {
       setLoginLoading(false);
     }
@@ -449,7 +394,7 @@ export function AdminPanel({
           type: 'success',
           text: `Đã kết nối thành công với Bucket "${result.bucketName}".`,
         });
-        setShowB2Config(false);
+        setLoggedInTab('library');
         return;
       }
 
@@ -474,7 +419,7 @@ export function AdminPanel({
       setApplicationKey('');
       onTracksUpdated(tracks, data.b2Status);
       setFeedback({ type: 'success', text: data.message || 'Đã lưu cấu hình Backblaze B2.' });
-      setShowB2Config(false);
+      setLoggedInTab('library');
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -583,7 +528,7 @@ export function AdminPanel({
         return;
       }
       onTracksUpdated(data.tracks || tracks, data.b2Status);
-      setShowB2Config(false);
+      setLoggedInTab('library');
       setFeedback({
         type: 'success',
         text: data.message || 'Đã lấy cấu hình Backblaze B2 từ data/admin.txt và cập nhật.',
@@ -595,43 +540,6 @@ export function AdminPanel({
       });
     } finally {
       setB2Syncing(false);
-    }
-  };
-
-  const handleImportTxtFilePreLogin = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setLoginError('');
-    setLoginLoading(true);
-    try {
-      const raw = await file.text();
-      const parsed = parseB2ConfigFromTxtContent(raw);
-      if (!parsed.keyId || !parsed.applicationKey) {
-        setLoginError(
-          'Tệp .txt chưa có b2_key_id (hoặc keyID) và b2_application_key (hoặc applicationKey).'
-        );
-        return;
-      }
-      setDirectKeyId(parsed.keyId);
-      setDirectAppKey(parsed.applicationKey);
-      setDirectBucketName(parsed.bucketName);
-      setDirectBucketId(parsed.bucketId);
-      setServerBaseUrl('');
-      setServerUrlInput('');
-      const result = await directB2SyncCatalog(parsed);
-      onTracksUpdated(result.tracks, result.b2Status);
-      onLoginSuccess(DIRECT_B2_ADMIN_TOKEN, `B2 · ${result.bucketName}`);
-      onServerUrlChanged?.();
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '';
-      setLoginError(
-        rawMsg && !/failed to fetch|networkerror/i.test(rawMsg)
-          ? rawMsg
-          : 'Không thể kết nối Backblaze B2 từ tệp cấu hình .txt vừa chọn.'
-      );
-    } finally {
-      setLoginLoading(false);
     }
   };
 
@@ -656,7 +564,7 @@ export function AdminPanel({
         saveDirectB2Credentials(parsed);
         const result = await directB2SyncCatalog(parsed);
         onTracksUpdated(result.tracks, result.b2Status);
-        setShowB2Config(false);
+        setLoggedInTab('library');
         setFeedback({
           type: 'success',
           text: `Đã nạp tệp .txt và đồng bộ ${result.tracks.length} bài hát (${result.bucketName}).`,
@@ -703,7 +611,7 @@ export function AdminPanel({
         onTracksUpdated(tracks, saveData.b2Status);
         setFeedback({ type: 'success', text: saveData.message || 'Đã lưu cấu hình từ tệp .txt.' });
       }
-      setShowB2Config(false);
+      setLoggedInTab('library');
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -1149,275 +1057,72 @@ export function AdminPanel({
           <div className="space-y-1">
             <h2 className="text-xl font-bold text-slate-900">Quản trị kho nhạc</h2>
             <p className="text-xs sm:text-sm text-slate-500">
-              Đăng nhập quản trị hoặc cấu hình máy chủ TNhac & kết nối trực tiếp Backblaze B2.
+              Đăng nhập quản trị để cấu hình server, upload, sửa và xóa bài hát.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => {
-                setAdminEntryTab('login');
-                setLoginError('');
-              }}
-              className={`py-2 px-2 rounded-lg transition-colors ${
-                adminEntryTab === 'login'
-                  ? 'bg-white text-sky-700 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Đăng nhập
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAdminEntryTab('config');
-                setLoginError('');
-              }}
-              className={`py-2 px-2 rounded-lg transition-colors ${
-                adminEntryTab === 'config'
-                  ? 'bg-white text-sky-700 shadow-xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Cấu hình Backblaze
-            </button>
-          </div>
-
-          {adminEntryTab === 'login' ? (
-            <form onSubmit={handleLogin} className="space-y-4">
+          <form onSubmit={handleLogin} className="space-y-4">
+            {isCapacitorNative() && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Tên đăng nhập
+                  Địa chỉ máy chủ TNhac (Server URL)
                 </label>
-                <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  required
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Mật khẩu quản trị (4 chữ số)
-                </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  pattern="[0-9]{4}"
-                  minLength={4}
-                  maxLength={4}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="Nhập 4 chữ số (0-9)"
-                  required
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600 tracking-widest"
-                />
-              </div>
-
-              {loginError && (
-                <p role="alert" className="text-xs font-semibold text-red-600 leading-relaxed">
-                  {loginError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={loginLoading}
-                className="w-full py-2.5 px-4 text-sm font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 transition-colors"
-              >
-                {loginLoading ? 'Đang xác thực...' : 'Đăng nhập quản trị'}
-              </button>
-
-              <div className="pt-1 flex items-center justify-between gap-2 text-xs text-slate-500">
-                <span className="truncate">
-                  {getServerBaseUrl()
-                    ? `Máy chủ: ${getServerBaseUrl()}`
-                    : isCapacitorNative()
-                      ? 'Chưa đặt URL máy chủ'
-                      : 'Máy chủ mặc định cùng nguồn'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdminEntryTab('config');
-                    setLoginError('');
-                  }}
-                  className="inline-flex items-center gap-1 text-sky-700 hover:underline font-medium shrink-0"
-                >
-                  <Server className="w-3.5 h-3.5" />
-                  <span>Cấu hình Backblaze</span>
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="space-y-5">
-              {/* Section 1: Địa chỉ máy chủ TNhac (Server URL) */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                  <Server className="w-3.5 h-3.5 text-sky-600" />
-                  <span>Địa chỉ máy chủ TNhac (Server URL)</span>
-                </div>
                 <input
                   type="url"
                   value={serverUrlInput}
                   onChange={(e) => setServerUrlInput(e.target.value)}
                   placeholder="http://192.168.1.x:3000 hoặc https://ten-mien.com"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-500">
-                    Để trống nếu chạy cùng nguồn web
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleSaveServerUrlConfig}
-                    disabled={serverConfigTesting}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
-                  >
-                    {serverConfigTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra'}
-                  </button>
-                </div>
-                {serverConfigStatus && (
-                  <p
-                    className={`text-xs font-medium ${
-                      serverConfigStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
-                    }`}
-                  >
-                    {serverConfigStatus.text}
-                  </p>
-                )}
               </div>
+            )}
 
-              {/* Section 2: Trực tiếp Backblaze B2 */}
-              <form
-                onSubmit={handleDirectB2Login}
-                className="rounded-xl border border-slate-200 bg-white p-4 space-y-3.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                    <Cloud className="w-4 h-4 text-sky-600" />
-                    <span>Trực tiếp Backblaze B2</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => directTxtInputRef.current?.click()}
-                    disabled={loginLoading}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-50 transition-colors"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Nạp tệp .txt</span>
-                  </button>
-                  <input
-                    ref={directTxtInputRef}
-                    type="file"
-                    accept=".txt,text/plain"
-                    onChange={handleImportTxtFilePreLogin}
-                    className="hidden"
-                  />
-                </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Kết nối thẳng tới Backblaze B2 hoặc chọn tệp cấu hình .txt trên máy để tự động nạp và đồng bộ kho nhạc.
-                </p>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Backblaze Key ID (keyID)
-                  </label>
-                  <input
-                    type="text"
-                    value={directKeyId}
-                    onChange={(e) => setDirectKeyId(e.target.value)}
-                    placeholder="Ví dụ: 0044xxxxxxxx0001"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Application Key
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showDirectAppKey ? 'text' : 'password'}
-                      value={directAppKey}
-                      onChange={(e) => setDirectAppKey(e.target.value)}
-                      placeholder="Bắt đầu bằng K004... / K005..."
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      required
-                      className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowDirectAppKey((v) => !v)}
-                      aria-label={showDirectAppKey ? 'Ẩn Application Key' : 'Hiện Application Key'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
-                    >
-                      {showDirectAppKey ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Tên Bucket (tùy chọn)
-                    </label>
-                    <input
-                      type="text"
-                      value={directBucketName}
-                      onChange={(e) => setDirectBucketName(e.target.value)}
-                      placeholder="Nhac"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Bucket ID (tùy chọn)
-                    </label>
-                    <input
-                      type="text"
-                      value={directBucketId}
-                      onChange={(e) => setDirectBucketId(e.target.value)}
-                      placeholder="Tự nhận nếu trống"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                    />
-                  </div>
-                </div>
-
-                {loginError && (
-                  <p className="text-xs font-medium text-red-600 leading-relaxed">{loginError}</p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={loginLoading}
-                  className="w-full py-2.5 px-4 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 transition-colors"
-                >
-                  {loginLoading ? 'Đang kết nối Backblaze B2...' : 'Kết nối trực tiếp Backblaze B2'}
-                </button>
-              </form>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Tên đăng nhập
+              </label>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
+              />
             </div>
-          )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Mật khẩu quản trị (4 chữ số)
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]{4}"
+                minLength={4}
+                maxLength={4}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Nhập 4 chữ số (0-9)"
+                required
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600 tracking-widest"
+              />
+            </div>
+
+            {loginError && (
+              <p role="alert" className="text-xs font-semibold text-red-600 leading-relaxed">
+                {loginError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loginLoading}
+              className="w-full py-2.5 px-4 text-sm font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 transition-colors"
+            >
+              {loginLoading ? 'Đang xác thực...' : 'Đăng nhập quản trị'}
+            </button>
+          </form>
         </div>
       </div>
     );
@@ -1469,15 +1174,6 @@ export function AdminPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowB2Config((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Cloud className="w-3.5 h-3.5 text-sky-600" />
-            <span>{showB2Config ? 'Ẩn cấu hình B2' : 'Cấu hình Backblaze'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={handleSyncB2}
             disabled={b2Syncing || (isDirectB2Session && !b2Status.configured)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
@@ -1508,17 +1204,46 @@ export function AdminPanel({
         </div>
       </div>
 
-      {/* Logged-in quick action guide */}
+      {/* Post-login Admin Tabs & Quick Action Guide */}
       <div
         style={surfaceStyle}
         className="rounded-2xl border border-sky-200/90 bg-sky-50/70 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
       >
-        <p className="text-xs sm:text-sm font-medium text-slate-800">
-          Bấm vào để cấu hình server, upload, sửa, xóa
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-white/80 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setLoggedInTab('library')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                loggedInTab === 'library'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Quản lý kho nhạc
+            </button>
+            <button
+              type="button"
+              onClick={() => setLoggedInTab('backblaze')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                loggedInTab === 'backblaze'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>Cấu hình Backblaze</span>
+            </button>
+          </div>
+          <p className="text-xs sm:text-sm font-medium text-slate-800">
+            Bấm vào để cấu hình server, upload, sửa, xóa
+          </p>
+        </div>
         <button
           type="button"
-          onClick={() => setShowB2Config((v) => !v)}
+          onClick={() =>
+            setLoggedInTab((prev) => (prev === 'backblaze' ? 'library' : 'backblaze'))
+          }
           className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0"
         >
           <Cloud className="w-3.5 h-3.5" />
@@ -1573,8 +1298,8 @@ export function AdminPanel({
         </form>
       )}
 
-      {/* Server URL + Backblaze B2 Connection Settings */}
-      {showB2Config && (
+      {/* Server URL + Backblaze B2 Connection Settings (Tab: Cấu hình Backblaze) */}
+      {loggedInTab === 'backblaze' ? (
         <form
           onSubmit={handleSaveB2Config}
           style={surfaceStyle}
@@ -1752,10 +1477,9 @@ export function AdminPanel({
             </button>
           </div>
         </form>
-      )}
-
-      {/* Upload & Library Management Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      ) : (
+        /* Upload & Library Management Grid (Tab: Quản lý kho nhạc) */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Upload Form */}
         <form
           onSubmit={handleUploadTrack}
@@ -2109,7 +1833,8 @@ export function AdminPanel({
             </div>
           )}
         </div>
-      </div>
+        </div>
+      )}
 
       {/* Edit Track Modal */}
       {editingTrack && (
