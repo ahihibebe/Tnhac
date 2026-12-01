@@ -33,13 +33,13 @@ export interface B2ConfigStatus {
   lastSyncedAt?: string;
 }
 
-export type VisualizerMode = 'bars' | 'wave' | 'disc';
+export type VisualizerMode = 'bars' | 'wave' | 'disc' | 'cover';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type EqPresetId = 'flat' | 'bass' | 'crystal' | 'acoustic' | 'vocal';
 
-export type FormatFilter = 'all' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'ogg' | '320';
+export type FormatFilter = 'all' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'ogg' | '320' | '128';
 
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white

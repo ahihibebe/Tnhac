@@ -1,4 +1,4 @@
-import { Cloud, ImagePlus, Palette, RotateCcw, Server, Shield, X } from 'lucide-react';
+import { Cloud, ImagePlus, Palette, Server, Shield, X } from 'lucide-react';
 import { useState, type ChangeEvent } from 'react';
 import type { AppearanceSettings, B2ConfigStatus } from '../types/music';
 import {
@@ -14,7 +14,6 @@ interface AppearanceDrawerProps {
   onClose: () => void;
   settings: AppearanceSettings;
   onChange: (next: AppearanceSettings) => void;
-  onReset: () => void;
   adminAuthenticated: boolean;
   adminUsername: string | null;
   b2Status: B2ConfigStatus;
@@ -50,7 +49,6 @@ export function AppearanceDrawer({
   onClose,
   settings,
   onChange,
-  onReset,
   adminAuthenticated,
   adminUsername,
   b2Status,
@@ -185,7 +183,7 @@ export function AppearanceDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/20 backdrop-blur-[2px]"
+      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-40 sm:z-50 flex justify-end bg-slate-900/20 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <aside
@@ -470,23 +468,23 @@ export function AppearanceDrawer({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between bg-slate-50/70">
-          <button
-            type="button"
-            onClick={onReset}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Khôi phục nền trắng</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors"
-          >
-            Đóng
-          </button>
-        </div>
+        {drawerTab === 'wallpaper' && (
+          <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end bg-slate-50/70">
+            <button
+              type="button"
+              onClick={() => {
+                const trimmed = urlInput.trim();
+                if (trimmed && trimmed !== settings.wallpaperUrl) {
+                  applyCustomUrl();
+                }
+                onClose();
+              }}
+              className="px-5 py-2 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors shadow-xs"
+            >
+              Lưu
+            </button>
+          </div>
+        )}
       </aside>
     </div>
   );

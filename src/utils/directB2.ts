@@ -577,6 +577,96 @@ async function uploadPayloadToDirectB2(
   return await readJsonResponse<B2FileEntry>(uploadRes);
 }
 
+async function pruneDirectFileOldVersions(
+  creds: DirectB2Credentials,
+  fileName: string,
+  keepFileId?: string
+): Promise<void> {
+  const { session, bucketId } = await resolveDirectBucket(creds);
+  let startFileName: string | null = fileName;
+  let startFileId: string | null = null;
+  let keptNewestUpload = Boolean(keepFileId);
+
+  type B2VersionsPage = {
+    files?: Array<{ fileId: string; fileName: string; action?: string }>;
+    nextFileName?: string | null;
+    nextFileId?: string | null;
+  };
+
+  for (let page = 0; page < 20; page += 1) {
+    const res: { ok: boolean; status: number; data: B2VersionsPage | null; rawText: string } =
+      await b2Request<B2VersionsPage>(`${session.apiUrl}/b2api/v2/b2_list_file_versions`, {
+        method: 'POST',
+        headers: {
+          Authorization: session.authorizationToken,
+          'Content-Type': 'application/json',
+        },
+        body: {
+          bucketId,
+          startFileName,
+          ...(startFileId ? { startFileId } : {}),
+          prefix: fileName,
+          maxFileCount: 100,
+        },
+      });
+
+    if (!res.ok || !res.data) break;
+    const files = res.data.files || [];
+    for (const entry of files) {
+      if (entry.fileName !== fileName) continue;
+      if (keepFileId && entry.fileId === keepFileId) continue;
+      if (!keepFileId && !keptNewestUpload && (!entry.action || entry.action === 'upload')) {
+        keptNewestUpload = true;
+        continue;
+      }
+      await b2Request(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
+        method: 'POST',
+        headers: {
+          Authorization: session.authorizationToken,
+          'Content-Type': 'application/json',
+        },
+        body: { fileId: entry.fileId, fileName: entry.fileName },
+      }).catch(() => {});
+    }
+
+    if (!res.data.nextFileName || res.data.nextFileName !== fileName) break;
+    startFileName = res.data.nextFileName;
+    startFileId = res.data.nextFileId || null;
+  }
+}
+
+function stripAuthQuery(url?: string): string {
+  if (!url) return '';
+  return url
+    .replace(/([?&])Authorization=[^&]*(&|$)/i, (_, prefix: string, suffix: string) =>
+      prefix === '?' && suffix === '&' ? '?' : ''
+    )
+    .replace(/[?&]$/, '');
+}
+
+function haveDirectCatalogTracksChanged(prev: Track[] | null, next: Track[]): boolean {
+  if (!prev) return true;
+  if (prev.length !== next.length) return true;
+  const prevByFile = new Map(prev.map((t) => [t.fileName, t]));
+  for (const t of next) {
+    const p = prevByFile.get(t.fileName);
+    if (!p) return true;
+    if (
+      p.id !== t.id ||
+      p.title !== t.title ||
+      p.artist !== t.artist ||
+      p.album !== t.album ||
+      p.b2FileId !== t.b2FileId ||
+      p.fileSize !== t.fileSize ||
+      p.lyrics !== t.lyrics ||
+      stripAuthQuery(p.coverUrl) !== stripAuthQuery(t.coverUrl)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function pushDirectCatalogManifest(
   creds: DirectB2Credentials,
   tracks: Track[]
@@ -584,11 +674,12 @@ async function pushDirectCatalogManifest(
   const b2Tracks = tracks.filter((t) => t.source === 'b2');
   const jsonText = JSON.stringify({ updatedAt: new Date().toISOString(), tracks: b2Tracks }, null, 2);
   const file = new File([jsonText], CATALOG_MANIFEST_FILE, { type: 'application/json' });
-  await uploadPayloadToDirectB2(creds, {
+  const uploaded = await uploadPayloadToDirectB2(creds, {
     fileName: CATALOG_MANIFEST_FILE,
     file,
     contentType: 'application/json',
   });
+  await pruneDirectFileOldVersions(creds, CATALOG_MANIFEST_FILE, uploaded.fileId).catch(() => {});
 }
 
 async function fetchDirectCatalogManifest(
@@ -841,7 +932,11 @@ export async function directB2SyncCatalog(credsOverride?: DirectB2Credentials): 
   syncedTracks.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   saveCachedDirectB2Tracks(syncedTracks);
   localStorage.setItem(DIRECT_B2_LAST_SYNC_KEY, now);
-  await pushDirectCatalogManifest(creds, syncedTracks).catch(() => {});
+  if (haveDirectCatalogTracksChanged(cloudManifest, syncedTracks)) {
+    await pushDirectCatalogManifest(creds, syncedTracks).catch(() => {});
+  } else {
+    await pruneDirectFileOldVersions(creds, CATALOG_MANIFEST_FILE).catch(() => {});
+  }
 
   return {
     tracks: syncedTracks,

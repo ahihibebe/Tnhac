@@ -30,6 +30,14 @@ interface NativeProxyInfo {
 
 interface OfflineMusicPluginInterface {
   getServerInfo(): Promise<NativeProxyInfo>;
+  openCastSettings(): Promise<{ opened?: boolean }>;
+  pickAndScanFolder(): Promise<{
+    tracks: NativeOfflineTrackItem[];
+    totalCount?: number;
+    folderName?: string;
+    port?: number;
+    token?: string;
+  }>;
   scanAllAudio(): Promise<{
     tracks: NativeOfflineTrackItem[];
     totalCount?: number;
@@ -75,6 +83,16 @@ export function buildNativeB2ProxyUrl(params: {
   )}`;
 }
 
+export async function openNativeCastSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await OfflineMusicPlugin.openCastSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
 export function isAudioFile(fileName: string): boolean {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
   return AUDIO_EXTS.has(ext);
@@ -108,7 +126,7 @@ function detectImageBlobFromBytes(bytes: Uint8Array): Blob | null {
 
 async function extractBrowserId3Cover(file: File): Promise<string | undefined> {
   try {
-    const sliceSize = Math.min(file.size, 524288);
+    const sliceSize = Math.min(file.size, 131072);
     const buf = await file.slice(0, sliceSize).arrayBuffer();
     const bytes = new Uint8Array(buf);
     if (bytes.length < 10) return undefined;
@@ -186,7 +204,7 @@ function probeAudioDuration(objectUrl: string): Promise<number> {
       audio.src = '';
       resolve(val);
     };
-    const timer = window.setTimeout(() => finish(0), 1500);
+    const timer = window.setTimeout(() => finish(0), 320);
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => {
       window.clearTimeout(timer);
@@ -211,20 +229,25 @@ function extractFolderLabel(file: File, fallbackLabel: string): string {
   return fallbackLabel;
 }
 
-async function fileToTrack(file: File, folderLabel: string): Promise<Track> {
+async function fileToTrack(
+  file: File,
+  folderLabel: string,
+  fastMode = false
+): Promise<Track> {
   const objectUrl = URL.createObjectURL(file);
   const { title, artist } = parseNameAndArtist(file.name);
   const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
-  const [coverUrl, duration] = await Promise.all([
-    extractBrowserId3Cover(file),
-    probeAudioDuration(objectUrl),
-  ]);
+  const [coverUrl, duration] = fastMode
+    ? [undefined, 0]
+    : await Promise.all([extractBrowserId3Cover(file), probeAudioDuration(objectUrl)]);
 
   let bitrateKbps: number | undefined;
   if (duration > 0 && file.size > 0) {
     bitrateKbps = Math.round((file.size * 8) / (duration * 1000));
   } else if (/320/.test(file.name)) {
     bitrateKbps = 320;
+  } else if (/\b128\b|128k/i.test(file.name)) {
+    bitrateKbps = 128;
   }
 
   const now = new Date().toISOString();
@@ -252,11 +275,12 @@ export async function filesToOfflineTracks(
 ): Promise<Track[]> {
   const audioFiles = files.filter((f) => isAudioFile(f.name));
   const tracks: Track[] = [];
-  const batchSize = 4;
+  const fastMode = audioFiles.length > 24;
+  const batchSize = 16;
 
   for (let i = 0; i < audioFiles.length; i += batchSize) {
     const batch = audioFiles.slice(i, i + batchSize);
-    const parsedBatch = await Promise.all(batch.map((f) => fileToTrack(f, folderLabel)));
+    const parsedBatch = await Promise.all(batch.map((f) => fileToTrack(f, folderLabel, fastMode)));
     tracks.push(...parsedBatch);
   }
 
@@ -315,34 +339,20 @@ export async function scanDirectoryWithPicker(): Promise<{
   await walk(rootHandle, rootName, 0);
 
   const tracks: Track[] = [];
-  const batchSize = 4;
+  const fastMode = collected.length > 24;
+  const batchSize = 16;
   for (let i = 0; i < collected.length; i += batchSize) {
     const batch = collected.slice(i, i + batchSize);
-    const parsed = await Promise.all(batch.map((item) => fileToTrack(item.file, item.folder)));
+    const parsed = await Promise.all(
+      batch.map((item) => fileToTrack(item.file, item.folder, fastMode))
+    );
     tracks.push(...parsed);
   }
 
   return { tracks, folderName: rootName };
 }
 
-export async function scanAllOfflineMusicNative(): Promise<{
-  tracks: Track[];
-  totalCount: number;
-  downloadsCount: number;
-}> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('NATIVE_ONLY');
-  }
-
-  const res = await OfflineMusicPlugin.scanAllAudio();
-  if (res?.port && res.token) {
-    cachedNativeProxyInfo = {
-      port: res.port,
-      token: res.token,
-      baseUrl: `http://127.0.0.1:${res.port}`,
-    };
-  }
-  const items = Array.isArray(res?.tracks) ? res.tracks : [];
+function mapNativeItemsToTracks(items: NativeOfflineTrackItem[]): Track[] {
   const tracks: Track[] = [];
 
   for (const item of items) {
@@ -382,6 +392,8 @@ export async function scanAllOfflineMusicNative(): Promise<{
       bitrateKbps = Math.round((fileSize * 8) / (duration * 1000));
     } else if (/320/.test(item.fileName)) {
       bitrateKbps = 320;
+    } else if (/\b128\b|128k/i.test(item.fileName)) {
+      bitrateKbps = 128;
     }
 
     const createdIso = item.createdAt
@@ -407,9 +419,55 @@ export async function scanAllOfflineMusicNative(): Promise<{
     });
   }
 
+  return tracks;
+}
+
+export async function scanAllOfflineMusicNative(): Promise<{
+  tracks: Track[];
+  totalCount: number;
+  downloadsCount: number;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('NATIVE_ONLY');
+  }
+
+  const res = await OfflineMusicPlugin.scanAllAudio();
+  if (res?.port && res.token) {
+    cachedNativeProxyInfo = {
+      port: res.port,
+      token: res.token,
+      baseUrl: `http://127.0.0.1:${res.port}`,
+    };
+  }
+  const items = Array.isArray(res?.tracks) ? res.tracks : [];
+  const tracks = mapNativeItemsToTracks(items);
+
   return {
     tracks,
     totalCount: res?.totalCount ?? tracks.length,
     downloadsCount: res?.downloadsCount ?? 0,
+  };
+}
+
+export async function scanFolderNative(): Promise<{
+  tracks: Track[];
+  folderName: string;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('NATIVE_ONLY');
+  }
+
+  const res = await OfflineMusicPlugin.pickAndScanFolder();
+  if (res?.port && res.token) {
+    cachedNativeProxyInfo = {
+      port: res.port,
+      token: res.token,
+      baseUrl: `http://127.0.0.1:${res.port}`,
+    };
+  }
+  const items = Array.isArray(res?.tracks) ? res.tracks : [];
+  return {
+    tracks: mapNativeItemsToTracks(items),
+    folderName: res?.folderName || 'Thư mục đã chọn',
   };
 }

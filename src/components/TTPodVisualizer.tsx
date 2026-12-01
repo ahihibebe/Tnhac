@@ -25,6 +25,8 @@ export function TTPodVisualizer({
   const phaseRef = useRef<number>(0);
 
   useEffect(() => {
+    if (mode === 'cover') return;
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -76,7 +78,7 @@ export function TTPodVisualizer({
       phaseRef.current += isPlaying ? 0.045 : 0.012;
 
       if (mode === 'bars') {
-        // Classic TTPod multi-band spectrum bars + gravity falling peak caps
+        // Classic multi-band spectrum bars + gravity falling peak caps
         const barCount = Math.min(52, Math.max(28, Math.floor(width / 14)));
         const gap = Math.max(3, Math.floor(width * 0.005));
         const totalGap = gap * (barCount - 1);
@@ -141,7 +143,7 @@ export function TTPodVisualizer({
           ctx.roundRect(x, y, barWidth, Math.max(2, barH), [radius, radius, 1, 1]);
           ctx.fill();
 
-          // Subtle TTPod floor reflection
+          // Subtle reflection
           ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
           ctx.fillRect(x, baselineY + 3, barWidth, Math.min(12, barH * 0.16));
 
@@ -153,11 +155,10 @@ export function TTPodVisualizer({
           ctx.fill();
         }
       } else if (mode === 'wave') {
-        // Smooth harmonic multi-layer TTPod wave
+        // Smooth harmonic multi-layer wave
         const midY = height * 0.52;
         const ampScale = height * 0.34;
 
-        // Calculate average energy for layered wave amplitude
         let avgEnergy = 0;
         if (hasLiveEnergy) {
           for (let i = 0; i < 32; i += 1) avgEnergy += freqData[i];
@@ -180,7 +181,7 @@ export function TTPodVisualizer({
           for (let s = 0; s <= steps; s += 1) {
             const ratio = s / steps;
             const x = ratio * width;
-            const envelope = Math.sin(ratio * Math.PI); // taper ends gracefully
+            const envelope = Math.sin(ratio * Math.PI);
             const timeIdx = Math.min(timeData.length - 1, Math.floor(ratio * (timeData.length * 0.75)));
             const liveSample = hasLiveEnergy ? (timeData[timeIdx] - 128) / 128 : 0;
             const harmonic =
@@ -206,7 +207,7 @@ export function TTPodVisualizer({
           ctx.fill();
         });
       } else if (mode === 'disc') {
-        // Radial TTPod spectrum around central vinyl sleeve
+        // Radial spectrum around central vinyl sleeve
         const cx = width / 2;
         const cy = height / 2;
         const baseRadius = Math.min(width, height) * 0.31;
@@ -252,7 +253,21 @@ export function TTPodVisualizer({
 
   return (
     <div className="relative w-full h-56 sm:h-64 flex items-center justify-center select-none overflow-hidden">
-      <canvas ref={canvasRef} className="w-full h-full block" />
+      {mode === 'cover' ? (
+        <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-sm">
+          <img
+            src={coverUrl || DEFAULT_COVER}
+            alt={trackTitle}
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              e.currentTarget.src = DEFAULT_COVER;
+            }}
+            className="w-full h-full object-cover"
+          />
+        </div>
+      ) : (
+        <canvas ref={canvasRef} className="w-full h-full block" />
+      )}
       {mode === 'disc' && (
         <div
           className={`pointer-events-none absolute w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border border-slate-200 shadow-sm ${
@@ -263,6 +278,9 @@ export function TTPodVisualizer({
             src={coverUrl || DEFAULT_COVER}
             alt={trackTitle}
             referrerPolicy="no-referrer"
+            onError={(e) => {
+              e.currentTarget.src = DEFAULT_COVER;
+            }}
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 flex items-center justify-center">

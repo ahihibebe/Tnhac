@@ -420,17 +420,77 @@ export async function downloadB2FileStream(
   return fetch(url, { method: 'GET', headers });
 }
 
+export async function pruneB2FileOldVersions(
+  creds: B2Credentials,
+  fileName: string,
+  keepFileId?: string
+): Promise<void> {
+  const { session, bucketId } = await resolveBucketInfo(creds);
+  let startFileName: string | null = fileName;
+  let startFileId: string | null = null;
+  let keptNewestUpload = Boolean(keepFileId);
+
+  for (let page = 0; page < 20; page += 1) {
+    const versionsRes = await fetch(`${session.apiUrl}/b2api/v2/b2_list_file_versions`, {
+      method: 'POST',
+      headers: {
+        Authorization: session.authorizationToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        bucketId,
+        startFileName,
+        ...(startFileId ? { startFileId } : {}),
+        prefix: fileName,
+        maxFileCount: 100,
+      }),
+    });
+
+    if (!versionsRes.ok) break;
+    const data = (await versionsRes.json()) as {
+      files?: Array<{ fileId: string; fileName: string; action?: string }>;
+      nextFileName?: string | null;
+      nextFileId?: string | null;
+    };
+
+    for (const entry of data.files || []) {
+      if (entry.fileName !== fileName) continue;
+      if (keepFileId && entry.fileId === keepFileId) continue;
+      if (!keepFileId && !keptNewestUpload && (!entry.action || entry.action === 'upload')) {
+        keptNewestUpload = true;
+        continue;
+      }
+      await fetch(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
+        method: 'POST',
+        headers: {
+          Authorization: session.authorizationToken,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileId: entry.fileId,
+          fileName: entry.fileName,
+        }),
+      }).catch(() => {});
+    }
+
+    if (!data.nextFileName || data.nextFileName !== fileName) break;
+    startFileName = data.nextFileName;
+    startFileId = data.nextFileId || null;
+  }
+}
+
 export async function pushCatalogManifestToB2(creds: B2Credentials, tracks: Track[]): Promise<void> {
   const b2Tracks = tracks.filter((t) => t.source === 'b2');
   const payload = Buffer.from(
     JSON.stringify({ updatedAt: new Date().toISOString(), tracks: b2Tracks }, null, 2),
     'utf8'
   );
-  await uploadFileToB2(creds, {
+  const uploaded = await uploadFileToB2(creds, {
     fileName: CATALOG_MANIFEST_FILE,
     buffer: payload,
     contentType: 'application/json',
   });
+  await pruneB2FileOldVersions(creds, CATALOG_MANIFEST_FILE, uploaded.fileId).catch(() => {});
 }
 
 export async function fetchCatalogManifestFromB2(creds: B2Credentials): Promise<Track[] | null> {

@@ -1,6 +1,7 @@
 import { Cast, Check, Copy, Pause, Play, RefreshCw, Tv, Volume2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Track } from '../types/music';
+import { isCapacitorNative } from '../utils/api';
 
 interface CastModalProps {
   open: boolean;
@@ -12,6 +13,7 @@ interface CastModalProps {
   castStatusText: string;
   currentTrack: Track | null;
   onRetryCast: () => void;
+  onOpenNativeCast?: () => void;
   onToggleCastPlayPause: () => void;
   onChangeCastVolume: (vol: number) => void;
   onStopCasting: () => void;
@@ -27,6 +29,7 @@ export function CastModal({
   castStatusText,
   currentTrack,
   onRetryCast,
+  onOpenNativeCast,
   onToggleCastPlayPause,
   onChangeCastVolume,
   onStopCasting,
@@ -34,6 +37,8 @@ export function CastModal({
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   if (!open) return null;
+
+  const isNative = isCapacitorNative();
 
   const handleCopyAppUrl = async () => {
     try {
@@ -142,51 +147,67 @@ export function CastModal({
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5 text-xs text-slate-600 leading-relaxed">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2 text-xs text-slate-600 leading-relaxed">
                 <div className="flex items-center gap-2 font-semibold text-slate-900">
                   <Tv className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Cách kết nối Chromecast / Smart TV cùng Wi-Fi</span>
+                  <span>Kết nối Chromecast / Smart TV cùng Wi-Fi</span>
                 </div>
                 <p>
-                  1. Đảm bảo điện thoại hoặc máy tính và Tivi (Chromecast / Google TV) đang kết nối{' '}
+                  1. Đảm bảo thiết bị và Tivi (Chromecast / Google TV) đang kết nối{' '}
                   <strong className="text-slate-900">cùng một mạng Wi-Fi</strong>.
                 </p>
-                <p>
-                  2. Dùng trình duyệt <strong className="text-slate-900">Google Chrome</strong> hoặc{' '}
-                  <strong className="text-slate-900">Microsoft Edge</strong> để quét thiết bị TV tự động.
-                </p>
-                <p>
-                  3. Nếu đang mở trong khung xem trước bị hạn chế quyền Cast, hãy sao chép liên kết bên dưới để mở trực tiếp trong Chrome hoặc chọn menu <strong className="text-slate-900">⋮ → Truyền (Cast)</strong>.
-                </p>
+                {isNative ? (
+                  <p>
+                    2. Bấm nút <strong className="text-slate-900">Mở Cast / Truyền màn hình</strong> bên dưới để chọn Tivi trực tiếp từ hệ thống Android.
+                  </p>
+                ) : (
+                  <p>
+                    2. Dùng <strong className="text-slate-900">Google Chrome</strong> hoặc{' '}
+                    <strong className="text-slate-900">Microsoft Edge</strong> (menu <strong className="text-slate-900">⋮ → Truyền / Cast</strong>) để phát âm thanh thẳng lên Tivi.
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onRetryCast}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Quét lại thiết bị TV</span>
-                </button>
+                {isNative && onOpenNativeCast ? (
+                  <button
+                    type="button"
+                    onClick={onOpenNativeCast}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap"
+                  >
+                    <Cast className="w-3.5 h-3.5" />
+                    <span>Mở Cast / Truyền màn hình</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onRetryCast}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Quét lại thiết bị TV</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={handleCopyAppUrl}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-                >
-                  {copiedUrl ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Đã sao chép link</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Sao chép link mở Chrome</span>
-                    </>
-                  )}
-                </button>
+                {!isNative && (
+                  <button
+                    type="button"
+                    onClick={handleCopyAppUrl}
+                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                  >
+                    {copiedUrl ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Đã sao chép link</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Sao chép link mở Chrome</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
           )}

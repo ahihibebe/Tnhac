@@ -1,5 +1,7 @@
+import { Capacitor } from '@capacitor/core';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Track } from '../types/music';
+import { openNativeCastSettings } from '../utils/offlineScanner';
 
 interface RemotePlaybackLike {
   state?: 'connecting' | 'connected' | 'disconnected';
@@ -112,7 +114,10 @@ export interface CastPromptResult {
   reason?: string;
 }
 
-export function useChromecast(audioRef: RefObject<HTMLAudioElement | null>) {
+export function useChromecast(
+  audioRef: RefObject<HTMLAudioElement | null>,
+  plainAudioRef?: RefObject<HTMLAudioElement | null>
+) {
   const [sdkReady, setSdkReady] = useState(false);
   const [castAvailable, setCastAvailable] = useState(false);
   const [castConnected, setCastConnected] = useState(false);
@@ -307,9 +312,17 @@ export function useChromecast(audioRef: RefObject<HTMLAudioElement | null>) {
 
     // 1. Prefer Google Cast Web Sender Framework (works with full MusicTrack metadata & artwork)
     const framework = window.cast?.framework;
-    if (sdkReady && framework) {
+    const chromeCast = window.chrome?.cast;
+    if (framework) {
       try {
         const ctx = framework.CastContext.getInstance();
+        if (!sdkReady && chromeCast) {
+          ctx.setOptions({
+            receiverApplicationId: chromeCast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+            autoJoinPolicy: chromeCast.AutoJoinPolicy.ORIGIN_SCOPED,
+          });
+          setSdkReady(true);
+        }
         await ctx.requestSession();
         syncCastSessionState();
         return { openedNativePicker: true };
@@ -321,25 +334,44 @@ export function useChromecast(audioRef: RefObject<HTMLAudioElement | null>) {
       }
     }
 
-    // 2. Fallback to HTML5 Remote Playback API on <audio>
-    const audioEl = audioRef.current as (HTMLAudioElement & { remote?: RemotePlaybackLike }) | null;
-    if (audioEl?.remote && typeof audioEl.remote.prompt === 'function') {
+    // 2. Fallback to HTML5 Remote Playback API on active <audio>
+    const candidates = [plainAudioRef?.current, audioRef.current].filter(
+      (el): el is HTMLAudioElement & { remote?: RemotePlaybackLike } => Boolean(el)
+    );
+    const activeCandidate =
+      candidates.find((el) => Boolean(el.getAttribute('src')) && el.remote?.prompt) ||
+      candidates.find((el) => Boolean(el.remote?.prompt));
+
+    if (activeCandidate?.remote && typeof activeCandidate.remote.prompt === 'function') {
       try {
-        await audioEl.remote.prompt();
+        await activeCandidate.remote.prompt();
         return { openedNativePicker: true };
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return { openedNativePicker: true };
         }
+        if (err instanceof DOMException && err.name === 'NotFoundError') {
+          return {
+            openedNativePicker: false,
+            reason: 'Không tìm thấy TV hoặc thiết bị Chromecast nào đang bật trên cùng mạng Wi-Fi.',
+          };
+        }
       }
+    }
+
+    if (Capacitor.isNativePlatform()) {
+      return {
+        openedNativePicker: false,
+        reason: 'Trên ứng dụng Android, hãy bấm "Mở Cast / Truyền màn hình" để kết nối với Tivi cùng mạng Wi-Fi.',
+      };
     }
 
     return {
       openedNativePicker: false,
       reason:
-        'Trình duyệt hoặc khung xem trước hiện tại chưa kích hoạt hộp thoại tìm thiết bị Chromecast trực tiếp.',
+        'Không tìm thấy hộp thoại Cast tự động trên khung trình duyệt này. Hãy dùng Chrome (menu ⋮ → Truyền / Cast) cùng mạng Wi-Fi với Tivi.',
     };
-  }, [audioRef, sdkReady, syncCastSessionState]);
+  }, [audioRef, plainAudioRef, sdkReady, syncCastSessionState]);
 
   const toggleCastPlayPause = useCallback(() => {
     const session = window.cast?.framework?.CastContext.getInstance().getCurrentSession();
@@ -391,6 +423,7 @@ export function useChromecast(audioRef: RefObject<HTMLAudioElement | null>) {
     castStatusText,
     setCastStatusText,
     requestCastSession,
+    openNativeCastSettings,
     loadTrackToCast,
     toggleCastPlayPause,
     setCastVolumeLevel,

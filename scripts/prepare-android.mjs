@@ -66,22 +66,27 @@ fs.mkdirSync(javaPkgDir, { recursive: true });
 const offlineMusicPluginJava = `package com.tnhac.player;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
-import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.Settings;
+import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -188,6 +193,151 @@ public class OfflineMusicPlugin extends Plugin {
         ret.put("token", serverToken);
         ret.put("baseUrl", serverPort > 0 ? "http://127.0.0.1:" + serverPort : "");
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openCastSettings(PluginCall call) {
+        try {
+            Intent castIntent = new Intent(Settings.ACTION_CAST_SETTINGS);
+            castIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(castIntent);
+            call.resolve(new JSObject().put("opened", true));
+            return;
+        } catch (Exception ignored) {}
+        try {
+            Intent wifiDisplay = new Intent("android.settings.WIFI_DISPLAY_SETTINGS");
+            wifiDisplay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(wifiDisplay);
+            call.resolve(new JSObject().put("opened", true));
+            return;
+        } catch (Exception ignored) {}
+        try {
+            Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
+            settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(settingsIntent);
+            call.resolve(new JSObject().put("opened", true));
+            return;
+        } catch (Exception e) {
+            call.reject("Không thể mở cài đặt truyền màn hình trên thiết bị.");
+        }
+    }
+
+    @PluginMethod
+    public void pickAndScanFolder(PluginCall call) {
+        ensureLocalServerStarted();
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, "folderPickerCallback");
+    }
+
+    @ActivityCallback
+    private void folderPickerCallback(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.reject("CANCELLED");
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            );
+        } catch (Exception ignored) {}
+
+        new Thread(() -> {
+            try {
+                JSObject scanResult = scanDocumentTreeUri(treeUri);
+                call.resolve(scanResult);
+            } catch (Exception e) {
+                call.reject("Lỗi khi quét thư mục đã chọn: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    private JSObject scanDocumentTreeUri(Uri treeUri) {
+        ensureLocalServerStarted();
+        JSArray tracksArray = new JSArray();
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        String folderLabel = rootDocId;
+        int colonIdx = rootDocId.lastIndexOf(':');
+        if (colonIdx >= 0 && colonIdx + 1 < rootDocId.length()) {
+            folderLabel = rootDocId.substring(colonIdx + 1);
+        } else if (rootDocId.endsWith(":")) {
+            folderLabel = "Bộ nhớ thiết bị";
+        }
+        walkDocumentTree(treeUri, rootDocId, folderLabel, 0, tracksArray);
+        JSObject result = new JSObject();
+        result.put("tracks", tracksArray);
+        result.put("totalCount", tracksArray.length());
+        result.put("folderName", folderLabel);
+        result.put("port", serverPort);
+        result.put("token", serverToken);
+        return result;
+    }
+
+    private void walkDocumentTree(
+        Uri treeUri,
+        String parentDocId,
+        String folderLabel,
+        int depth,
+        JSArray tracksArray
+    ) {
+        if (depth > 8) return;
+        ContentResolver resolver = getContext().getContentResolver();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] projection = new String[] {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        };
+
+        try (Cursor cursor = resolver.query(childrenUri, projection, null, null, null)) {
+            if (cursor == null) return;
+            int idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            int mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            int sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+            int modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+
+            while (cursor.moveToNext()) {
+                String docId = idCol >= 0 ? cursor.getString(idCol) : null;
+                String name = nameCol >= 0 ? cursor.getString(nameCol) : null;
+                String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : null;
+                if (docId == null || name == null || name.startsWith(".")) continue;
+
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (IGNORED_DIRS.contains(name.toLowerCase(Locale.ROOT))) continue;
+                    String nextLabel = folderLabel.isEmpty() ? name : (folderLabel + "/" + name);
+                    walkDocumentTree(treeUri, docId, nextLabel, depth + 1, tracksArray);
+                } else if (isAudioFileName(name) || (mime != null && mime.startsWith("audio/"))) {
+                    long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
+                    long mod = modCol >= 0 ? cursor.getLong(modCol) : System.currentTimeMillis();
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    String resolvedMime = (mime != null && mime.startsWith("audio/")) ? mime : guessAudioMime(name);
+                    String streamUrl = buildLocalStreamUrl(null, docUri.toString(), resolvedMime);
+
+                    JSObject item = new JSObject();
+                    item.put("id", "offline-saf-" + Math.abs(docId.hashCode()));
+                    item.put("fileName", name);
+                    item.put("title", "");
+                    item.put("artist", "");
+                    item.put("album", folderLabel);
+                    item.put("folderName", folderLabel);
+                    item.put("duration", 0.0);
+                    item.put("format", getExtension(name));
+                    item.put("fileSize", size);
+                    item.put("contentUri", docUri.toString());
+                    if (!streamUrl.isEmpty()) {
+                        item.put("streamUrl", streamUrl);
+                    }
+                    item.put("createdAt", mod > 0 ? mod : System.currentTimeMillis());
+                    tracksArray.put(item);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     private void handleHttpClient(Socket client) {
@@ -876,34 +1026,17 @@ public class OfflineMusicPlugin extends Plugin {
                 String folderName = extractFolderLabel(canonical, null);
                 boolean inDownload = isDownloadPath(canonical) || isDownloadPath(folderName);
 
-                String metaTitle = "";
-                String metaArtist = "";
-                String metaAlbum = "";
-                double durationSec = 0.0;
-                try (MediaMetadataRetriever mmr = new MediaMetadataRetriever()) {
-                    mmr.setDataSource(canonical);
-                    metaTitle = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
-                    metaArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
-                    metaAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
-                    String durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-                    if (durStr != null) {
-                        durationSec = Long.parseLong(durStr) / 1000.0;
-                    }
-                } catch (Exception ignored) {
-                    // Fallback to filename parsing in JS
-                }
-
                 String mime = guessAudioMime(name);
                 String streamUrl = buildLocalStreamUrl(canonical, null, mime);
 
                 JSObject item = new JSObject();
                 item.put("id", "offline-fs-" + Math.abs(canonical.hashCode()));
                 item.put("fileName", name);
-                item.put("title", metaTitle != null ? metaTitle : "");
-                item.put("artist", metaArtist != null ? metaArtist : "");
-                item.put("album", metaAlbum != null ? metaAlbum : "");
+                item.put("title", "");
+                item.put("artist", "");
+                item.put("album", folderName);
                 item.put("folderName", folderName);
-                item.put("duration", durationSec);
+                item.put("duration", 0.0);
                 item.put("format", getExtension(name));
                 item.put("fileSize", size);
                 item.put("filePath", canonical);
