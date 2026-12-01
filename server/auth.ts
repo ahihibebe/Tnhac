@@ -22,6 +22,7 @@ export interface AdminTxtB2Config {
   applicationKey: string;
   bucketName: string;
   bucketId: string;
+  quotaGb?: number;
 }
 
 interface ParsedAdminTxt {
@@ -78,6 +79,11 @@ function parseAdminTxtFile(): ParsedAdminTxt {
           b2.bucketName = val;
         } else if (key === 'b2_bucket_id' || key === 'bucketid' || key === 'bucket_id') {
           b2.bucketId = val;
+        } else if (key === 'b2_quota_gb' || key === 'quota_gb') {
+          const parsedQuota = Number(val);
+          if (Number.isFinite(parsedQuota) && parsedQuota > 0) {
+            b2.quotaGb = parsedQuota;
+          }
         }
       } else if (trimmed.includes(':')) {
         const colonIdx = trimmed.indexOf(':');
@@ -110,6 +116,7 @@ function writeAdminTxtFile(data: ParsedAdminTxt): void {
     `b2_application_key=${data.b2.applicationKey}`,
     `b2_bucket_name=${data.b2.bucketName}`,
     `b2_bucket_id=${data.b2.bucketId}`,
+    ...(data.b2.quotaGb ? [`b2_quota_gb=${data.b2.quotaGb}`] : []),
     '',
   ].join('\n');
 
@@ -154,6 +161,7 @@ export function updateB2ConfigInAdminTxt(b2: Partial<AdminTxtB2Config>): void {
         b2.applicationKey !== undefined ? b2.applicationKey : parsed.b2.applicationKey,
       bucketName: b2.bucketName !== undefined ? b2.bucketName : parsed.b2.bucketName,
       bucketId: b2.bucketId !== undefined ? b2.bucketId : parsed.b2.bucketId,
+      quotaGb: b2.quotaGb !== undefined ? b2.quotaGb : parsed.b2.quotaGb,
     },
   });
 }

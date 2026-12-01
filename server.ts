@@ -87,6 +87,40 @@ function sanitizeB2FileName(rawName: string): string {
   return normalized || `track_${Date.now()}.mp3`;
 }
 
+function normalizeUploadedFileName(rawName: string): string {
+  if (!rawName) return `track_${Date.now()}.mp3`;
+  // If any character is outside Latin-1 (> 0xFF), Multer already decoded UTF-8 properly.
+  let hasHighCodePoint = false;
+  let hasLatin1Supplement = false;
+  for (let i = 0; i < rawName.length; i += 1) {
+    const code = rawName.charCodeAt(i);
+    if (code > 0xff) {
+      hasHighCodePoint = true;
+      break;
+    }
+    if (code >= 0x80) {
+      hasLatin1Supplement = true;
+    }
+  }
+  if (hasHighCodePoint || !hasLatin1Supplement) {
+    return rawName;
+  }
+  const candidate = Buffer.from(rawName, 'latin1').toString('utf8');
+  if (!candidate.includes('\ufffd') && candidate !== rawName) {
+    return candidate;
+  }
+  return rawName;
+}
+
+function safeDecodeUriComponent(val?: string): string {
+  if (!val) return '';
+  try {
+    return decodeURIComponent(val);
+  } catch {
+    return val;
+  }
+}
+
 function getFormatFromFileName(fileName: string): string {
   const ext = fileName.split('.').pop()?.toUpperCase() || 'AUDIO';
   return ext.slice(0, 6);
@@ -167,9 +201,9 @@ async function syncCatalogWithB2() {
       if (!isAudioFileName(file.fileName)) continue;
       const existing = existingB2ByFileName.get(file.fileName);
       const parsed = parseTrackTitleAndArtist(file.fileName);
-      const infoTitle = file.fileInfo?.title ? decodeURIComponent(file.fileInfo.title) : '';
-      const infoArtist = file.fileInfo?.artist ? decodeURIComponent(file.fileInfo.artist) : '';
-      const infoAlbum = file.fileInfo?.album ? decodeURIComponent(file.fileInfo.album) : '';
+      const infoTitle = safeDecodeUriComponent(file.fileInfo?.title);
+      const infoArtist = safeDecodeUriComponent(file.fileInfo?.artist);
+      const infoAlbum = safeDecodeUriComponent(file.fileInfo?.album);
       const now = new Date().toISOString();
 
       if (existing) {
@@ -271,11 +305,18 @@ async function syncCatalogWithB2() {
     const merged = [...syncedB2Tracks, ...localTracks];
     saveTracks(merged);
     await pushCatalogManifestToB2(creds, merged).catch(() => {});
-    updateB2LastSyncedAt({ keyId: creds.keyId, bucketId, bucketName });
+    const totalBucketBytes = files.reduce((sum, f) => sum + (f.contentLength || 0), 0);
+    const syncedAudioBytes = syncedB2Tracks.reduce((sum, t) => sum + (t.fileSize || 0), 0);
+    updateB2LastSyncedAt({
+      keyId: creds.keyId,
+      bucketId,
+      bucketName,
+      bucketExtraBytes: Math.max(0, totalBucketBytes - syncedAudioBytes),
+    });
 
     return {
       tracks: merged,
-      b2Status: getPublicB2Status(),
+      b2Status: getPublicB2Status(merged),
       bucketName,
       summary: {
         b2Count: syncedB2Tracks.length,
@@ -749,7 +790,7 @@ async function startServer() {
         return;
       }
 
-      const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+      const originalName = normalizeUploadedFileName(file.originalname);
       const ext = originalName.split('.').pop()?.toLowerCase() || '';
       if (!ALLOWED_AUDIO_EXTS.has(ext)) {
         res.status(400).json({

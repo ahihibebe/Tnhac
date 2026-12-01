@@ -13,6 +13,23 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function formatGb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 GB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb < 0.01) return `${Number(gb.toFixed(3))} GB`;
+  return `${Number(gb.toFixed(2))} GB`;
+}
+
+export function formatMbAndGb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  const mbStr = mb < 1 ? mb.toFixed(2) : mb.toFixed(1);
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${mbStr} MB`;
+  }
+  return `${mbStr} MB, ${formatGb(bytes)}`;
+}
+
 export interface LyricLine {
   time: number | null; // seconds if LRC timestamped
   text: string;

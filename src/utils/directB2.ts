@@ -33,6 +33,8 @@ interface B2FileEntry {
 const DIRECT_B2_CREDS_KEY = 'tnhac_direct_b2_creds_v1';
 const DIRECT_B2_CATALOG_KEY = 'tnhac_direct_b2_catalog_v1';
 const DIRECT_B2_LAST_SYNC_KEY = 'tnhac_direct_b2_last_sync_v1';
+const DIRECT_B2_EXTRA_BYTES_KEY = 'tnhac_direct_b2_extra_bytes_v1';
+const DEFAULT_DIRECT_B2_QUOTA_GB = 10;
 const CATALOG_MANIFEST_FILE = '._ttpod_catalog.json';
 const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
 
@@ -292,6 +294,20 @@ function saveCachedDirectB2Tracks(tracks: Track[]): void {
 
 export function getDirectB2Status(): B2ConfigStatus {
   const creds = loadDirectB2Credentials();
+  const cachedTracks = loadCachedDirectB2Tracks();
+  const tracksBytes = cachedTracks.reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
+  const extraRaw = Number(localStorage.getItem(DIRECT_B2_EXTRA_BYTES_KEY) || '0');
+  const extraBytes = Number.isFinite(extraRaw) && extraRaw > 0 ? extraRaw : 0;
+  const totalBytes = DEFAULT_DIRECT_B2_QUOTA_GB * 1024 * 1024 * 1024;
+  const usedBytes = tracksBytes + extraBytes;
+  const storage = {
+    totalBytes,
+    usedBytes,
+    remainingBytes: Math.max(0, totalBytes - usedBytes),
+    quotaGb: DEFAULT_DIRECT_B2_QUOTA_GB,
+    source: 'b2' as const,
+  };
+
   if (!creds) {
     return {
       configured: false,
@@ -301,6 +317,7 @@ export function getDirectB2Status(): B2ConfigStatus {
       bucketName: '',
       bucketId: '',
       source: 'none',
+      storage,
     };
   }
   return {
@@ -312,6 +329,7 @@ export function getDirectB2Status(): B2ConfigStatus {
     bucketId: creds.bucketId || cachedDirectSession?.allowedBucketId || '',
     source: 'saved',
     lastSyncedAt: localStorage.getItem(DIRECT_B2_LAST_SYNC_KEY) || undefined,
+    storage,
   };
 }
 
@@ -872,9 +890,17 @@ export async function directB2SyncCatalog(credsOverride?: DirectB2Credentials): 
     if (!isAudioFileName(file.fileName)) continue;
 
     const existing = existingByFileName.get(file.fileName);
-    const infoTitle = file.fileInfo?.title ? decodeURIComponent(file.fileInfo.title) : '';
-    const infoArtist = file.fileInfo?.artist ? decodeURIComponent(file.fileInfo.artist) : '';
-    const infoAlbum = file.fileInfo?.album ? decodeURIComponent(file.fileInfo.album) : '';
+    const safeDecode = (val?: string) => {
+      if (!val) return '';
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    };
+    const infoTitle = safeDecode(file.fileInfo?.title);
+    const infoArtist = safeDecode(file.fileInfo?.artist);
+    const infoAlbum = safeDecode(file.fileInfo?.album);
     const parsed = parseTrackTitleAndArtist(file.fileName);
 
     const baseKey = file.fileName.replace(/\.[^.]+$/, '').toLowerCase();
@@ -931,6 +957,16 @@ export async function directB2SyncCatalog(credsOverride?: DirectB2Credentials): 
 
   syncedTracks.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   saveCachedDirectB2Tracks(syncedTracks);
+  const totalBucketBytes = allFiles.reduce((sum, f) => sum + (f.contentLength || 0), 0);
+  const audioBytes = syncedTracks.reduce((sum, t) => sum + (t.fileSize || 0), 0);
+  try {
+    localStorage.setItem(
+      DIRECT_B2_EXTRA_BYTES_KEY,
+      String(Math.max(0, totalBucketBytes - audioBytes))
+    );
+  } catch {
+    // Ignore storage errors
+  }
   localStorage.setItem(DIRECT_B2_LAST_SYNC_KEY, now);
   if (haveDirectCatalogTracksChanged(cloudManifest, syncedTracks)) {
     await pushDirectCatalogManifest(creds, syncedTracks).catch(() => {});

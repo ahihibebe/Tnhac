@@ -22,6 +22,14 @@ export interface Track {
   updatedAt: string;
 }
 
+export interface OnlineStorageStats {
+  totalBytes: number;
+  usedBytes: number;
+  remainingBytes: number;
+  quotaGb: number;
+  source: 'b2' | 'local';
+}
+
 export interface B2ConfigStatus {
   configured: boolean;
   hasApplicationKey?: boolean;
@@ -31,6 +39,7 @@ export interface B2ConfigStatus {
   bucketId: string;
   source: 'env' | 'saved' | 'none';
   lastSyncedAt?: string;
+  storage?: OnlineStorageStats;
 }
 
 export type VisualizerMode = 'bars' | 'wave' | 'disc' | 'cover';

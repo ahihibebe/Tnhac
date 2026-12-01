@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { B2ConfigStatus, Track } from '../src/types/music.ts';
+import type { B2ConfigStatus, OnlineStorageStats, Track } from '../src/types/music.ts';
 import { ensureDataDir, readB2ConfigFromAdminTxt } from './auth.ts';
 import type { B2Credentials } from './b2.ts';
 
@@ -9,6 +9,8 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const TRACKS_FILE = path.resolve(DATA_DIR, 'tracks.json');
 const B2_CONFIG_FILE = path.resolve(DATA_DIR, 'b2-config.json');
 export const LOCAL_AUDIO_DIR = path.resolve(DATA_DIR, 'local_audio');
+const DEFAULT_B2_QUOTA_GB = 10;
+const BYTES_PER_GB = 1024 * 1024 * 1024;
 
 interface StoredB2Config {
   keyId: string;
@@ -16,6 +18,8 @@ interface StoredB2Config {
   bucketId: string;
   bucketName: string;
   lastSyncedAt?: string;
+  bucketExtraBytes?: number;
+  quotaGb?: number;
 }
 
 function ensureStorageDirs(): void {
@@ -312,9 +316,77 @@ export function getActiveB2Credentials(): {
   };
 }
 
-export function getPublicB2Status(): B2ConfigStatus {
+export function getOnlineStorageStats(tracksList?: Track[]): OnlineStorageStats {
+  const tracks = tracksList ?? loadTracks();
+  const { creds } = getActiveB2Credentials();
+  const adminTxtB2 = readB2ConfigFromAdminTxt();
+  const saved = getStoredB2Config();
+
+  const b2TracksBytes = tracks
+    .filter((t) => t.source === 'b2')
+    .reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
+  const localTracksBytes = tracks
+    .filter((t) => t.source !== 'b2')
+    .reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
+
+  if (creds) {
+    const savedMatchesKey = Boolean(saved && saved.keyId && saved.keyId === creds.keyId);
+    const envQuotaRaw = Number(process.env.B2_QUOTA_GB);
+    const envQuotaGb = Number.isFinite(envQuotaRaw) && envQuotaRaw > 0 ? envQuotaRaw : undefined;
+    const quotaGb =
+      adminTxtB2.quotaGb ||
+      (savedMatchesKey ? saved?.quotaGb : undefined) ||
+      envQuotaGb ||
+      DEFAULT_B2_QUOTA_GB;
+
+    const totalBytes = Math.round(quotaGb * BYTES_PER_GB);
+    const extraBytes =
+      savedMatchesKey && typeof saved?.bucketExtraBytes === 'number' && saved.bucketExtraBytes > 0
+        ? saved.bucketExtraBytes
+        : 0;
+    const usedBytes = b2TracksBytes + extraBytes + localTracksBytes;
+    const remainingBytes = Math.max(0, totalBytes - usedBytes);
+
+    return {
+      totalBytes,
+      usedBytes,
+      remainingBytes,
+      quotaGb,
+      source: 'b2',
+    };
+  }
+
+  try {
+    ensureStorageDirs();
+    const stats = fs.statfsSync(LOCAL_AUDIO_DIR);
+    const totalBytes = stats.blocks * stats.bsize;
+    const remainingBytes = stats.bavail * stats.bsize;
+    const usedBytes = Math.max(0, totalBytes - remainingBytes);
+    return {
+      totalBytes,
+      usedBytes,
+      remainingBytes,
+      quotaGb: Number((totalBytes / BYTES_PER_GB).toFixed(2)),
+      source: 'local',
+    };
+  } catch {
+    const totalBytes = DEFAULT_B2_QUOTA_GB * BYTES_PER_GB;
+    const usedBytes = localTracksBytes;
+    return {
+      totalBytes,
+      usedBytes,
+      remainingBytes: Math.max(0, totalBytes - usedBytes),
+      quotaGb: DEFAULT_B2_QUOTA_GB,
+      source: 'local',
+    };
+  }
+}
+
+export function getPublicB2Status(tracksList?: Track[]): B2ConfigStatus {
   const { creds, source, lastSyncedAt, hasApplicationKey, appKeyMasked } =
     getActiveB2Credentials();
+  const storage = getOnlineStorageStats(tracksList);
+
   if (!creds) {
     return {
       configured: false,
@@ -325,6 +397,7 @@ export function getPublicB2Status(): B2ConfigStatus {
       bucketId: '',
       source,
       lastSyncedAt,
+      storage,
     };
   }
 
@@ -342,6 +415,7 @@ export function getPublicB2Status(): B2ConfigStatus {
     bucketId: creds.bucketId,
     source,
     lastSyncedAt,
+    storage,
   };
 }
 
@@ -349,16 +423,23 @@ export function updateB2LastSyncedAt(resolved?: {
   keyId?: string;
   bucketId?: string;
   bucketName?: string;
+  bucketExtraBytes?: number;
 }): void {
   const existing = getStoredB2Config();
   const nextKeyId = resolved?.keyId || existing?.keyId || '';
-  const keepExistingAppKey =
-    existing && (!nextKeyId || existing.keyId === nextKeyId) ? existing.applicationKey : '';
+  const keepExisting = Boolean(existing && (!nextKeyId || existing.keyId === nextKeyId));
   saveStoredB2Config({
     keyId: nextKeyId,
-    applicationKey: keepExistingAppKey,
-    bucketId: resolved?.bucketId || existing?.bucketId || '',
-    bucketName: resolved?.bucketName || existing?.bucketName || '',
+    applicationKey: keepExisting ? existing?.applicationKey || '' : '',
+    bucketId: resolved?.bucketId || (keepExisting ? existing?.bucketId || '' : ''),
+    bucketName: resolved?.bucketName || (keepExisting ? existing?.bucketName || '' : ''),
     lastSyncedAt: new Date().toISOString(),
+    bucketExtraBytes:
+      typeof resolved?.bucketExtraBytes === 'number'
+        ? Math.max(0, resolved.bucketExtraBytes)
+        : keepExisting
+          ? existing?.bucketExtraBytes
+          : undefined,
+    quotaGb: keepExisting ? existing?.quotaGb : undefined,
   });
 }

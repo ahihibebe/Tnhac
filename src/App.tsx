@@ -62,7 +62,7 @@ import {
   resolveDirectB2TrackCoverUrl,
   resolveDirectB2TrackStreamUrl,
 } from './utils/directB2';
-import { formatFileSize, formatTime } from './utils/format';
+import { formatFileSize, formatGb, formatMbAndGb, formatTime } from './utils/format';
 import {
   buildNativeB2ProxyUrl,
   clearOfflineCacheDB,
@@ -531,6 +531,27 @@ export default function App() {
       );
     });
   }, [tracks, searchQuery, formatFilter]);
+
+  const onlineStorageStats = useMemo(() => {
+    const fallbackTotal = 10 * 1024 * 1024 * 1024;
+    const tracksUsedBytes = tracks.reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
+    const serverStorage = b2Status.storage;
+    const totalBytes =
+      serverStorage && serverStorage.totalBytes > 0 ? serverStorage.totalBytes : fallbackTotal;
+    const usedBytes =
+      serverStorage && serverStorage.usedBytes >= tracksUsedBytes
+        ? serverStorage.usedBytes
+        : tracksUsedBytes;
+    const remainingBytes = Math.max(0, totalBytes - usedBytes);
+    const usedPercent =
+      totalBytes > 0 ? Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)) : 0;
+    return {
+      totalBytes,
+      usedBytes,
+      remainingBytes,
+      usedPercent,
+    };
+  }, [b2Status.storage, tracks]);
 
   const offlineFolders = useMemo(() => {
     const counts = new Map<string, number>();
@@ -2246,6 +2267,42 @@ export default function App() {
                         ? ` · Backblaze B2 (${b2Status.bucketName})`
                         : ''}
                     </p>
+                    <div className="mt-2 space-y-1.5 max-w-md">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
+                        <span>
+                          Tổng:{' '}
+                          <strong className="font-semibold text-slate-800">
+                            {formatGb(onlineStorageStats.totalBytes)}
+                          </strong>
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span>
+                          Đã dùng:{' '}
+                          <strong className="font-semibold text-sky-700">
+                            {formatMbAndGb(onlineStorageStats.usedBytes)}
+                          </strong>
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span>
+                          Còn:{' '}
+                          <strong className="font-semibold text-emerald-700">
+                            {formatGb(onlineStorageStats.remainingBytes)}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200/60">
+                        <div
+                          className="h-full bg-sky-600 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${onlineStorageStats.usedBytes > 0 ? Math.max(2, onlineStorageStats.usedPercent) : 0}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   <button

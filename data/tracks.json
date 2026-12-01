@@ -1,5 +1,38 @@
 [
   {
+    "id": "b2-816bbd9d",
+    "title": "Dani HD C��ng Ho�ng",
+    "artist": "Bay Gi�a Ng�n H�",
+    "album": "Bộ sưu tập cá nhân",
+    "duration": 0,
+    "format": "MP3",
+    "fileName": "Bay Gi�a Ng�n H� - Dani HD C��ng Ho�ng.mp3",
+    "fileSize": 14838720,
+    "source": "b2",
+    "b2FileId": "4_z74869f75877321a1ae250b11_f10268ab7408e0663_d20261201_m224326_c004_v0402010_t0058_u01796165006238",
+    "b2BucketId": "74869f75877321a1ae250b11",
+    "b2BucketName": "Thumucnhac",
+    "createdAt": "2026-12-01T22:43:25.041Z",
+    "updatedAt": "2026-12-01T22:43:25.041Z"
+  },
+  {
+    "id": "b2-ff716d2a",
+    "title": "140 - Dem Trang Tinh Yeu - Dr Tee Remix",
+    "artist": "140",
+    "album": "Download",
+    "duration": 0,
+    "format": "MP3",
+    "fileName": "140 - Dem Trang Tinh Yeu - Dr Tee Remix.mp3",
+    "fileSize": 14165571,
+    "source": "b2",
+    "b2FileId": "4_z74869f75877321a1ae250b11_f10946623fbffda8a_d20261201_m224318_c004_v0402032_t0005_u01796164998213",
+    "b2BucketId": "74869f75877321a1ae250b11",
+    "b2BucketName": "Thumucnhac",
+    "coverUrl": "/api/tracks/b2-ff716d2a/cover?v=1796164996923",
+    "createdAt": "2026-12-01T22:43:16.922Z",
+    "updatedAt": "2026-12-01T22:43:16.922Z"
+  },
+  {
     "id": "b2-a6d77da2",
     "title": "quang vinh",
     "artist": "Tình yêu tìm thấy",

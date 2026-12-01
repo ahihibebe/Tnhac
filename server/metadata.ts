@@ -92,38 +92,74 @@ export function deleteLocalCoverFile(trackId: string): void {
   }
 }
 
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+const win1252Decoder = new TextDecoder('windows-1252');
+
+function trimTrailingNulls(buf: Buffer, step: 1 | 2): Buffer {
+  let end = buf.length;
+  if (step === 2) {
+    end -= end % 2;
+    while (end >= 2 && buf[end - 1] === 0 && buf[end - 2] === 0) {
+      end -= 2;
+    }
+  } else {
+    while (end >= 1 && buf[end - 1] === 0) {
+      end -= 1;
+    }
+  }
+  return buf.subarray(0, end);
+}
+
 function decodeId3Text(encodingByte: number, raw: Buffer): string {
   if (raw.length === 0) return '';
   let text = '';
   if (encodingByte === 0) {
-    text = raw.toString('latin1');
+    const clean = trimTrailingNulls(raw, 1);
+    const hasHighBytes = clean.some((b) => b >= 0x80);
+    if (hasHighBytes) {
+      try {
+        text = utf8FatalDecoder.decode(clean);
+      } catch {
+        text = win1252Decoder.decode(clean);
+      }
+    } else {
+      text = clean.toString('utf8');
+    }
   } else if (encodingByte === 1) {
     // UTF-16 with BOM
     if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
-      // UTF-16BE -> swap bytes
-      const swapped = Buffer.alloc(raw.length - 2);
-      for (let i = 2; i + 1 < raw.length; i += 2) {
-        swapped[i - 2] = raw[i + 1];
-        swapped[i - 1] = raw[i];
+      const clean = trimTrailingNulls(raw.subarray(2), 2);
+      const swapped = Buffer.alloc(clean.length);
+      for (let i = 0; i + 1 < clean.length; i += 2) {
+        swapped[i] = clean[i + 1];
+        swapped[i + 1] = clean[i];
       }
       text = swapped.toString('utf16le');
     } else if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
-      text = raw.subarray(2).toString('utf16le');
+      const clean = trimTrailingNulls(raw.subarray(2), 2);
+      text = clean.toString('utf16le');
     } else {
-      text = raw.toString('utf16le');
+      const clean = trimTrailingNulls(raw, 2);
+      text = clean.toString('utf16le');
     }
   } else if (encodingByte === 2) {
     // UTF-16BE without BOM
-    const swapped = Buffer.alloc(raw.length);
-    for (let i = 0; i + 1 < raw.length; i += 2) {
-      swapped[i] = raw[i + 1];
-      swapped[i + 1] = raw[i];
+    const clean = trimTrailingNulls(raw, 2);
+    const swapped = Buffer.alloc(clean.length);
+    for (let i = 0; i + 1 < clean.length; i += 2) {
+      swapped[i] = clean[i + 1];
+      swapped[i + 1] = clean[i];
     }
     text = swapped.toString('utf16le');
   } else {
-    text = raw.toString('utf8');
+    const clean = trimTrailingNulls(raw, 1);
+    try {
+      text = utf8FatalDecoder.decode(clean);
+    } catch {
+      text = win1252Decoder.decode(clean);
+    }
   }
-  return text.replace(/\0+$/g, '').trim();
+  return text.replace(/^\uFEFF/, '').replace(/\0+$/g, '').trim();
 }
 
 function findNullTerminator(buf: Buffer, start: number, encoding: number): number {
