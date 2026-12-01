@@ -7,6 +7,7 @@ import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import type { Track } from './src/types/music.ts';
 import {
+  readB2ConfigFromAdminTxt,
   requireAdmin,
   signAdminToken,
   updateAdminPasswordInTxt,
@@ -270,7 +271,7 @@ async function syncCatalogWithB2() {
     const merged = [...syncedB2Tracks, ...localTracks];
     saveTracks(merged);
     await pushCatalogManifestToB2(creds, merged).catch(() => {});
-    updateB2LastSyncedAt();
+    updateB2LastSyncedAt({ keyId: creds.keyId, bucketId, bucketName });
 
     return {
       tracks: merged,
@@ -510,7 +511,7 @@ async function startServer() {
 
   // ---------------- Admin Auth Endpoints ----------------
 
-  app.post('/api/admin/login', (req: Request, res: Response) => {
+  app.post('/api/admin/login', async (req: Request, res: Response) => {
     const username = typeof req.body?.username === 'string' ? req.body.username : 'admin';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -525,10 +526,37 @@ async function startServer() {
     }
 
     const session = signAdminToken(username.trim() || 'admin');
+
+    clearB2SessionCache();
+    const { creds } = getActiveB2Credentials();
+    let tracks = loadTracks();
+    let b2Status = getPublicB2Status();
+    let b2Synced = false;
+    let syncMessage = '';
+    let syncError = '';
+
+    if (creds) {
+      try {
+        const result = await syncCatalogWithB2();
+        tracks = result.tracks;
+        b2Status = result.b2Status;
+        b2Synced = true;
+        syncMessage = `Đã tự động nạp cấu hình Backblaze B2 từ tệp cấu hình và đồng bộ ${result.summary.b2Count} bài hát (${result.bucketName}).`;
+      } catch (err) {
+        syncError =
+          err instanceof Error ? err.message : 'Không thể tự đồng bộ Backblaze B2 lúc đăng nhập.';
+      }
+    }
+
     res.json({
       token: session.token,
       expiresAt: session.expiresAt,
       username: username.trim() || 'admin',
+      b2Status,
+      tracks,
+      b2Synced,
+      syncMessage,
+      syncError,
     });
   });
 
@@ -569,22 +597,22 @@ async function startServer() {
       const keyId =
         typeof req.body?.keyId === 'string' && req.body.keyId.trim()
           ? req.body.keyId.trim()
-          : process.env.B2_KEY_ID?.trim() || active?.keyId || existing?.keyId || '';
+          : active?.keyId || existing?.keyId || process.env.B2_KEY_ID?.trim() || '';
       const applicationKey =
         typeof req.body?.applicationKey === 'string' && req.body.applicationKey.trim()
           ? req.body.applicationKey.trim()
-          : process.env.B2_APPLICATION_KEY?.trim() ||
-            active?.applicationKey ||
+          : active?.applicationKey ||
             existing?.applicationKey ||
+            process.env.B2_APPLICATION_KEY?.trim() ||
             '';
       const bucketName =
         typeof req.body?.bucketName === 'string'
           ? req.body.bucketName.trim()
-          : process.env.B2_BUCKET_NAME?.trim() || active?.bucketName || existing?.bucketName || '';
+          : active?.bucketName || existing?.bucketName || process.env.B2_BUCKET_NAME?.trim() || '';
       const bucketId =
         typeof req.body?.bucketId === 'string'
           ? req.body.bucketId.trim()
-          : process.env.B2_BUCKET_ID?.trim() || active?.bucketId || existing?.bucketId || '';
+          : active?.bucketId || existing?.bucketId || process.env.B2_BUCKET_ID?.trim() || '';
 
       if (!keyId || !applicationKey) {
         res.status(400).json({ error: 'Vui lòng nhập đầy đủ Key ID và Application Key của Backblaze B2.' });
@@ -650,17 +678,63 @@ async function startServer() {
 
   app.post('/api/admin/b2-sync', requireAdmin, async (_req: Request, res: Response) => {
     try {
+      clearB2SessionCache();
       const result = await syncCatalogWithB2();
       res.json({
         ok: true,
         tracks: result.tracks,
         b2Status: result.b2Status,
         summary: result.summary,
-        message: `Đã đồng bộ ${result.summary.b2Count} bài hát từ Backblaze B2 (${result.bucketName}).`,
+        message: `Đã tự động cập nhật ${result.summary.b2Count} bài hát từ Backblaze B2 (${result.bucketName}).`,
       });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Đồng bộ Backblaze B2 thất bại.',
+      });
+    }
+  });
+
+  app.post('/api/admin/b2-reload-txt', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const txtB2 = readB2ConfigFromAdminTxt();
+      if (!txtB2.keyId || !txtB2.applicationKey) {
+        res.status(400).json({
+          error: 'Tệp data/admin.txt chưa có đầy đủ b2_key_id và b2_application_key.',
+        });
+        return;
+      }
+
+      clearB2SessionCache();
+      const existing = getStoredB2Config();
+      const resolved = await resolveBucketInfo({
+        keyId: txtB2.keyId,
+        applicationKey: txtB2.applicationKey,
+        bucketId: txtB2.bucketId,
+        bucketName: txtB2.bucketName,
+      });
+
+      saveStoredB2Config({
+        keyId: txtB2.keyId,
+        applicationKey: txtB2.applicationKey,
+        bucketId: resolved.bucketId,
+        bucketName: resolved.bucketName,
+        lastSyncedAt: existing?.lastSyncedAt,
+      });
+
+      const result = await syncCatalogWithB2();
+      res.json({
+        ok: true,
+        tracks: result.tracks,
+        b2Status: result.b2Status,
+        summary: result.summary,
+        message: `Đã lấy cấu hình Backblaze B2 từ data/admin.txt và cập nhật ${result.summary.b2Count} bài hát (${result.bucketName}).`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Không thể nạp cấu hình Backblaze B2 từ data/admin.txt.',
       });
     }
   });

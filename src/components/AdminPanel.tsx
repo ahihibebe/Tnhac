@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   FileAudio,
+  FileText,
   KeyRound,
   Loader2,
   LogOut,
@@ -16,7 +17,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import type { B2ConfigStatus, Track } from '../types/music';
 import {
   diagnoseServerUrlHint,
@@ -63,6 +64,56 @@ function parseFilenameMeta(fileName: string): { title: string; artist: string } 
     artist: '',
     title: base.trim(),
   };
+}
+
+function parseB2ConfigFromTxtContent(rawText: string): {
+  keyId: string;
+  applicationKey: string;
+  bucketName: string;
+  bucketId: string;
+} {
+  let keyId = '';
+  let applicationKey = '';
+  let bucketName = '';
+  let bucketId = '';
+
+  const lines = rawText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const sepIdx = trimmed.includes('=')
+      ? trimmed.indexOf('=')
+      : trimmed.includes(':')
+        ? trimmed.indexOf(':')
+        : -1;
+    if (sepIdx <= 0) continue;
+
+    const key = trimmed.slice(0, sepIdx).trim().toLowerCase();
+    let val = trimmed.slice(sepIdx + 1).trim();
+    if (!val && trimmed.endsWith(':') && i + 1 < lines.length) {
+      const nextLine = lines[i + 1].trim();
+      if (nextLine && !nextLine.startsWith('#') && !nextLine.includes('=') && !nextLine.includes(':')) {
+        val = nextLine;
+        i += 1;
+      }
+    }
+
+    if (key === 'b2_key_id' || key === 'keyid' || key === 'key_id') keyId = val;
+    else if (
+      key === 'b2_application_key' ||
+      key === 'applicationkey' ||
+      key === 'application_key'
+    ) {
+      applicationKey = val;
+    } else if (key === 'b2_bucket_name' || key === 'bucketname' || key === 'bucket_name') {
+      bucketName = val;
+    } else if (key === 'b2_bucket_id' || key === 'bucketid' || key === 'bucket_id') {
+      bucketId = val;
+    }
+  }
+
+  return { keyId, applicationKey, bucketName, bucketId };
 }
 
 interface AdminPanelProps {
@@ -129,6 +180,20 @@ export function AdminPanel({
   const [b2Saving, setB2Saving] = useState(false);
   const [b2Testing, setB2Testing] = useState(false);
   const [b2Syncing, setB2Syncing] = useState(false);
+  const directTxtInputRef = useRef<HTMLInputElement | null>(null);
+  const adminTxtInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (b2Status.configured) {
+      setShowB2Config(false);
+    }
+    if (b2Status.bucketName) {
+      setBucketName(b2Status.bucketName);
+    }
+    if (b2Status.bucketId) {
+      setBucketId(b2Status.bucketId);
+    }
+  }, [b2Status.configured, b2Status.bucketName, b2Status.bucketId]);
 
   // Upload track queue & metadata form
   const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
@@ -281,6 +346,11 @@ export function AdminPanel({
       const data = await readJsonResponse<{
         token?: string;
         username?: string;
+        b2Status?: B2ConfigStatus;
+        tracks?: Track[];
+        b2Synced?: boolean;
+        syncMessage?: string;
+        syncError?: string;
         error?: string;
       }>(res);
       if (!res.ok || !data.token) {
@@ -288,8 +358,23 @@ export function AdminPanel({
         return;
       }
       setPassword('');
+      if (data.tracks || data.b2Status) {
+        onTracksUpdated(data.tracks || tracks, data.b2Status);
+      }
+      if (data.syncMessage) {
+        setFeedback({ type: 'success', text: data.syncMessage });
+      } else if (data.syncError) {
+        setFeedback({ type: 'error', text: data.syncError });
+      } else if (data.b2Status?.configured) {
+        setFeedback({
+          type: 'success',
+          text: `Đã đăng nhập và nạp cấu hình Backblaze B2 (${data.b2Status.bucketName || 'sẵn sàng'}).`,
+        });
+      }
       onLoginSuccess(data.token, data.username || username.trim() || 'admin');
-      onServerUrlChanged?.();
+      if (!data.tracks) {
+        onServerUrlChanged?.();
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
@@ -441,12 +526,13 @@ export function AdminPanel({
         onTracksUpdated(result.tracks, result.b2Status);
         setFeedback({
           type: 'success',
-          text: `Đã đồng bộ ${result.tracks.length} bài hát từ Bucket "${result.bucketName}".`,
+          text: `Đã tự động cập nhật ${result.tracks.length} bài hát từ Bucket "${result.bucketName}".`,
         });
         return;
       }
 
-      const res = await fetch(resolveApiUrl('/api/admin/b2-sync'), {
+      const endpoint = b2Status.configured ? '/api/admin/b2-sync' : '/api/admin/b2-reload-txt';
+      const res = await fetch(resolveApiUrl(endpoint), {
         method: 'POST',
         headers: authHeaders(),
       });
@@ -457,18 +543,174 @@ export function AdminPanel({
         error?: string;
       }>(res);
       if (!res.ok) {
-        setFeedback({ type: 'error', text: data.error || 'Đồng bộ Backblaze B2 thất bại.' });
+        setFeedback({ type: 'error', text: data.error || 'Tự động cập nhật Backblaze B2 thất bại.' });
         return;
       }
       onTracksUpdated(data.tracks || tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message || 'Đồng bộ Backblaze B2 thành công.' });
+      setFeedback({
+        type: 'success',
+        text: data.message || 'Đã lấy cấu hình Backblaze B2 và cập nhật thành công.',
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi mạng khi đồng bộ Backblaze B2.',
+        text: err instanceof Error ? err.message : 'Lỗi mạng khi cập nhật Backblaze B2.',
       });
     } finally {
       setB2Syncing(false);
+    }
+  };
+
+  const handleReloadFromServerTxt = async () => {
+    setFeedback(null);
+    setB2Syncing(true);
+    try {
+      const res = await fetch(resolveApiUrl('/api/admin/b2-reload-txt'), {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await readJsonResponse<{
+        tracks?: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text: data.error || 'Không thể lấy cấu hình từ tệp data/admin.txt.',
+        });
+        return;
+      }
+      onTracksUpdated(data.tracks || tracks, data.b2Status);
+      setShowB2Config(false);
+      setFeedback({
+        type: 'success',
+        text: data.message || 'Đã lấy cấu hình Backblaze B2 từ data/admin.txt và cập nhật.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Lỗi mạng khi nạp cấu hình từ tệp txt.',
+      });
+    } finally {
+      setB2Syncing(false);
+    }
+  };
+
+  const handleImportTxtFilePreLogin = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLoginError('');
+    setLoginLoading(true);
+    try {
+      const raw = await file.text();
+      const parsed = parseB2ConfigFromTxtContent(raw);
+      if (!parsed.keyId || !parsed.applicationKey) {
+        setLoginError(
+          'Tệp .txt chưa có b2_key_id (hoặc keyID) và b2_application_key (hoặc applicationKey).'
+        );
+        return;
+      }
+      setDirectKeyId(parsed.keyId);
+      setDirectAppKey(parsed.applicationKey);
+      setDirectBucketName(parsed.bucketName);
+      setDirectBucketId(parsed.bucketId);
+      setServerBaseUrl('');
+      setServerUrlInput('');
+      const result = await directB2SyncCatalog(parsed);
+      onTracksUpdated(result.tracks, result.b2Status);
+      onLoginSuccess(DIRECT_B2_ADMIN_TOKEN, `B2 · ${result.bucketName}`);
+      onServerUrlChanged?.();
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      setLoginError(
+        rawMsg && !/failed to fetch|networkerror/i.test(rawMsg)
+          ? rawMsg
+          : 'Không thể kết nối Backblaze B2 từ tệp cấu hình .txt vừa chọn.'
+      );
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleImportTxtFileLoggedIn = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFeedback(null);
+    setB2Saving(true);
+    try {
+      const raw = await file.text();
+      const parsed = parseB2ConfigFromTxtContent(raw);
+      if (!parsed.keyId || !parsed.applicationKey) {
+        setFeedback({
+          type: 'error',
+          text: 'Tệp .txt chưa có b2_key_id (hoặc keyID) và b2_application_key (hoặc applicationKey).',
+        });
+        return;
+      }
+
+      if (isDirectB2Session) {
+        saveDirectB2Credentials(parsed);
+        const result = await directB2SyncCatalog(parsed);
+        onTracksUpdated(result.tracks, result.b2Status);
+        setShowB2Config(false);
+        setFeedback({
+          type: 'success',
+          text: `Đã nạp tệp .txt và đồng bộ ${result.tracks.length} bài hát (${result.bucketName}).`,
+        });
+        return;
+      }
+
+      const saveRes = await fetch(resolveApiUrl('/api/admin/b2-config'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify(parsed),
+      });
+      const saveData = await readJsonResponse<{
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(saveRes);
+      if (!saveRes.ok) {
+        setFeedback({ type: 'error', text: saveData.error || 'Lưu cấu hình từ tệp .txt thất bại.' });
+        return;
+      }
+
+      const syncRes = await fetch(resolveApiUrl('/api/admin/b2-sync'), {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const syncData = await readJsonResponse<{
+        tracks?: Track[];
+        b2Status?: B2ConfigStatus;
+        message?: string;
+        error?: string;
+      }>(syncRes);
+
+      if (syncRes.ok) {
+        onTracksUpdated(syncData.tracks || tracks, syncData.b2Status || saveData.b2Status);
+        setFeedback({
+          type: 'success',
+          text: syncData.message || saveData.message || 'Đã nạp tệp .txt và cập nhật danh sách nhạc.',
+        });
+      } else {
+        onTracksUpdated(tracks, saveData.b2Status);
+        setFeedback({ type: 'success', text: saveData.message || 'Đã lưu cấu hình từ tệp .txt.' });
+      }
+      setShowB2Config(false);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể đọc hoặc áp dụng tệp .txt.',
+      });
+    } finally {
+      setB2Saving(false);
     }
   };
 
@@ -1053,12 +1295,30 @@ export function AdminPanel({
                 onSubmit={handleDirectB2Login}
                 className="rounded-xl border border-slate-200 bg-white p-4 space-y-3.5"
               >
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                  <Cloud className="w-4 h-4 text-sky-600" />
-                  <span>Trực tiếp Backblaze B2</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Cloud className="w-4 h-4 text-sky-600" />
+                    <span>Trực tiếp Backblaze B2</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => directTxtInputRef.current?.click()}
+                    disabled={loginLoading}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-50 transition-colors"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Nạp tệp .txt</span>
+                  </button>
+                  <input
+                    ref={directTxtInputRef}
+                    type="file"
+                    accept=".txt,text/plain"
+                    onChange={handleImportTxtFilePreLogin}
+                    className="hidden"
+                  />
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Kết nối thẳng tới Backblaze B2 không cần máy chủ trung gian; đăng nhập xong sẽ vào ngay quản trị kho nhạc.
+                  Kết nối thẳng tới Backblaze B2 hoặc chọn tệp cấu hình .txt trên máy để tự động nạp và đồng bộ kho nhạc.
                 </p>
 
                 <div>
@@ -1217,11 +1477,11 @@ export function AdminPanel({
           <button
             type="button"
             onClick={handleSyncB2}
-            disabled={b2Syncing || !b2Status.configured}
+            disabled={b2Syncing || (isDirectB2Session && !b2Status.configured)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${b2Syncing ? 'animate-spin' : ''}`} />
-            <span>{b2Syncing ? 'Đang đồng bộ...' : 'Đồng bộ Backblaze.com'}</span>
+            <span>{b2Syncing ? 'Đang cập nhật...' : 'Tự động cập nhật'}</span>
           </button>
 
           {!isDirectB2Session && (
@@ -1306,19 +1566,48 @@ export function AdminPanel({
                 Kết nối Backblaze B2 Cloud Storage
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tạo App Key trên Backblaze.com (App Keys → Add a New Application Key với quyền Read & Write).
+                Tự động lấy từ tệp data/admin.txt khi đăng nhập hoặc chọn tệp .txt / nhập thủ công bên dưới.
               </p>
             </div>
-            {b2Status.configured && (
+            <div className="flex flex-wrap items-center gap-2">
+              {!isDirectB2Session && (
+                <button
+                  type="button"
+                  onClick={handleReloadFromServerTxt}
+                  disabled={b2Syncing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-700 disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{b2Syncing ? 'Đang nạp...' : 'Lấy từ admin.txt & Cập nhật'}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleTestB2}
-                disabled={b2Testing}
-                className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+                onClick={() => adminTxtInputRef.current?.click()}
+                disabled={b2Saving}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
               >
-                {b2Testing ? 'Đang kiểm tra...' : 'Kiểm tra kết nối hiện tại'}
+                <FileText className="w-3.5 h-3.5 text-sky-600" />
+                <span>Chọn tệp .txt</span>
               </button>
-            )}
+              <input
+                ref={adminTxtInputRef}
+                type="file"
+                accept=".txt,text/plain"
+                onChange={handleImportTxtFileLoggedIn}
+                className="hidden"
+              />
+              {b2Status.configured && (
+                <button
+                  type="button"
+                  onClick={handleTestB2}
+                  disabled={b2Testing}
+                  className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+                >
+                  {b2Testing ? 'Đang kiểm tra...' : 'Kiểm tra kết nối hiện tại'}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

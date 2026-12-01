@@ -254,15 +254,22 @@ export function getActiveB2Credentials(): {
   const adminTxtB2 = readB2ConfigFromAdminTxt();
   const saved = getStoredB2Config();
 
-  const keyId = envKeyId || adminTxtB2.keyId || saved?.keyId || '';
-  const applicationKey = envAppKey || adminTxtB2.applicationKey || saved?.applicationKey || '';
+  const hasAdminTxtCreds = Boolean(adminTxtB2.keyId && adminTxtB2.applicationKey);
+  const hasSavedCreds = Boolean(saved?.keyId && saved?.applicationKey);
+
+  const keyId = adminTxtB2.keyId || saved?.keyId || envKeyId || '';
+  const applicationKey = adminTxtB2.applicationKey || saved?.applicationKey || envAppKey || '';
 
   // Avoid reusing bucket metadata from an unrelated prior keyId
   const savedMatchesKey = Boolean(saved && saved.keyId && saved.keyId === keyId);
   const bucketId =
-    envBucketId || adminTxtB2.bucketId || (savedMatchesKey ? saved?.bucketId || '' : '');
+    adminTxtB2.bucketId ||
+    (savedMatchesKey ? saved?.bucketId || '' : '') ||
+    (!hasAdminTxtCreds && !hasSavedCreds ? envBucketId : '');
   const bucketName =
-    envBucketName || adminTxtB2.bucketName || (savedMatchesKey ? saved?.bucketName || '' : '');
+    adminTxtB2.bucketName ||
+    (savedMatchesKey ? saved?.bucketName || '' : '') ||
+    (!hasAdminTxtCreds && !hasSavedCreds ? envBucketName : '');
 
   const hasApplicationKey = Boolean(applicationKey);
   const appKeyMasked =
@@ -273,10 +280,10 @@ export function getActiveB2Credentials(): {
         : '';
 
   const source: 'env' | 'saved' | 'none' =
-    envKeyId && envAppKey
-      ? 'env'
-      : (adminTxtB2.keyId && adminTxtB2.applicationKey) || (saved?.keyId && saved?.applicationKey)
-        ? 'saved'
+    hasAdminTxtCreds || hasSavedCreds
+      ? 'saved'
+      : envKeyId && envAppKey
+        ? 'env'
         : hasApplicationKey
           ? 'env'
           : 'none';
@@ -338,18 +345,20 @@ export function getPublicB2Status(): B2ConfigStatus {
   };
 }
 
-export function updateB2LastSyncedAt(): void {
+export function updateB2LastSyncedAt(resolved?: {
+  keyId?: string;
+  bucketId?: string;
+  bucketName?: string;
+}): void {
   const existing = getStoredB2Config();
-  if (existing) {
-    existing.lastSyncedAt = new Date().toISOString();
-    saveStoredB2Config(existing);
-  } else {
-    saveStoredB2Config({
-      keyId: '',
-      applicationKey: '',
-      bucketId: '',
-      bucketName: '',
-      lastSyncedAt: new Date().toISOString(),
-    });
-  }
+  const nextKeyId = resolved?.keyId || existing?.keyId || '';
+  const keepExistingAppKey =
+    existing && (!nextKeyId || existing.keyId === nextKeyId) ? existing.applicationKey : '';
+  saveStoredB2Config({
+    keyId: nextKeyId,
+    applicationKey: keepExistingAppKey,
+    bucketId: resolved?.bucketId || existing?.bucketId || '',
+    bucketName: resolved?.bucketName || existing?.bucketName || '',
+    lastSyncedAt: new Date().toISOString(),
+  });
 }
