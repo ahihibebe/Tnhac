@@ -214,6 +214,31 @@ public class OfflineMusicPlugin extends Plugin {
         return "";
     }
 
+    private String getNativeDeviceName() {
+        try {
+            String globalName = Settings.Global.getString(getContext().getContentResolver(), "device_name");
+            if (globalName != null && !globalName.trim().isEmpty()) {
+                return globalName.trim();
+            }
+        } catch (Exception ignored) {}
+        try {
+            String btName = Settings.Secure.getString(getContext().getContentResolver(), "bluetooth_name");
+            if (btName != null && !btName.trim().isEmpty()) {
+                return btName.trim();
+            }
+        } catch (Exception ignored) {}
+        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+        if (!model.isEmpty()) {
+            if (!manufacturer.isEmpty() && !model.toLowerCase(Locale.ROOT).startsWith(manufacturer.toLowerCase(Locale.ROOT))) {
+                String capMaker = manufacturer.substring(0, 1).toUpperCase(Locale.ROOT) + manufacturer.substring(1);
+                return capMaker + " " + model;
+            }
+            return model;
+        }
+        return "Android";
+    }
+
     @PluginMethod
     public void getServerInfo(PluginCall call) {
         ensureLocalServerStarted();
@@ -224,6 +249,7 @@ public class OfflineMusicPlugin extends Plugin {
         ret.put("baseUrl", serverPort > 0 ? "http://127.0.0.1:" + serverPort : "");
         ret.put("lanIp", lanIp);
         ret.put("lanBaseUrl", (serverPort > 0 && !lanIp.isEmpty()) ? ("http://" + lanIp + ":" + serverPort) : "");
+        ret.put("deviceName", getNativeDeviceName());
         call.resolve(ret);
     }
 
@@ -376,7 +402,7 @@ public class OfflineMusicPlugin extends Plugin {
                     long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
                     long mod = modCol >= 0 ? cursor.getLong(modCol) : System.currentTimeMillis();
                     Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-                    String resolvedMime = (mime != null && mime.startsWith("audio/")) ? mime : guessAudioMime(name);
+                    String resolvedMime = normalizeAudioMime(mime, name);
                     String streamUrl = buildLocalStreamUrl(null, docUri.toString(), resolvedMime);
 
                     JSObject item = new JSObject();
@@ -495,10 +521,8 @@ public class OfflineMusicPlugin extends Plugin {
     private void serveLocalMedia(OutputStream out, Map<String, String> query, String rangeHeader, boolean isHead) throws IOException {
         String filePath = query.get("path");
         String contentUriStr = query.get("uri");
-        String mimeType = query.get("mime");
-        if (mimeType == null || mimeType.isEmpty()) {
-            mimeType = guessAudioMime(filePath != null ? filePath : contentUriStr);
-        }
+        String rawMime = query.get("mime");
+        String mimeType = normalizeAudioMime(rawMime, filePath != null ? filePath : contentUriStr);
 
         if (filePath != null && !filePath.isEmpty()) {
             File file = new File(filePath);
@@ -740,6 +764,34 @@ public class OfflineMusicPlugin extends Plugin {
             }
         }
         conn.disconnect();
+    }
+
+    private String normalizeAudioMime(String rawMime, String fileName) {
+        if (rawMime != null) {
+            String clean = rawMime.split(";")[0].trim().toLowerCase(Locale.ROOT);
+            if ("audio/mp3".equals(clean) || "audio/x-mp3".equals(clean) || "audio/x-mpeg".equals(clean) || "audio/mpeg3".equals(clean)) {
+                return "audio/mpeg";
+            }
+            if ("audio/x-wav".equals(clean) || "audio/wave".equals(clean) || "audio/vnd.wave".equals(clean)) {
+                return "audio/wav";
+            }
+            if ("audio/x-m4a".equals(clean) || "audio/m4a".equals(clean) || "audio/mp4a-latm".equals(clean)) {
+                return "audio/mp4";
+            }
+            if ("audio/x-aac".equals(clean)) {
+                return "audio/aac";
+            }
+            if ("audio/x-flac".equals(clean)) {
+                return "audio/flac";
+            }
+            if ("audio/vorbis".equals(clean) || "audio/opus".equals(clean)) {
+                return "audio/ogg";
+            }
+            if (clean.startsWith("audio/") || clean.startsWith("image/")) {
+                return clean;
+            }
+        }
+        return guessAudioMime(fileName);
     }
 
     private String guessAudioMime(String fileName) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getServerBaseUrl, isCapacitorNative } from '../utils/api';
+import { getNativeDeviceName } from '../utils/offlineScanner';
 
 export interface SyncTrackMeta {
   id: string;
@@ -65,7 +66,26 @@ export type SyncCommandPayload =
 
 const CLIENT_ID_SESSION_KEY = 'tnhac_sync_client_id_v1';
 const DEVICE_NAME_STORAGE_KEY = 'tnhac_sync_device_name_v1';
+const DEVICE_NAME_CUSTOM_KEY = 'tnhac_sync_device_name_custom_v1';
 const ROOM_ID_STORAGE_KEY = 'tnhac_sync_room_id_v1';
+
+const LEGACY_GENERIC_DEVICE_NAMES = new Set([
+  'Android TNhac',
+  'Điện thoại Android',
+  'Thiết bị iOS',
+  'Máy tính Mac',
+  'Máy tính Windows',
+  'Trình duyệt TNhac',
+]);
+
+interface NavigatorUaDataLike {
+  platform?: string;
+  mobile?: boolean;
+  getHighEntropyValues?: (hints: string[]) => Promise<{
+    model?: string;
+    platform?: string;
+  }>;
+}
 
 function getOrCreateClientId(): string {
   try {
@@ -79,22 +99,103 @@ function getOrCreateClientId(): string {
   }
 }
 
-function getDefaultDeviceName(): string {
+function mapPlatformLabel(platform?: string): string {
+  const lower = (platform || '').trim().toLowerCase();
+  if (!lower) return '';
+  if (lower.includes('win')) return 'PC Windows';
+  if (lower.includes('mac')) return 'MacBook / Mac';
+  if (lower.includes('chrome os') || lower.includes('cros')) return 'Chromebook';
+  if (lower.includes('android')) return 'Điện thoại Android';
+  if (lower.includes('ios') || lower.includes('iphone')) return 'iPhone';
+  if (lower.includes('ipad')) return 'iPad';
+  if (lower.includes('linux')) return 'Máy tính Linux';
+  return platform!.trim();
+}
+
+function parseSynchronousDeviceName(): string {
+  if (typeof navigator === 'undefined') return 'Thiết bị TNhac';
+  const ua = navigator.userAgent || '';
+
+  if (/Android/i.test(ua)) {
+    const match = /Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|[;)])/i.exec(ua);
+    const candidate = match?.[1]?.trim() || '';
+    if (
+      candidate &&
+      candidate.toUpperCase() !== 'K' &&
+      !/^android/i.test(candidate) &&
+      !/^(wv|mobile|linux|u)$/i.test(candidate)
+    ) {
+      return candidate.slice(0, 40);
+    }
+    const uaData = (navigator as Navigator & { userAgentData?: NavigatorUaDataLike })
+      .userAgentData;
+    if (uaData?.mobile === false) return 'Máy tính bảng Android';
+    return 'Điện thoại Android';
+  }
+
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/iPod/i.test(ua)) return 'iPod';
+
+  const uaData = (navigator as Navigator & { userAgentData?: NavigatorUaDataLike }).userAgentData;
+  if (uaData?.platform) {
+    const mapped = mapPlatformLabel(uaData.platform);
+    if (mapped) return mapped;
+  }
+
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'MacBook / Mac';
+  if (/Windows/i.test(ua)) return 'PC Windows';
+  if (/CrOS/i.test(ua)) return 'Chromebook';
+  if (/Linux/i.test(ua)) return 'Máy tính Linux';
+  return 'Thiết bị TNhac';
+}
+
+function getCustomSavedDeviceName(): string | null {
   try {
-    const saved = localStorage.getItem(DEVICE_NAME_STORAGE_KEY);
-    if (saved && saved.trim()) return saved.trim();
+    const saved = localStorage.getItem(DEVICE_NAME_STORAGE_KEY)?.trim() || '';
+    const isCustom = localStorage.getItem(DEVICE_NAME_CUSTOM_KEY) === '1';
+    if (!saved) return null;
+    if (isCustom && !LEGACY_GENERIC_DEVICE_NAMES.has(saved)) {
+      return saved;
+    }
+    if (!LEGACY_GENERIC_DEVICE_NAMES.has(saved) && isCustom) {
+      return saved;
+    }
   } catch {
     // Ignore storage error
   }
-  if (isCapacitorNative()) return 'Android TNhac';
-  if (typeof navigator !== 'undefined') {
-    const ua = navigator.userAgent;
-    if (/Android/i.test(ua)) return 'Điện thoại Android';
-    if (/iPhone|iPad/i.test(ua)) return 'Thiết bị iOS';
-    if (/Mac/i.test(ua)) return 'Máy tính Mac';
-    if (/Windows/i.test(ua)) return 'Máy tính Windows';
+  return null;
+}
+
+function getDefaultDeviceName(): string {
+  return getCustomSavedDeviceName() || parseSynchronousDeviceName();
+}
+
+async function detectRealDeviceName(): Promise<string> {
+  if (isCapacitorNative()) {
+    const nativeName = await getNativeDeviceName();
+    if (nativeName) return nativeName.slice(0, 40);
   }
-  return 'Trình duyệt TNhac';
+
+  if (typeof navigator !== 'undefined') {
+    const uaData = (navigator as Navigator & { userAgentData?: NavigatorUaDataLike })
+      .userAgentData;
+    if (uaData?.getHighEntropyValues) {
+      try {
+        const hints = await uaData.getHighEntropyValues(['model', 'platform']);
+        const model = hints.model?.trim() || '';
+        if (model && model.toUpperCase() !== 'K') {
+          return model.slice(0, 40);
+        }
+        const platformName = mapPlatformLabel(hints.platform);
+        if (platformName) return platformName.slice(0, 40);
+      } catch {
+        // Ignore Client Hints permission/rejection
+      }
+    }
+  }
+
+  return parseSynchronousDeviceName();
 }
 
 function getSavedRoomId(): string {
@@ -127,6 +228,7 @@ export function useMultiDeviceSync() {
   const [clientId] = useState<string>(getOrCreateClientId);
   const [roomId, setRoomId] = useState<string>(getSavedRoomId);
   const [deviceName, setDeviceName] = useState<string>(getDefaultDeviceName);
+  const detectedDeviceNameRef = useRef<string>(parseSynchronousDeviceName());
   const [wsConnected, setWsConnected] = useState(false);
   const [joined, setJoined] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -315,6 +417,20 @@ export function useMultiDeviceSync() {
   }, [clearTimers, clientId, closeSocketOnly]);
 
   useEffect(() => {
+    let active = true;
+    void detectRealDeviceName().then((realName) => {
+      if (!active || !realName) return;
+      detectedDeviceNameRef.current = realName;
+      if (!getCustomSavedDeviceName()) {
+        setDeviceName(realName);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       shouldStayJoinedRef.current = false;
       closeSocketOnly();
@@ -335,13 +451,20 @@ export function useMultiDeviceSync() {
           .toUpperCase()
           .replace(/[^A-Z0-9_-]/g, '')
           .slice(0, 24) || 'TNHAC';
-      const cleanName = params.deviceName.trim().slice(0, 40) || getDefaultDeviceName();
+      const trimmedName = params.deviceName.trim().slice(0, 40);
+      const cleanName = trimmedName || detectedDeviceNameRef.current || getDefaultDeviceName();
 
       setRoomId(normalizedRoom);
       setDeviceName(cleanName);
       try {
         localStorage.setItem(ROOM_ID_STORAGE_KEY, normalizedRoom);
-        localStorage.setItem(DEVICE_NAME_STORAGE_KEY, cleanName);
+        if (trimmedName && trimmedName !== detectedDeviceNameRef.current) {
+          localStorage.setItem(DEVICE_NAME_STORAGE_KEY, cleanName);
+          localStorage.setItem(DEVICE_NAME_CUSTOM_KEY, '1');
+        } else {
+          localStorage.removeItem(DEVICE_NAME_CUSTOM_KEY);
+          localStorage.removeItem(DEVICE_NAME_STORAGE_KEY);
+        }
       } catch {
         // Ignore storage error
       }

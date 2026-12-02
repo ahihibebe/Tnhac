@@ -13,7 +13,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DlnaDevice } from '../hooks/useDlnaCast';
 import type { SyncClientInfo, SyncRoomState } from '../hooks/useMultiDeviceSync';
 import type { WifiP2pTransferStatus } from '../hooks/useWifiP2pAudio';
@@ -93,6 +93,19 @@ export function CastModal({
   const [connectingDeviceId, setConnectingDeviceId] = useState<string | null>(null);
   const [roomInput, setRoomInput] = useState(syncRoomId);
   const [nameInput, setNameInput] = useState(syncDeviceName);
+  const nameEditedRef = useRef(false);
+
+  useEffect(() => {
+    if (!syncJoined && !nameEditedRef.current && syncDeviceName) {
+      setNameInput(syncDeviceName);
+    }
+  }, [syncDeviceName, syncJoined]);
+
+  useEffect(() => {
+    if (!open) {
+      nameEditedRef.current = false;
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -396,9 +409,12 @@ export function CastModal({
                   <input
                     type="text"
                     value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
+                    onChange={(e) => {
+                      nameEditedRef.current = true;
+                      setNameInput(e.target.value);
+                    }}
                     disabled={syncJoined}
-                    placeholder="Ví dụ: Điện thoại phòng khách"
+                    placeholder={syncDeviceName || 'Tên máy'}
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white disabled:bg-slate-100 text-slate-900 focus:outline-none focus:border-sky-600"
                   />
                 </div>

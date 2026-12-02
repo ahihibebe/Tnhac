@@ -375,11 +375,15 @@ export default function App() {
     sendSignal: multiSync.sendSignal,
     subscribeSignals: multiSync.subscribeSignals,
   });
+  const remoteSyncHostMapRef = useRef<
+    Map<string, { hostClientId: string; format?: string; fileName?: string }>
+  >(new Map());
   const {
     transferStatus: wifiP2pTransferStatus,
     p2pError: wifiP2pError,
     requestTrackP2p,
     getCachedReceivedUrl,
+    evictCachedTrack,
     clearCache: clearWifiP2pCache,
   } = wifiP2p;
 
@@ -934,6 +938,83 @@ export default function App() {
         }
       }
 
+      if (
+        track &&
+        track.source === 'offline' &&
+        track.remoteStreamUrl &&
+        multiSyncJoinedRef.current
+      ) {
+        const hostInfo = remoteSyncHostMapRef.current.get(track.id);
+        const isLanHttp = !track.remoteStreamUrl.startsWith('blob:');
+
+        if (isLanHttp && hostInfo?.hostClientId && !retriedTrackIdsRef.current.has(`${track.id}:p2p`)) {
+          retriedTrackIdsRef.current.add(`${track.id}:p2p`);
+          const nextAttemptId = ++playbackAttemptRef.current;
+          setSyncStatusNotice(
+            `Đang chuyển sang nhận trực tiếp WebRTC qua Wi-Fi cho bài "${track.title}"...`
+          );
+          try {
+            const p2pResult = await requestTrackP2p({
+              hostClientId: hostInfo.hostClientId,
+              trackId: track.id,
+              format: hostInfo.format || track.format,
+              fileName: hostInfo.fileName || track.fileName,
+              skipLanHttp: true,
+              forceRefresh: true,
+            });
+            if (playbackAttemptRef.current !== nextAttemptId) return;
+            setSyncStatusNotice('');
+            if (p2pResult?.url) {
+              const updatedTrack: Track = { ...track, remoteStreamUrl: p2pResult.url };
+              setRemoteSyncTrack(updatedTrack);
+              retryFn(updatedTrack, p2pResult.url, usePlain, startAtSec);
+              return;
+            }
+          } catch {
+            if (playbackAttemptRef.current !== nextAttemptId) return;
+            setSyncStatusNotice('');
+          }
+        } else if (
+          !isLanHttp &&
+          !usePlain &&
+          !retriedTrackIdsRef.current.has(`${track.id}:plain`)
+        ) {
+          retriedTrackIdsRef.current.add(`${track.id}:plain`);
+          retryFn(track, streamUrl, true, startAtSec);
+          return;
+        } else if (
+          !isLanHttp &&
+          hostInfo?.hostClientId &&
+          !retriedTrackIdsRef.current.has(`${track.id}:p2pblob`)
+        ) {
+          retriedTrackIdsRef.current.add(`${track.id}:p2pblob`);
+          evictCachedTrack(track.id);
+          const nextAttemptId = ++playbackAttemptRef.current;
+          setSyncStatusNotice(`Đang tải lại bài "${track.title}" qua Wi-Fi P2P...`);
+          try {
+            const p2pResult = await requestTrackP2p({
+              hostClientId: hostInfo.hostClientId,
+              trackId: track.id,
+              format: hostInfo.format || track.format,
+              fileName: hostInfo.fileName || track.fileName,
+              skipLanHttp: true,
+              forceRefresh: true,
+            });
+            if (playbackAttemptRef.current !== nextAttemptId) return;
+            setSyncStatusNotice('');
+            if (p2pResult?.url) {
+              const updatedTrack: Track = { ...track, remoteStreamUrl: p2pResult.url };
+              setRemoteSyncTrack(updatedTrack);
+              retryFn(updatedTrack, p2pResult.url, false, startAtSec);
+              return;
+            }
+          } catch {
+            if (playbackAttemptRef.current !== nextAttemptId) return;
+            setSyncStatusNotice('');
+          }
+        }
+      }
+
       const isHttpStream =
         streamUrl.startsWith('/api/') ||
         streamUrl.startsWith('http://') ||
@@ -1044,7 +1125,7 @@ export default function App() {
         `Không thể phát bài hát này${detail ? ` (${detail})` : ''}. Hãy kiểm tra lại tệp âm thanh.`
       );
     },
-    [getTrackAudioUrl]
+    [evictCachedTrack, getTrackAudioUrl, requestTrackP2p]
   );
 
   const startPlaybackWithUrl = useCallback(
@@ -1134,6 +1215,8 @@ export default function App() {
       retriedTrackIdsRef.current.delete(`${track.id}:fb`);
       retriedTrackIdsRef.current.delete(`${track.id}:plain`);
       retriedTrackIdsRef.current.delete(`${track.id}:b2auth`);
+      retriedTrackIdsRef.current.delete(`${track.id}:p2p`);
+      retriedTrackIdsRef.current.delete(`${track.id}:p2pblob`);
 
       if (!options?.skipSyncEmit && multiSync.joined && !isApplyingRemoteSyncRef.current) {
         multiSync.emitCommand({
@@ -1228,7 +1311,9 @@ export default function App() {
 
     const streamUrl = getTrackAudioUrl(currentTrack);
     if (!streamUrl) return;
-    const usePlain = shouldUsePlainAudio(currentTrack, streamUrl);
+    const usePlain =
+      shouldUsePlainAudio(currentTrack, streamUrl) ||
+      retriedTrackIdsRef.current.has(`${currentTrack.id}:plain`);
     usePlainAudioRef.current = usePlain;
     const targetEl = usePlain ? plainAudioRef.current : audioRef.current;
     const inactiveEl = usePlain ? audioRef.current : plainAudioRef.current;
@@ -1429,6 +1514,13 @@ export default function App() {
       setSyncStatusNotice('');
     } else if (roomState.trackMeta?.source === 'offline') {
       const hostId = roomState.trackMeta.hostClientId || roomState.updatedByClientId || '';
+      if (hostId && hostId !== multiSync.clientId) {
+        remoteSyncHostMapRef.current.set(roomState.trackId, {
+          hostClientId: hostId,
+          format: roomState.trackMeta.format,
+          fileName: roomState.trackMeta.fileName,
+        });
+      }
       if (remoteSyncTrack?.id === roomState.trackId && remoteSyncTrack.remoteStreamUrl) {
         targetTrack = remoteSyncTrack;
         setSyncStatusNotice('');
@@ -1456,10 +1548,17 @@ export default function App() {
 
           const requestedTrackId = roomState.trackId;
           const lanStreamUrl = roomState.trackMeta.lanStreamUrl;
+          remoteSyncHostMapRef.current.set(requestedTrackId, {
+            hostClientId: hostId,
+            format: roomState.trackMeta.format,
+            fileName: roomState.trackMeta.fileName,
+          });
           void requestTrackP2p({
             hostClientId: hostId,
             trackId: requestedTrackId,
             lanStreamUrl,
+            format: roomState.trackMeta.format,
+            fileName: roomState.trackMeta.fileName,
           }).then((result) => {
             if (!multiSyncJoinedRef.current) return;
             const latestState = latestSyncRoomStateRef.current;
@@ -3401,6 +3500,7 @@ export default function App() {
         }}
         onLeaveSyncRoom={() => {
           clearWifiP2pCache();
+          remoteSyncHostMapRef.current.clear();
           setRemoteSyncTrack(null);
           setSyncStatusNotice('');
           multiSync.leaveRoom();

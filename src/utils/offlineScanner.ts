@@ -38,6 +38,7 @@ export interface NativeProxyInfo {
   baseUrl: string;
   lanIp?: string;
   lanBaseUrl?: string;
+  deviceName?: string;
 }
 
 export interface DlnaDeviceNative {
@@ -126,6 +127,15 @@ export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | nu
     return cachedNativeProxyInfo;
   }
   return cachedNativeProxyInfo;
+}
+
+export async function getNativeDeviceName(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  if (cachedNativeProxyInfo?.deviceName) {
+    return cachedNativeProxyInfo.deviceName;
+  }
+  const info = await ensureNativeAudioProxyInfo();
+  return info?.deviceName?.trim() || null;
 }
 
 export function rebindNativeProxyUrl(
@@ -503,9 +513,13 @@ export async function rehydrateOfflineTracksFromCache(tracks: Track[]): Promise<
 export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
   if (track.source !== 'offline') return null;
 
+  const proxyInfo = Capacitor.isNativePlatform()
+    ? cachedNativeProxyInfo || (await ensureNativeAudioProxyInfo())
+    : cachedNativeProxyInfo;
+
   const candidates = [
     track.localObjectUrl
-      ? rebindNativeProxyUrl(track.localObjectUrl, cachedNativeProxyInfo) || track.localObjectUrl
+      ? rebindNativeProxyUrl(track.localObjectUrl, proxyInfo) || track.localObjectUrl
       : '',
     track.fallbackObjectUrl || '',
   ].filter(Boolean);

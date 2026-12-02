@@ -5,8 +5,8 @@ import { getOfflineTrackBlob } from '../utils/offlineScanner';
 import type { SyncSignalMessage } from './useMultiDeviceSync';
 
 const CHUNK_SIZE_BYTES = 16 * 1024;
-const HIGH_WATER_MARK_BYTES = 512 * 1024;
-const LOW_WATER_MARK_BYTES = 256 * 1024;
+const HIGH_WATER_MARK_BYTES = 256 * 1024;
+const LOW_WATER_MARK_BYTES = 64 * 1024;
 const P2P_CONNECT_TIMEOUT_MS = 14000;
 const LAN_PROBE_TIMEOUT_MS = 1600;
 
@@ -78,8 +78,10 @@ function guessAudioMimeType(format?: string, fileName?: string): string {
     case 'opus':
       return 'audio/ogg';
     case 'm4a':
-    case 'aac':
+    case 'mp4':
       return 'audio/mp4';
+    case 'aac':
+      return 'audio/aac';
     case 'webm':
       return 'audio/webm';
     default:
@@ -87,24 +89,56 @@ function guessAudioMimeType(format?: string, fileName?: string): string {
   }
 }
 
-function waitForBufferedAmountLow(dc: RTCDataChannel, session: { aborted: boolean }): Promise<void> {
-  if (session.aborted || dc.readyState !== 'open' || dc.bufferedAmount <= HIGH_WATER_MARK_BYTES) {
-    return Promise.resolve();
+function normalizeAudioMimeType(rawMime: string | undefined, format?: string, fileName?: string): string {
+  const clean = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (clean === 'audio/mp3' || clean === 'audio/x-mp3' || clean === 'audio/x-mpeg' || clean === 'audio/mpeg3') {
+    return 'audio/mpeg';
   }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      dc.removeEventListener('bufferedamountlow', finish);
-      dc.removeEventListener('close', finish);
-      window.clearTimeout(timer);
-      resolve();
-    };
-    const timer = window.setTimeout(finish, 300);
-    dc.addEventListener('bufferedamountlow', finish);
-    dc.addEventListener('close', finish);
-  });
+  if (clean === 'audio/x-wav' || clean === 'audio/wave' || clean === 'audio/vnd.wave') {
+    return 'audio/wav';
+  }
+  if (clean === 'audio/x-m4a' || clean === 'audio/m4a' || clean === 'audio/mp4a-latm') {
+    return 'audio/mp4';
+  }
+  if (clean === 'audio/x-aac') {
+    return 'audio/aac';
+  }
+  if (clean === 'audio/x-flac') {
+    return 'audio/flac';
+  }
+  if (clean === 'audio/vorbis' || clean === 'audio/opus') {
+    return 'audio/ogg';
+  }
+  if (clean.startsWith('audio/')) {
+    return clean;
+  }
+  return guessAudioMimeType(format, fileName);
+}
+
+async function waitForBufferedAmountBelow(
+  dc: RTCDataChannel,
+  thresholdBytes: number,
+  session: { aborted: boolean },
+  maxWaitMs = 15000
+): Promise<void> {
+  const startedAt = Date.now();
+  while (!session.aborted && dc.readyState === 'open' && dc.bufferedAmount > thresholdBytes) {
+    if (Date.now() - startedAt > maxWaitMs) break;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        dc.removeEventListener('bufferedamountlow', finish);
+        dc.removeEventListener('close', finish);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 120);
+      dc.addEventListener('bufferedamountlow', finish);
+      dc.addEventListener('close', finish);
+    });
+  }
 }
 
 async function probeLanHttpStream(lanStreamUrl: string): Promise<boolean> {
@@ -116,12 +150,16 @@ async function probeLanHttpStream(lanStreamUrl: string): Promise<boolean> {
       headers: { Range: 'bytes=0-1' },
       signal: controller.signal,
     });
+    const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const acceptRanges = (res.headers.get('accept-ranges') || '').toLowerCase();
     try {
       await res.body?.cancel();
     } catch {
       // Ignore stream cancel error
     }
-    return res.ok || res.status === 206;
+    const isAudioResp = ct.startsWith('audio/') || ct === 'application/ogg';
+    const supportsSeek = res.status === 206 || acceptRanges === 'bytes';
+    return (res.ok || res.status === 206) && isAudioResp && supportsSeek;
   } catch {
     return false;
   } finally {
@@ -240,6 +278,19 @@ export function useWifiP2pAudio({
     return null;
   }, []);
 
+  const evictCachedTrack = useCallback((trackId: string) => {
+    for (const [key, value] of receivedCacheRef.current.entries()) {
+      if (key.endsWith(`:${trackId}`)) {
+        try {
+          URL.revokeObjectURL(value.blobUrl);
+        } catch {
+          // Ignore
+        }
+        receivedCacheRef.current.delete(key);
+      }
+    }
+  }, []);
+
   // Handle incoming WebRTC signaling (Host receiving offer/ice, Receiver receiving answer/ice/error)
   useEffect(() => {
     if (!joined) return;
@@ -314,7 +365,7 @@ export function useWifiP2pAudio({
           try {
             dc.bufferedAmountLowThreshold = LOW_WATER_MARK_BYTES;
           } catch {
-            // Some WebViews may ignore bufferedAmountLowThreshold assignment
+            // Some WebViews ignore bufferedAmountLowThreshold assignment
           }
 
           dc.onopen = async () => {
@@ -333,7 +384,7 @@ export function useWifiP2pAudio({
                 return;
               }
 
-              const mimeType = blob.type || guessAudioMimeType(track.format, track.fileName);
+              const mimeType = normalizeAudioMimeType(blob.type, track.format, track.fileName);
               dc.send(
                 JSON.stringify({
                   kind: 'meta',
@@ -347,7 +398,7 @@ export function useWifiP2pAudio({
               for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE_BYTES) {
                 if (session.aborted || dc.readyState !== 'open') return;
                 if (dc.bufferedAmount > HIGH_WATER_MARK_BYTES) {
-                  await waitForBufferedAmountLow(dc, session);
+                  await waitForBufferedAmountBelow(dc, HIGH_WATER_MARK_BYTES, session);
                 }
                 if (session.aborted || dc.readyState !== 'open') return;
                 const end = Math.min(offset + CHUNK_SIZE_BYTES, blob.size);
@@ -369,11 +420,12 @@ export function useWifiP2pAudio({
 
               if (!session.aborted && dc.readyState === 'open') {
                 dc.send(JSON.stringify({ kind: 'eof', trackId }));
+                await waitForBufferedAmountBelow(dc, 0, session, 12000);
               }
               setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
 
-              // Let receiver close after processing EOF, or clean up after 5s fallback
-              window.setTimeout(() => closeSenderSession(transferId), 5000);
+              // Let receiver process EOF & close cleanly, with safe fallback cleanup
+              window.setTimeout(() => closeSenderSession(transferId), 4000);
             } catch {
               setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
               closeSenderSession(transferId);
@@ -481,15 +533,24 @@ export function useWifiP2pAudio({
       hostClientId: string;
       trackId: string;
       lanStreamUrl?: string;
+      format?: string;
+      fileName?: string;
+      skipLanHttp?: boolean;
+      forceRefresh?: boolean;
     }): Promise<RequestTrackP2pResult | null> => {
-      const { hostClientId, trackId, lanStreamUrl } = params;
+      const { hostClientId, trackId, lanStreamUrl, format, fileName, skipLanHttp, forceRefresh } =
+        params;
       if (!joinedRef.current || !trackId) return null;
 
       setP2pError('');
       const cacheKey = `${hostClientId || 'lan'}:${trackId}`;
-      const existingCached = receivedCacheRef.current.get(cacheKey);
-      if (existingCached) {
-        return { url: existingCached.blobUrl, via: 'webrtc-p2p' };
+      if (forceRefresh) {
+        evictCachedTrack(trackId);
+      } else {
+        const existingCached = receivedCacheRef.current.get(cacheKey);
+        if (existingCached) {
+          return { url: existingCached.blobUrl, via: 'webrtc-p2p' };
+        }
       }
 
       const existingPromise = inFlightRequestsRef.current.get(cacheKey);
@@ -498,8 +559,9 @@ export function useWifiP2pAudio({
       }
 
       const task = (async (): Promise<RequestTrackP2pResult | null> => {
-        // Fast Path A: Direct Android APK LAN HTTP stream on same Wi-Fi (when not blocked by HTTPS Mixed Content)
+        // Fast Path A: Direct Android APK LAN HTTP stream on same Wi-Fi (only when not skipped and not HTTPS mixed-content blocked)
         const canUseHttpLan =
+          !skipLanHttp &&
           Boolean(lanStreamUrl) &&
           (isCapacitorNative() ||
             (typeof window !== 'undefined' && window.location.protocol === 'http:'));
@@ -537,7 +599,7 @@ export function useWifiP2pAudio({
           const chunks: BlobPart[] = [];
           let totalBytes = 0;
           let receivedBytes = 0;
-          let mimeType = 'audio/mpeg';
+          let mimeType = guessAudioMimeType(format, fileName);
           let lastPct = -1;
           let channelOpened = false;
 
@@ -594,7 +656,8 @@ export function useWifiP2pAudio({
             }
           };
 
-          dc.onmessage = async (ev) => {
+          // Strictly synchronous message handler preserves exact SCTP chunk ordering vs EOF
+          dc.onmessage = (ev) => {
             if (session.aborted) return;
 
             if (typeof ev.data === 'string') {
@@ -607,7 +670,7 @@ export function useWifiP2pAudio({
                 };
                 if (ctrl.kind === 'meta') {
                   totalBytes = typeof ctrl.totalBytes === 'number' ? ctrl.totalBytes : 0;
-                  mimeType = ctrl.mimeType || 'audio/mpeg';
+                  mimeType = normalizeAudioMimeType(ctrl.mimeType, format, fileName);
                   setTransferStatus({
                     trackId,
                     mode: 'receiving',
@@ -619,6 +682,12 @@ export function useWifiP2pAudio({
                   setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
                   closeReceiverSession(transferId, null);
                 } else if (ctrl.kind === 'eof') {
+                  if (totalBytes > 0 && receivedBytes !== totalBytes) {
+                    setP2pError('Tệp nhạc nhận qua Wi-Fi bị thiếu dữ liệu. Vui lòng thử phát lại.');
+                    setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
+                    closeReceiverSession(transferId, null);
+                    return;
+                  }
                   const blob = new Blob(chunks, { type: mimeType });
                   if (blob.size === 0) {
                     setP2pError('Dữ liệu nhạc nhận qua Wi-Fi bị trống.');
@@ -626,7 +695,6 @@ export function useWifiP2pAudio({
                     closeReceiverSession(transferId, null);
                     return;
                   }
-                  // Evict previous cached tracks to keep browser RAM clean
                   for (const [oldKey, oldVal] of receivedCacheRef.current.entries()) {
                     if (oldKey !== cacheKey) {
                       try {
@@ -648,18 +716,26 @@ export function useWifiP2pAudio({
               return;
             }
 
-            let part: Uint8Array | null = null;
+            let partLen = 0;
+            let partData: BlobPart | null = null;
             if (ev.data instanceof ArrayBuffer) {
-              part = new Uint8Array(ev.data);
+              partLen = ev.data.byteLength;
+              partData = ev.data;
             } else if (ev.data instanceof Blob) {
-              part = new Uint8Array(await ev.data.arrayBuffer());
+              partLen = ev.data.size;
+              partData = ev.data;
             } else if (ArrayBuffer.isView(ev.data)) {
-              part = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+              partLen = ev.data.byteLength;
+              partData = new Uint8Array(
+                ev.data.buffer,
+                ev.data.byteOffset,
+                ev.data.byteLength
+              ).slice();
             }
 
-            if (part && part.byteLength > 0) {
-              chunks.push(part as unknown as BlobPart);
-              receivedBytes += part.byteLength;
+            if (partData && partLen > 0) {
+              chunks.push(partData);
+              receivedBytes += partLen;
               if (totalBytes > 0) {
                 const pct = Math.min(99, Math.round((receivedBytes / totalBytes) * 100));
                 if (pct !== lastPct && (pct - lastPct >= 2 || pct >= 99)) {
@@ -716,7 +792,7 @@ export function useWifiP2pAudio({
       inFlightRequestsRef.current.set(cacheKey, task);
       return task;
     },
-    [closeReceiverSession]
+    [closeReceiverSession, evictCachedTrack]
   );
 
   return {
@@ -725,6 +801,7 @@ export function useWifiP2pAudio({
     setP2pError,
     requestTrackP2p,
     getCachedReceivedUrl,
+    evictCachedTrack,
     clearCache,
   };
 }
