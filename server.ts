@@ -21,21 +21,30 @@ import {
   deleteB2FileAllVersions,
   downloadB2FileStream,
   fetchCatalogManifestFromB2,
+  formatB2DownloadError,
   isAudioFileName,
+  isB2DownloadCapCooldownActive,
   listB2Files,
+  parseB2ErrorBody,
   parseTrackTitleAndArtist,
   pushCatalogManifestToB2,
   renameB2File,
   resolveBucketInfo,
+  testB2DownloadCapability,
   uploadFileToB2,
 } from './server/b2.ts';
 import {
+  deleteCachedB2AudioFile,
   deleteLocalAudioFile,
+  finalizeB2CacheTempFile,
   getActiveB2Credentials,
+  getCachedB2AudioFile,
   getPublicB2Status,
   getStoredB2Config,
   loadTracks,
+  resolveSafeB2CachePath,
   resolveSafeLocalAudioPath,
+  saveB2CacheBuffer,
   saveLocalAudioBuffer,
   saveStoredB2Config,
   saveTracks,
@@ -49,6 +58,7 @@ import {
   generateDeterministicCoverSvg,
   lookupOnlineCoverUrl,
   saveTrackCoverBuffer,
+  saveTrackCoverSvg,
 } from './server/metadata.ts';
 import {
   discoverDlnaDevices,
@@ -549,6 +559,60 @@ async function startServer() {
     res.json({ tracks, b2Status });
   });
 
+  function serveAudioFileWithRange(
+    req: Request,
+    res: Response,
+    filePath: string,
+    mimeType: string
+  ): void {
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const range = req.headers.range;
+
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      if (!match) {
+        res.status(200);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Length', String(total));
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      const startStr = match[1];
+      const endStr = match[2];
+      let start = startStr ? Number(startStr) : 0;
+      let end = endStr ? Math.min(Number(endStr), total - 1) : total - 1;
+      if (!startStr && endStr) {
+        const suffixLen = Number(endStr);
+        start = Math.max(0, total - suffixLen);
+        end = total - 1;
+      }
+
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start < 0 || start >= total) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(end - start + 1));
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      fs.createReadStream(filePath, { start, end }).pipe(res);
+    } else {
+      res.status(200);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(total));
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      fs.createReadStream(filePath).pipe(res);
+    }
+  }
+
   app.get('/api/tracks/:id/cover', async (req: Request, res: Response) => {
     try {
       const tracks = loadTracks();
@@ -561,24 +625,47 @@ async function startServer() {
       const cached = findLocalCoverFile(track.id);
       if (cached) {
         res.setHeader('Content-Type', cached.mime);
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
         fs.createReadStream(cached.path).pipe(res);
         return;
       }
 
       // Attempt lazy embedded cover extraction from first 512 KB of audio
       let headBuf: Buffer | null = null;
+      let probeBlockedByCap = false;
+
       if (track.source === 'b2') {
-        const { creds } = getActiveB2Credentials();
-        if (creds) {
-          const b2Res = await downloadB2FileStream(creds, {
-            fileId: track.b2FileId,
-            fileName: track.fileName,
-            rangeHeader: 'bytes=0-524287',
-          }).catch(() => null);
-          if (b2Res && (b2Res.ok || b2Res.status === 206)) {
-            headBuf = Buffer.from(await b2Res.arrayBuffer());
+        const cachedAudio = getCachedB2AudioFile(track.id, track.fileSize);
+        if (cachedAudio) {
+          try {
+            const fd = fs.openSync(cachedAudio.path, 'r');
+            const buf = Buffer.alloc(524288);
+            const bytesRead = fs.readSync(fd, buf, 0, 524288, 0);
+            fs.closeSync(fd);
+            headBuf = buf.subarray(0, bytesRead);
+          } catch {
+            headBuf = null;
           }
+        } else if (!isB2DownloadCapCooldownActive()) {
+          const { creds } = getActiveB2Credentials();
+          if (creds) {
+            const b2Res = await downloadB2FileStream(creds, {
+              fileId: track.b2FileId,
+              fileName: track.fileName,
+              rangeHeader: 'bytes=0-524287',
+            }).catch(() => null);
+            if (b2Res && (b2Res.ok || b2Res.status === 206)) {
+              headBuf = Buffer.from(await b2Res.arrayBuffer());
+            } else if (b2Res) {
+              const parsedErr = await parseB2ErrorBody(b2Res);
+              if (parsedErr.code === 'download_cap_exceeded') {
+                formatB2DownloadError(b2Res.status, parsedErr);
+                probeBlockedByCap = true;
+              }
+            }
+          }
+        } else {
+          probeBlockedByCap = true;
         }
       } else {
         try {
@@ -600,17 +687,20 @@ async function startServer() {
         if (meta.coverBuffer && meta.coverMime) {
           saveTrackCoverBuffer(track.id, meta.coverBuffer, meta.coverMime);
           res.setHeader('Content-Type', meta.coverMime);
-          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
           res.send(meta.coverBuffer);
           return;
         }
       }
 
-      // Fallback to crisp deterministic SVG cover
+      // Fallback to crisp deterministic SVG cover and cache it when header probe completed cleanly
       const svgDataUrl = generateDeterministicCoverSvg(track.title, track.artist);
       const svgText = decodeURIComponent(svgDataUrl.replace('data:image/svg+xml;utf8,', ''));
+      if (headBuf && !probeBlockedByCap) {
+        saveTrackCoverSvg(track.id, svgText);
+      }
       res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', probeBlockedByCap ? 'public, max-age=600' : 'public, max-age=86400');
       res.send(svgText);
     } catch {
       res.status(500).end();
@@ -627,6 +717,13 @@ async function startServer() {
       }
 
       if (track.source === 'b2') {
+        const mimeType = getMimeType(track.fileName);
+        const cachedAudio = getCachedB2AudioFile(track.id, track.fileSize);
+        if (cachedAudio) {
+          serveAudioFileWithRange(req, res, cachedAudio.path, mimeType);
+          return;
+        }
+
         const { creds } = getActiveB2Credentials();
         if (!creds) {
           res.status(503).json({ error: 'Chưa cấu hình Backblaze B2 để phát bài hát này.' });
@@ -641,12 +738,21 @@ async function startServer() {
         });
 
         if (!b2Res.ok && b2Res.status !== 206) {
-          res.status(b2Res.status).json({ error: 'Không thể tải luồng âm thanh từ Backblaze B2.' });
+          const parsedErr = await parseB2ErrorBody(b2Res);
+          const formatted = formatB2DownloadError(b2Res.status, parsedErr);
+          res.status(formatted.httpStatus).json({
+            code: formatted.code,
+            error: formatted.error,
+          });
           return;
         }
 
         res.status(b2Res.status);
-        const contentType = b2Res.headers.get('content-type') || getMimeType(track.fileName);
+        const rawUpstreamType = (b2Res.headers.get('content-type') || '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        const contentType = rawUpstreamType.startsWith('audio/') ? rawUpstreamType : mimeType;
         const contentLength = b2Res.headers.get('content-length');
         const contentRange = b2Res.headers.get('content-range');
         const acceptRanges = b2Res.headers.get('accept-ranges') || 'bytes';
@@ -662,17 +768,98 @@ async function startServer() {
           return;
         }
 
+        // Cache complete B2 audio streams (200 OK or full-file 206 bytes 0-(total-1)/total) to disk
+        // so replays, seeks, and multi-device sync avoid repeating Class B download quota.
+        const MAX_CACHE_FILE_BYTES = 50 * 1024 * 1024;
+        let expectedFullBytes: number | null = null;
+        if (b2Res.status === 200) {
+          const parsedLen = Number(contentLength || track.fileSize || 0);
+          if (parsedLen > 0 && parsedLen <= MAX_CACHE_FILE_BYTES) {
+            expectedFullBytes = parsedLen;
+          }
+        } else if (b2Res.status === 206 && contentRange) {
+          const crMatch = /^bytes\s+0-(\d+)\/(\d+)$/i.exec(contentRange.trim());
+          if (crMatch) {
+            const endByte = Number(crMatch[1]);
+            const totalBytes = Number(crMatch[2]);
+            if (totalBytes > 0 && endByte + 1 === totalBytes && totalBytes <= MAX_CACHE_FILE_BYTES) {
+              expectedFullBytes = totalBytes;
+            }
+          }
+        }
+
+        let cacheTmpPath: string | null = null;
+        let cacheStream: fs.WriteStream | null = null;
+        let writtenCacheBytes = 0;
+        if (expectedFullBytes !== null) {
+          try {
+            cacheTmpPath = `${resolveSafeB2CachePath(track.id)}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+            cacheStream = fs.createWriteStream(cacheTmpPath);
+          } catch {
+            cacheTmpPath = null;
+            cacheStream = null;
+          }
+        }
+
+        const cleanupCacheTmp = () => {
+          if (cacheStream) {
+            cacheStream.destroy();
+            cacheStream = null;
+          }
+          if (cacheTmpPath && fs.existsSync(cacheTmpPath)) {
+            try {
+              fs.unlinkSync(cacheTmpPath);
+            } catch {
+              // Ignore temp cleanup errors
+            }
+            cacheTmpPath = null;
+          }
+        };
+
         const reader = b2Res.body.getReader();
+        let clientClosed = false;
         req.on('close', () => {
+          clientClosed = true;
           reader.cancel().catch(() => {});
+          cleanupCacheTmp();
         });
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) res.write(Buffer.from(value));
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              const chunk = Buffer.from(value);
+              res.write(chunk);
+              if (cacheStream) {
+                writtenCacheBytes += chunk.byteLength;
+                cacheStream.write(chunk);
+              }
+            }
+          }
+          res.end();
+
+          if (
+            !clientClosed &&
+            cacheStream &&
+            cacheTmpPath &&
+            expectedFullBytes !== null &&
+            writtenCacheBytes === expectedFullBytes
+          ) {
+            const activeStream = cacheStream;
+            const activeTmp = cacheTmpPath;
+            cacheStream = null;
+            cacheTmpPath = null;
+            activeStream.end(() => {
+              finalizeB2CacheTempFile(track.id, activeTmp);
+            });
+          } else {
+            cleanupCacheTmp();
+          }
+        } catch (streamErr) {
+          cleanupCacheTmp();
+          throw streamErr;
         }
-        res.end();
         return;
       }
 
@@ -683,34 +870,7 @@ async function startServer() {
         return;
       }
 
-      const stat = fs.statSync(filePath);
-      const total = stat.size;
-      const mimeType = getMimeType(track.fileName);
-      const range = req.headers.range;
-
-      if (range) {
-        const match = /bytes=(\d*)-(\d*)/.exec(range);
-        const start = match?.[1] ? Number(match[1]) : 0;
-        const end = match?.[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
-
-        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
-          res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
-          return;
-        }
-
-        res.status(206);
-        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-        res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('Content-Length', String(end - start + 1));
-        res.setHeader('Content-Type', mimeType);
-        fs.createReadStream(filePath, { start, end }).pipe(res);
-      } else {
-        res.status(200);
-        res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('Content-Length', String(total));
-        res.setHeader('Content-Type', mimeType);
-        fs.createReadStream(filePath).pipe(res);
-      }
+      serveAudioFileWithRange(req, res, filePath, getMimeType(track.fileName));
     } catch (err) {
       console.error('Stream error:', err);
       if (!res.headersSent) {
@@ -873,11 +1033,29 @@ async function startServer() {
       }
       clearB2SessionCache();
       const resolved = await resolveBucketInfo(creds);
+      const sampleB2Track = loadTracks().find((t) => t.source === 'b2');
+      if (sampleB2Track) {
+        const dlCheck = await testB2DownloadCapability(creds, {
+          fileId: sampleB2Track.b2FileId,
+          fileName: sampleB2Track.fileName,
+        });
+        if (!dlCheck.ok) {
+          res.status(403).json({
+            ok: false,
+            authOk: true,
+            code: dlCheck.code,
+            bucketId: resolved.bucketId,
+            bucketName: resolved.bucketName,
+            error: `Xác thực thành công (${resolved.bucketName}) nhưng KHÔNG thể phát nhạc: ${dlCheck.error}`,
+          });
+          return;
+        }
+      }
       res.json({
         ok: true,
         bucketId: resolved.bucketId,
         bucketName: resolved.bucketName,
-        message: `Kết nối ổn định tới Backblaze B2 (${resolved.bucketName}).`,
+        message: `Kết nối & phát luồng ổn định tới Backblaze B2 (${resolved.bucketName}).`,
       });
     } catch (err) {
       res.status(400).json({
@@ -1039,8 +1217,11 @@ async function startServer() {
           for (const existing of tracks) {
             if (existing.source === 'b2' && existing.fileName === b2Entry.fileName) {
               deleteLocalCoverFile(existing.id);
+              deleteCachedB2AudioFile(existing.id);
             }
           }
+
+          saveB2CacheBuffer(trackId, file.buffer);
 
           const updatedTracks = [
             newTrack,
@@ -1153,6 +1334,7 @@ async function startServer() {
         });
 
         deleteLocalAudioFile(track.fileName);
+        saveB2CacheBuffer(track.id, buffer);
 
         const updatedTrack: Track = {
           ...track,
@@ -1329,6 +1511,7 @@ async function startServer() {
         }
 
         deleteLocalCoverFile(target.id);
+        deleteCachedB2AudioFile(target.id);
         const remaining = tracks.filter((t) => t.id !== target.id);
         saveTracks(remaining);
 

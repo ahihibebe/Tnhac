@@ -9,6 +9,8 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const TRACKS_FILE = path.resolve(DATA_DIR, 'tracks.json');
 const B2_CONFIG_FILE = path.resolve(DATA_DIR, 'b2-config.json');
 export const LOCAL_AUDIO_DIR = path.resolve(DATA_DIR, 'local_audio');
+export const B2_CACHE_DIR = path.resolve(DATA_DIR, 'b2_cache');
+const MAX_B2_CACHE_BYTES = 250 * 1024 * 1024;
 const DEFAULT_B2_QUOTA_GB = 10;
 const BYTES_PER_GB = 1024 * 1024 * 1024;
 
@@ -27,6 +29,9 @@ function ensureStorageDirs(): void {
   if (!fs.existsSync(LOCAL_AUDIO_DIR)) {
     fs.mkdirSync(LOCAL_AUDIO_DIR, { recursive: true });
   }
+  if (!fs.existsSync(B2_CACHE_DIR)) {
+    fs.mkdirSync(B2_CACHE_DIR, { recursive: true });
+  }
 }
 
 export function resolveSafeLocalAudioPath(fileName: string): string {
@@ -37,6 +42,102 @@ export function resolveSafeLocalAudioPath(fileName: string): string {
     throw new Error('Đường dẫn tệp âm thanh không hợp lệ.');
   }
   return resolved;
+}
+
+export function resolveSafeB2CachePath(trackId: string): string {
+  ensureStorageDirs();
+  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const resolved = path.resolve(B2_CACHE_DIR, `${safeId}.cache`);
+  if (!resolved.startsWith(B2_CACHE_DIR + path.sep)) {
+    throw new Error('Đường dẫn bộ nhớ đệm không hợp lệ.');
+  }
+  return resolved;
+}
+
+export function getCachedB2AudioFile(
+  trackId: string,
+  expectedSize?: number
+): { path: string; size: number } | null {
+  try {
+    const cachePath = resolveSafeB2CachePath(trackId);
+    if (!fs.existsSync(cachePath)) return null;
+    const stat = fs.statSync(cachePath);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    if (expectedSize && expectedSize > 0 && stat.size !== expectedSize) {
+      return null;
+    }
+    return { path: cachePath, size: stat.size };
+  } catch {
+    return null;
+  }
+}
+
+function pruneB2CacheIfNeeded(): void {
+  try {
+    ensureStorageDirs();
+    const entries = fs
+      .readdirSync(B2_CACHE_DIR)
+      .filter((name) => name.endsWith('.cache'))
+      .map((name) => {
+        const full = path.join(B2_CACHE_DIR, name);
+        const stat = fs.statSync(full);
+        return { full, size: stat.size, mtimeMs: stat.mtimeMs };
+      })
+      .sort((a, b) => a.mtimeMs - b.mtimeMs);
+
+    let total = entries.reduce((sum, item) => sum + item.size, 0);
+    const targetMax = Math.floor(MAX_B2_CACHE_BYTES * 0.85);
+    for (const item of entries) {
+      if (total <= MAX_B2_CACHE_BYTES) break;
+      try {
+        fs.unlinkSync(item.full);
+        total -= item.size;
+      } catch {
+        // Ignore cleanup failure
+      }
+      if (total <= targetMax) break;
+    }
+  } catch {
+    // Ignore cache prune failure
+  }
+}
+
+export function saveB2CacheBuffer(trackId: string, buffer: Buffer): void {
+  try {
+    if (!buffer.byteLength || buffer.byteLength > 50 * 1024 * 1024) return;
+    const cachePath = resolveSafeB2CachePath(trackId);
+    const tmpPath = `${cachePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, cachePath);
+    pruneB2CacheIfNeeded();
+  } catch {
+    // Ignore cache write errors
+  }
+}
+
+export function finalizeB2CacheTempFile(trackId: string, tempPath: string): void {
+  try {
+    const cachePath = resolveSafeB2CachePath(trackId);
+    fs.renameSync(tempPath, cachePath);
+    pruneB2CacheIfNeeded();
+  } catch {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+  }
+}
+
+export function deleteCachedB2AudioFile(trackId: string): void {
+  try {
+    const cachePath = resolveSafeB2CachePath(trackId);
+    if (fs.existsSync(cachePath)) {
+      fs.unlinkSync(cachePath);
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
 }
 
 // Synthesizes a clean stereo 44.1kHz PCM WAV ambient chord track for immediate demo playback

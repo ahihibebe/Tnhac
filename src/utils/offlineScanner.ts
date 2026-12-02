@@ -500,6 +500,54 @@ export async function rehydrateOfflineTracksFromCache(tracks: Track[]): Promise<
   }
 }
 
+export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
+  if (track.source !== 'offline') return null;
+
+  const candidates = [
+    track.localObjectUrl
+      ? rebindNativeProxyUrl(track.localObjectUrl, cachedNativeProxyInfo) || track.localObjectUrl
+      : '',
+    track.fallbackObjectUrl || '',
+  ].filter(Boolean);
+
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0) return blob;
+      }
+    } catch {
+      // Try next source candidate
+    }
+  }
+
+  if (!Capacitor.isNativePlatform()) {
+    const db = await openOfflineCacheDb();
+    if (db) {
+      try {
+        const cached = await new Promise<Blob | null>((resolve) => {
+          const tx = db.transaction(OFFLINE_IDB_FILES_STORE, 'readonly');
+          const store = tx.objectStore(OFFLINE_IDB_FILES_STORE);
+          const req = store.get(getOfflineTrackKey(track));
+          req.onsuccess = () => {
+            const row = req.result as { file?: Blob } | undefined;
+            resolve(row?.file instanceof Blob ? row.file : null);
+          };
+          req.onerror = () => resolve(null);
+        });
+        if (cached && cached.size > 0) return cached;
+      } catch {
+        // Ignore IndexedDB lookup failure
+      } finally {
+        db.close();
+      }
+    }
+  }
+
+  return null;
+}
+
 interface DirectoryHandleLike {
   kind: 'directory' | 'file';
   name: string;

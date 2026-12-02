@@ -12,6 +12,7 @@ export interface Track {
   source: TrackSource;
   localObjectUrl?: string; // blob: or capacitor local file URL for offline scanned files
   fallbackObjectUrl?: string; // content:// proxy fallback on Android Scoped Storage
+  remoteStreamUrl?: string; // temporary server relay stream URL for multi-device offline sync
   bitrateKbps?: number;
   b2FileId?: string;
   b2BucketId?: string;

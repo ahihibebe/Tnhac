@@ -33,6 +33,7 @@ const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'we
 const CATALOG_MANIFEST_FILE = '._ttpod_catalog.json';
 
 let cachedSession: B2AuthSession | null = null;
+let b2DownloadCapExceededUntil = 0;
 
 function hashConfig(creds: B2Credentials): string {
   return crypto
@@ -43,6 +44,19 @@ function hashConfig(creds: B2Credentials): string {
 
 export function clearB2SessionCache(): void {
   cachedSession = null;
+  b2DownloadCapExceededUntil = 0;
+}
+
+export function isB2DownloadCapCooldownActive(): boolean {
+  return Date.now() < b2DownloadCapExceededUntil;
+}
+
+export function markB2DownloadCapExceeded(durationMs = 10 * 60 * 1000): void {
+  b2DownloadCapExceededUntil = Date.now() + durationMs;
+}
+
+export function clearB2DownloadCapCooldown(): void {
+  b2DownloadCapExceededUntil = 0;
 }
 
 export function isAudioFileName(fileName: string): boolean {
@@ -400,24 +414,159 @@ export async function renameB2File(
   return copied;
 }
 
+export interface B2ParsedError {
+  code: string;
+  message: string;
+  rawText: string;
+}
+
+export async function parseB2ErrorBody(res: globalThis.Response): Promise<B2ParsedError> {
+  try {
+    const rawText = await res.text();
+    if (!rawText) {
+      return { code: '', message: '', rawText: '' };
+    }
+    try {
+      const json = JSON.parse(rawText) as { code?: unknown; message?: unknown };
+      return {
+        code: typeof json.code === 'string' ? json.code : '',
+        message: typeof json.message === 'string' ? json.message : '',
+        rawText,
+      };
+    } catch {
+      return { code: '', message: '', rawText };
+    }
+  } catch {
+    return { code: '', message: '', rawText: '' };
+  }
+}
+
+export function formatB2DownloadError(
+  status: number,
+  parsed: B2ParsedError
+): { httpStatus: number; code: string; error: string } {
+  if (parsed.code === 'download_cap_exceeded') {
+    markB2DownloadCapExceeded();
+    return {
+      httpStatus: 403,
+      code: 'download_cap_exceeded',
+      error:
+        'Backblaze B2 đã hết hạn mức tải xuống hôm nay (gói miễn phí giới hạn 1 GB băng thông hoặc 2.500 lượt tải Class B/ngày). Hãy vào Backblaze.com → Caps & Alerts để tăng hạn mức hoặc chờ qua ngày mới.',
+    };
+  }
+  if (
+    status === 401 ||
+    parsed.code === 'expired_auth_token' ||
+    parsed.code === 'bad_auth_token' ||
+    parsed.code === 'unauthorized'
+  ) {
+    return {
+      httpStatus: 401,
+      code: parsed.code || 'unauthorized',
+      error:
+        'Phiên xác thực Backblaze B2 không hợp lệ hoặc Application Key thiếu quyền đọc tệp (readFiles). Hãy kiểm tra lại cấu hình trong Quản trị.',
+    };
+  }
+  if (status === 404 || parsed.code === 'not_found' || parsed.code === 'file_not_present') {
+    return {
+      httpStatus: 404,
+      code: parsed.code || 'not_found',
+      error:
+        'Không tìm thấy tệp âm thanh trên Backblaze B2 (có thể tệp đã bị đổi tên hoặc xóa). Hãy bấm Cập nhật danh sách trong Quản trị.',
+    };
+  }
+  if (status === 403) {
+    return {
+      httpStatus: 403,
+      code: parsed.code || 'forbidden',
+      error: parsed.message
+        ? `Backblaze B2 từ chối tải tệp (${parsed.code || '403'}): ${parsed.message}`
+        : 'Backblaze B2 từ chối quyền tải tệp (403). Hãy kiểm tra quyền Application Key và hạn mức tài khoản.',
+    };
+  }
+  return {
+    httpStatus: status >= 400 ? status : 502,
+    code: parsed.code || 'b2_error',
+    error: parsed.message
+      ? `Không thể tải luồng âm thanh từ Backblaze B2 (${status}${parsed.code ? ` - ${parsed.code}` : ''}): ${parsed.message}`
+      : `Không thể tải luồng âm thanh từ Backblaze B2 (HTTP ${status}).`,
+  };
+}
+
 export async function downloadB2FileStream(
   creds: B2Credentials,
   params: { fileId?: string; fileName: string; rangeHeader?: string }
 ): Promise<globalThis.Response> {
-  const { session, bucketName } = await resolveBucketInfo(creds);
+  const performFetch = async (useFileNameFallback = false) => {
+    const { session, bucketName } = await resolveBucketInfo(creds);
+    const useById = Boolean(params.fileId) && !useFileNameFallback;
+    const url = useById
+      ? `${session.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(
+          params.fileId as string
+        )}`
+      : `${session.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodeB2Path(
+          params.fileName
+        )}`;
 
-  const url = params.fileId
-    ? `${session.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(params.fileId)}`
-    : `${session.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodeB2Path(params.fileName)}`;
+    const headers: Record<string, string> = {
+      Authorization: session.authorizationToken,
+    };
+    if (params.rangeHeader) {
+      headers.Range = params.rangeHeader;
+    }
 
-  const headers: Record<string, string> = {
-    Authorization: session.authorizationToken,
+    return fetch(url, { method: 'GET', headers });
   };
-  if (params.rangeHeader) {
-    headers.Range = params.rangeHeader;
+
+  let res = await performFetch(false);
+
+  // Retry once on 401 (stale/expired cached auth token)
+  if (res.status === 401) {
+    await res.body?.cancel().catch(() => {});
+    clearB2SessionCache();
+    res = await performFetch(false);
   }
 
-  return fetch(url, { method: 'GET', headers });
+  // Retry once by fileName if fileId returned 404 (e.g. re-uploaded file with newer fileId)
+  if (res.status === 404 && params.fileId && params.fileName) {
+    await res.body?.cancel().catch(() => {});
+    res = await performFetch(true);
+  }
+
+  if (res.ok || res.status === 206) {
+    clearB2DownloadCapCooldown();
+  }
+
+  return res;
+}
+
+export async function testB2DownloadCapability(
+  creds: B2Credentials,
+  sampleTrack?: { fileId?: string; fileName: string }
+): Promise<{ ok: boolean; code?: string; error?: string }> {
+  if (!sampleTrack?.fileName) {
+    return { ok: true };
+  }
+  try {
+    const res = await downloadB2FileStream(creds, {
+      fileId: sampleTrack.fileId,
+      fileName: sampleTrack.fileName,
+      rangeHeader: 'bytes=0-0',
+    });
+    if (res.ok || res.status === 206) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: true };
+    }
+    const parsed = await parseB2ErrorBody(res);
+    const formatted = formatB2DownloadError(res.status, parsed);
+    return { ok: false, code: formatted.code, error: formatted.error };
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'network_error',
+      error: err instanceof Error ? err.message : 'Không thể kiểm tra luồng tải từ Backblaze B2.',
+    };
+  }
 }
 
 export async function pruneB2FileOldVersions(

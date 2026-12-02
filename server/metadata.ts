@@ -64,6 +64,14 @@ export function saveTrackCoverBuffer(
   return fileName;
 }
 
+export function saveTrackCoverSvg(trackId: string, svgText: string): string {
+  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `${safeId}.svg`;
+  const fullPath = resolveSafeCoverPath(fileName);
+  fs.writeFileSync(fullPath, svgText, 'utf8');
+  return fileName;
+}
+
 export function findLocalCoverFile(trackId: string): { path: string; mime: string } | null {
   ensureCoversDir();
   const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -71,6 +79,7 @@ export function findLocalCoverFile(trackId: string): { path: string; mime: strin
     { ext: 'jpg', mime: 'image/jpeg' },
     { ext: 'png', mime: 'image/png' },
     { ext: 'webp', mime: 'image/webp' },
+    { ext: 'svg', mime: 'image/svg+xml; charset=utf-8' },
   ];
   for (const c of candidates) {
     const p = resolveSafeCoverPath(`${safeId}.${c.ext}`);
@@ -82,12 +91,16 @@ export function findLocalCoverFile(trackId: string): { path: string; mime: strin
 }
 
 export function deleteLocalCoverFile(trackId: string): void {
-  const found = findLocalCoverFile(trackId);
-  if (found && fs.existsSync(found.path)) {
-    try {
-      fs.unlinkSync(found.path);
-    } catch {
-      // Ignore cleanup errors
+  ensureCoversDir();
+  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  for (const ext of ['jpg', 'png', 'webp', 'svg']) {
+    const p = resolveSafeCoverPath(`${safeId}.${ext}`);
+    if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        // Ignore cleanup errors
+      }
     }
   }
 }

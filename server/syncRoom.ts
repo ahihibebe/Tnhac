@@ -7,7 +7,14 @@ export interface SyncTrackMeta {
   artist: string;
   album: string;
   format: string;
+  fileName?: string;
+  fileSize?: number;
+  duration?: number;
+  source?: 'b2' | 'local' | 'offline';
   coverUrl?: string;
+  hostClientId?: string;
+  lanStreamUrl?: string;
+  lanCoverUrl?: string;
 }
 
 export interface SyncClientInfo {
@@ -48,7 +55,7 @@ interface RoomRecord {
 
 const rooms = new Map<string, RoomRecord>();
 
-function normalizeRoomId(raw?: string): string {
+export function normalizeSyncRoomId(raw?: string): string {
   const cleaned = (raw || 'TNHAC')
     .trim()
     .toUpperCase()
@@ -130,6 +137,13 @@ function removePeerFromCurrentRoom(peer: ConnectedPeer): void {
   broadcastRoomState(room);
 }
 
+function normalizeTrackMeta(meta: SyncTrackMeta, senderClientId: string): SyncTrackMeta {
+  if (meta.source === 'offline' && !meta.hostClientId) {
+    return { ...meta, hostClientId: senderClientId };
+  }
+  return meta;
+}
+
 export function attachSyncWebSocketServer(httpServer: HttpServer): WebSocketServer {
   const wss = new WebSocketServer({
     server: httpServer,
@@ -165,7 +179,9 @@ export function attachSyncWebSocketServer(httpServer: HttpServer): WebSocketServ
       }
 
       if (type === 'sync:join') {
-        const nextRoomId = normalizeRoomId(typeof msg.roomId === 'string' ? msg.roomId : 'TNHAC');
+        const nextRoomId = normalizeSyncRoomId(
+          typeof msg.roomId === 'string' ? msg.roomId : 'TNHAC'
+        );
         const clientId =
           typeof msg.clientId === 'string' && msg.clientId.trim()
             ? msg.clientId.trim().slice(0, 64)
@@ -196,7 +212,7 @@ export function attachSyncWebSocketServer(httpServer: HttpServer): WebSocketServ
           room.trackId = msg.initialTrackId;
           room.trackMeta =
             msg.initialTrackMeta && typeof msg.initialTrackMeta === 'object'
-              ? (msg.initialTrackMeta as SyncTrackMeta)
+              ? normalizeTrackMeta(msg.initialTrackMeta as SyncTrackMeta, clientId)
               : null;
           room.positionSec =
             typeof msg.initialPositionSec === 'number' && Number.isFinite(msg.initialPositionSec)
@@ -217,6 +233,25 @@ export function attachSyncWebSocketServer(httpServer: HttpServer): WebSocketServ
         return;
       }
 
+      // Lightweight P2P WebRTC signaling relay (no audio data passes through server)
+      if (type === 'sync:signal') {
+        if (!peer.roomId) return;
+        const room = rooms.get(peer.roomId);
+        if (!room) return;
+        const toClientId = typeof msg.toClientId === 'string' ? msg.toClientId.trim() : '';
+        const signalType = typeof msg.signalType === 'string' ? msg.signalType : '';
+        if (!toClientId || !signalType) return;
+        const targetPeer = room.peers.get(toClientId);
+        if (!targetPeer) return;
+        sendJson(targetPeer.ws, {
+          type: 'sync:signal',
+          fromClientId: peer.clientId,
+          signalType,
+          payload: msg.payload ?? null,
+        });
+        return;
+      }
+
       if (type === 'sync:command') {
         if (!peer.roomId) return;
         const room = rooms.get(peer.roomId);
@@ -231,7 +266,7 @@ export function attachSyncWebSocketServer(httpServer: HttpServer): WebSocketServ
           room.trackId = trackId;
           room.trackMeta =
             msg.trackMeta && typeof msg.trackMeta === 'object'
-              ? (msg.trackMeta as SyncTrackMeta)
+              ? normalizeTrackMeta(msg.trackMeta as SyncTrackMeta, peer.clientId)
               : room.trackMeta;
           room.positionSec =
             typeof msg.positionSec === 'number' && Number.isFinite(msg.positionSec)
@@ -242,11 +277,24 @@ export function attachSyncWebSocketServer(httpServer: HttpServer): WebSocketServ
           room.updatedByClientId = peer.clientId;
           broadcastRoomState(room);
         } else if (action === 'play') {
-          if (typeof msg.trackId === 'string' && msg.trackId) {
-            room.trackId = msg.trackId;
+          const incomingTrackId = typeof msg.trackId === 'string' && msg.trackId ? msg.trackId : null;
+          if (incomingTrackId) {
+            room.trackId = incomingTrackId;
           }
           if (msg.trackMeta && typeof msg.trackMeta === 'object') {
-            room.trackMeta = msg.trackMeta as SyncTrackMeta;
+            const incomingMeta = msg.trackMeta as SyncTrackMeta;
+            const sameOfflineTrack =
+              room.trackId === incomingMeta.id && room.trackMeta?.source === 'offline';
+            const mergedMeta: SyncTrackMeta =
+              sameOfflineTrack && !incomingMeta.hostClientId && room.trackMeta?.hostClientId
+                ? {
+                    ...incomingMeta,
+                    hostClientId: room.trackMeta.hostClientId,
+                    lanStreamUrl: incomingMeta.lanStreamUrl || room.trackMeta.lanStreamUrl,
+                    lanCoverUrl: incomingMeta.lanCoverUrl || room.trackMeta.lanCoverUrl,
+                  }
+                : normalizeTrackMeta(incomingMeta, peer.clientId);
+            room.trackMeta = mergedMeta;
           }
           room.positionSec =
             typeof msg.positionSec === 'number' && Number.isFinite(msg.positionSec)

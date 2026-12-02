@@ -16,6 +16,7 @@ import {
 import { useState } from 'react';
 import type { DlnaDevice } from '../hooks/useDlnaCast';
 import type { SyncClientInfo, SyncRoomState } from '../hooks/useMultiDeviceSync';
+import type { WifiP2pTransferStatus } from '../hooks/useWifiP2pAudio';
 import type { Track } from '../types/music';
 
 interface CastModalProps {
@@ -49,6 +50,7 @@ interface CastModalProps {
   syncClients: SyncClientInfo[];
   syncRoomState: SyncRoomState | null;
   syncError: string;
+  wifiP2pStatus?: WifiP2pTransferStatus | null;
   onJoinSyncRoom: (roomId: string, deviceName: string) => void;
   onLeaveSyncRoom: () => void;
 }
@@ -82,6 +84,7 @@ export function CastModal({
   syncClients,
   syncRoomState,
   syncError,
+  wifiP2pStatus,
   onJoinSyncRoom,
   onLeaveSyncRoom,
 }: CastModalProps) {
@@ -360,9 +363,11 @@ export function CastModal({
                   <span>Phát cùng 1 bài hát đồng bộ trên nhiều thiết bị</span>
                 </div>
                 <p>
-                  Nhập cùng <strong className="text-slate-900">Mã phòng</strong> trên các điện
-                  thoại, máy tính hoặc TV mở app TNhac. Khi một máy chọn bài, phát/dừng hoặc tua,
-                  tất cả thiết bị trong phòng sẽ tự phát đồng bộ theo thời gian thực.
+                  Nhập cùng <strong className="text-slate-900">Mã phòng</strong> trên các thiết bị
+                  cùng mạng Wi-Fi mở app TNhac. Hỗ trợ đồng bộ cả{' '}
+                  <strong className="text-slate-900">Nhạc Online</strong> lẫn{' '}
+                  <strong className="text-slate-900">Nhạc Offline</strong> (truyền trực tiếp ngang
+                  hàng qua Wi-Fi, không đưa lên máy chủ).
                 </p>
               </div>
 
@@ -412,6 +417,14 @@ export function CastModal({
                         {syncRoomState?.trackMeta
                           ? `Đang đồng bộ: ${syncRoomState.trackMeta.title} (${
                               syncRoomState.isPlaying ? 'Đang phát' : 'Tạm dừng'
+                            }${
+                              syncRoomState.trackMeta.source === 'offline'
+                                ? wifiP2pStatus && wifiP2pStatus.trackId === syncRoomState.trackId
+                                  ? wifiP2pStatus.mode === 'sending'
+                                    ? ` · Đang gửi Wi-Fi ${wifiP2pStatus.progressPct}%`
+                                    : ` · Đang nhận Wi-Fi ${wifiP2pStatus.progressPct}%`
+                                  : ' · Trực tiếp Wi-Fi (Offline)'
+                                : ''
                             })`
                           : 'Chờ chọn bài hát để đồng bộ'}
                       </p>

@@ -702,9 +702,15 @@ public class OfflineMusicPlugin extends Plugin {
         if (statusMsg == null || statusMsg.isEmpty()) statusMsg = status == 206 ? "Partial Content" : "OK";
 
         String upstreamMime = conn.getContentType();
-        String contentType = (upstreamMime != null && !upstreamMime.isEmpty() && !upstreamMime.startsWith("b2/") && !upstreamMime.equals("application/octet-stream"))
-            ? upstreamMime
-            : (fallbackMime != null && !fallbackMime.isEmpty() ? fallbackMime : "audio/mpeg");
+        String lowerMime = upstreamMime != null ? upstreamMime.toLowerCase(Locale.ROOT) : "";
+        String contentType;
+        if (status >= 400 && upstreamMime != null && !upstreamMime.isEmpty()) {
+            contentType = upstreamMime;
+        } else if (lowerMime.startsWith("audio/")) {
+            contentType = upstreamMime;
+        } else {
+            contentType = (fallbackMime != null && !fallbackMime.isEmpty()) ? fallbackMime : "audio/mpeg";
+        }
 
         String contentLength = conn.getHeaderField("Content-Length");
         String contentRange = conn.getHeaderField("Content-Range");

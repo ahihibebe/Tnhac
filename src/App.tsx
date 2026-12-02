@@ -41,7 +41,12 @@ import { CastModal } from './components/CastModal';
 import { LyricsPanel } from './components/LyricsPanel';
 import { TTPodVisualizer } from './components/TTPodVisualizer';
 import { useDlnaCast } from './hooks/useDlnaCast';
-import { useMultiDeviceSync, type SyncTrackMeta } from './hooks/useMultiDeviceSync';
+import {
+  useMultiDeviceSync,
+  type SyncRoomState,
+  type SyncTrackMeta,
+} from './hooks/useMultiDeviceSync';
+import { useWifiP2pAudio } from './hooks/useWifiP2pAudio';
 import type {
   AppearanceSettings,
   B2ConfigStatus,
@@ -78,6 +83,7 @@ import {
   scanDirectoryWithPicker,
   scanFolderNative,
   scanSavedDirectoryHandle,
+  toLanProxyUrl,
 } from './utils/offlineScanner';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
@@ -194,6 +200,9 @@ function saveOfflineTracksToStorage(list: Track[]): void {
 function resolveCoverUrl(track: Track | null): string {
   if (!track) return DEFAULT_COVER;
   if (track.source === 'offline') {
+    if (track.coverUrl?.startsWith('/api/')) {
+      return resolveApiUrl(track.coverUrl);
+    }
     if (track.coverUrl && isCapacitorNative()) {
       return rebindNativeProxyUrl(track.coverUrl, getCachedNativeProxyInfo()) || track.coverUrl;
     }
@@ -317,9 +326,16 @@ export default function App() {
   // DLNA/UPnP Cast & Multi-Device WebSocket Sync integrations
   const dlnaCast = useDlnaCast();
   const multiSync = useMultiDeviceSync();
+  const [remoteSyncTrack, setRemoteSyncTrack] = useState<Track | null>(null);
+  const [syncStatusNotice, setSyncStatusNotice] = useState('');
   const isApplyingRemoteSyncRef = useRef(false);
   const lastAppliedSyncKeyRef = useRef('');
   const pendingSeekSecRef = useRef<number | null>(null);
+  const latestSyncRoomStateRef = useRef<SyncRoomState | null>(null);
+  const latestEventKeyRef = useRef('');
+  const multiSyncJoinedRef = useRef(false);
+  multiSyncJoinedRef.current = multiSync.joined;
+  latestSyncRoomStateRef.current = multiSync.roomState;
 
   // Combined catalog (Online/Server + Scanned Offline)
   const allTracks = useMemo(() => [...tracks, ...offlineTracks], [tracks, offlineTracks]);
@@ -347,6 +363,25 @@ export default function App() {
     offlineTracksRef.current = offlineTracks;
     saveOfflineTracksToStorage(offlineTracks);
   }, [offlineTracks]);
+
+  const getLocalOfflineTrack = useCallback(
+    (trackId: string) => offlineTracksRef.current.find((t) => t.id === trackId),
+    []
+  );
+  const wifiP2p = useWifiP2pAudio({
+    joined: multiSync.joined,
+    clientId: multiSync.clientId,
+    getLocalOfflineTrack,
+    sendSignal: multiSync.sendSignal,
+    subscribeSignals: multiSync.subscribeSignals,
+  });
+  const {
+    transferStatus: wifiP2pTransferStatus,
+    p2pError: wifiP2pError,
+    requestTrackP2p,
+    getCachedReceivedUrl,
+    clearCache: clearWifiP2pCache,
+  } = wifiP2p;
 
   // Revoke offline blob URLs only on unmount
   useEffect(() => {
@@ -502,8 +537,12 @@ export default function App() {
   }, [activeTab, fetchTracks]);
 
   const currentTrack = useMemo(
-    () => allTracks.find((t) => t.id === currentTrackId) || allTracks[0] || null,
-    [allTracks, currentTrackId]
+    () =>
+      allTracks.find((t) => t.id === currentTrackId) ||
+      (remoteSyncTrack && remoteSyncTrack.id === currentTrackId ? remoteSyncTrack : null) ||
+      allTracks[0] ||
+      null,
+    [allTracks, currentTrackId, remoteSyncTrack]
   );
 
   // Queue filter (Player sidebar)
@@ -724,6 +763,11 @@ export default function App() {
   }, []);
 
   const getTrackAudioUrl = useCallback((track: Track): string => {
+    if (track.remoteStreamUrl) {
+      return track.remoteStreamUrl.startsWith('/')
+        ? resolveApiUrl(track.remoteStreamUrl)
+        : track.remoteStreamUrl;
+    }
     if (track.source === 'offline') {
       if (track.localObjectUrl) {
         if (isCapacitorNative()) {
@@ -751,6 +795,11 @@ export default function App() {
 
   const getCastAudioUrl = useCallback(
     (track: Track): string => {
+      if (track.remoteStreamUrl) {
+        return track.remoteStreamUrl.startsWith('/')
+          ? resolveApiUrl(track.remoteStreamUrl)
+          : track.remoteStreamUrl;
+      }
       if (isDirectB2Active() && track.source === 'b2') {
         if (isCapacitorNative()) {
           const reqInfo = getDirectB2StreamRequestInfo(track);
@@ -773,20 +822,235 @@ export default function App() {
   );
 
   const toSyncTrackMeta = useCallback(
-    (track: Track): SyncTrackMeta => ({
-      id: track.id,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      format: track.format,
-      coverUrl: resolveCoverUrl(track),
-    }),
-    []
+    (track: Track): SyncTrackMeta => {
+      const coverUrl = track.source === 'offline' ? undefined : resolveCoverUrl(track);
+      const isLocalOffline = track.source === 'offline' && !track.remoteStreamUrl;
+      const nativeInfo = isCapacitorNative() ? getCachedNativeProxyInfo() : null;
+      const lanStreamUrl =
+        isLocalOffline && nativeInfo ? toLanProxyUrl(track.localObjectUrl, nativeInfo) : undefined;
+      const lanCoverUrl =
+        isLocalOffline && nativeInfo && track.coverUrl?.startsWith('http://127.0.0.1:')
+          ? toLanProxyUrl(track.coverUrl, nativeInfo)
+          : undefined;
+      const preservedHostId =
+        track.source === 'offline'
+          ? isLocalOffline
+            ? multiSync.clientId
+            : multiSync.roomState?.trackMeta?.hostClientId
+          : undefined;
+
+      return {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        format: track.format,
+        fileName: track.fileName,
+        fileSize: track.fileSize,
+        duration: track.duration,
+        source: track.source,
+        coverUrl,
+        hostClientId: preservedHostId,
+        lanStreamUrl:
+          lanStreamUrl && !lanStreamUrl.startsWith('http://127.0.0.1:')
+            ? lanStreamUrl
+            : undefined,
+        lanCoverUrl:
+          lanCoverUrl && !lanCoverUrl.startsWith('http://127.0.0.1:') ? lanCoverUrl : undefined,
+      };
+    },
+    [multiSync.clientId, multiSync.roomState?.trackMeta?.hostClientId]
+  );
+
+  const handledFailureAttemptRef = useRef<number>(-1);
+
+  const diagnoseAndHandleAudioFailure = useCallback(
+    async (params: {
+      track: Track | undefined;
+      streamUrl: string;
+      usePlain: boolean;
+      mediaCode?: number;
+      errName?: string;
+      startAtSec?: number;
+      attemptId: number;
+      retryFn: (track: Track, url: string, forcePlain: boolean, startAtSec?: number) => void;
+    }) => {
+      const { track, streamUrl, usePlain, mediaCode, errName, startAtSec, attemptId, retryFn } =
+        params;
+
+      if (errName === 'AbortError') return;
+
+      if (errName === 'NotAllowedError') {
+        setIsPlaying(false);
+        setAudioError('Thiết bị tạm chặn phát tự động — hãy bấm nút Phát để bắt đầu.');
+        return;
+      }
+
+      if (handledFailureAttemptRef.current === attemptId) {
+        return;
+      }
+      handledFailureAttemptRef.current = attemptId;
+
+      if (
+        track &&
+        track.source === 'offline' &&
+        track.fallbackObjectUrl &&
+        streamUrl !== track.fallbackObjectUrl &&
+        !retriedTrackIdsRef.current.has(`${track.id}:fb`)
+      ) {
+        retriedTrackIdsRef.current.add(`${track.id}:fb`);
+        retryFn(track, track.fallbackObjectUrl, usePlain, startAtSec);
+        return;
+      }
+
+      if (
+        track &&
+        isDirectB2Active() &&
+        track.source === 'b2' &&
+        !retriedTrackIdsRef.current.has(`${track.id}:b2auth`)
+      ) {
+        retriedTrackIdsRef.current.add(`${track.id}:b2auth`);
+        const nextAttemptId = ++playbackAttemptRef.current;
+        try {
+          await Promise.all([
+            ensureDirectB2Session(true),
+            isCapacitorNative() ? ensureNativeAudioProxyInfo() : Promise.resolve(null),
+          ]);
+          if (playbackAttemptRef.current !== nextAttemptId) return;
+          const freshUrl = getTrackAudioUrl(track);
+          if (freshUrl) {
+            retryFn(track, freshUrl, usePlain, startAtSec);
+            return;
+          }
+        } catch (authErr) {
+          if (playbackAttemptRef.current !== nextAttemptId) return;
+          setIsPlaying(false);
+          setAudioError(
+            authErr instanceof Error
+              ? authErr.message
+              : 'Không thể xác thực lại phiên Backblaze B2.'
+          );
+          return;
+        }
+      }
+
+      const isHttpStream =
+        streamUrl.startsWith('/api/') ||
+        streamUrl.startsWith('http://') ||
+        streamUrl.startsWith('https://');
+
+      if (isHttpStream) {
+        try {
+          const probeRes = await fetch(streamUrl, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-1' },
+          });
+          if (playbackAttemptRef.current !== attemptId) return;
+
+          if (!probeRes.ok && probeRes.status !== 206) {
+            const rawText = await probeRes.text().catch(() => '');
+            let parsedCode = '';
+            let parsedError = '';
+            let parsedMessage = '';
+            if (rawText) {
+              try {
+                const json = JSON.parse(rawText) as {
+                  code?: unknown;
+                  error?: unknown;
+                  message?: unknown;
+                };
+                parsedCode = typeof json.code === 'string' ? json.code : '';
+                parsedError = typeof json.error === 'string' ? json.error : '';
+                parsedMessage = typeof json.message === 'string' ? json.message : '';
+              } catch {
+                // Non-JSON error body
+              }
+            }
+
+            setIsPlaying(false);
+            if (parsedCode === 'download_cap_exceeded') {
+              setAudioError(
+                parsedError ||
+                  'Backblaze B2 đã hết hạn mức tải xuống hôm nay (gói miễn phí giới hạn 1 GB hoặc 2.500 lượt Class B/ngày). Hãy vào Backblaze.com → Caps & Alerts để tăng hạn mức hoặc thử lại sau.'
+              );
+              return;
+            }
+            if (parsedError) {
+              setAudioError(parsedError);
+              return;
+            }
+            if (probeRes.status === 401) {
+              setAudioError(
+                'Phiên Backblaze B2 hết hạn hoặc thiếu quyền đọc tệp. Hãy kiểm tra lại trong Quản trị.'
+              );
+              return;
+            }
+            if (probeRes.status === 404) {
+              setAudioError(
+                'Không tìm thấy tệp âm thanh trên máy chủ hoặc Backblaze B2. Hãy bấm Cập nhật danh sách.'
+              );
+              return;
+            }
+            setAudioError(
+              parsedMessage
+                ? `Máy chủ trả về lỗi HTTP ${probeRes.status}: ${parsedMessage}`
+                : `Không thể tải luồng nhạc từ máy chủ (HTTP ${probeRes.status}).`
+            );
+            return;
+          }
+
+          const probeMime = (probeRes.headers.get('content-type') || '').split(';')[0].trim();
+          await probeRes.body?.cancel().catch(() => {});
+
+          if (
+            track &&
+            !usePlain &&
+            !retriedTrackIdsRef.current.has(`${track.id}:plain`)
+          ) {
+            retriedTrackIdsRef.current.add(`${track.id}:plain`);
+            retryFn(track, streamUrl, true, startAtSec);
+            return;
+          }
+
+          setIsPlaying(false);
+          setAudioError(
+            `Trình duyệt không giải mã được tệp ${track?.format || 'âm thanh'} này${probeMime ? ` (${probeMime})` : ''}${mediaCode ? ` (code=${mediaCode})` : ''}.`
+          );
+          return;
+        } catch {
+          if (playbackAttemptRef.current !== attemptId) return;
+          if (
+            track &&
+            !usePlain &&
+            (streamUrl.startsWith('http://') || streamUrl.startsWith('https://')) &&
+            !streamUrl.startsWith(window.location.origin) &&
+            !retriedTrackIdsRef.current.has(`${track.id}:plain`)
+          ) {
+            retriedTrackIdsRef.current.add(`${track.id}:plain`);
+            retryFn(track, streamUrl, true, startAtSec);
+            return;
+          }
+          setIsPlaying(false);
+          setAudioError(
+            'Không thể kết nối luồng phát nhạc. Hãy kiểm tra lại mạng hoặc địa chỉ máy chủ.'
+          );
+          return;
+        }
+      }
+
+      setIsPlaying(false);
+      const detail = [errName, mediaCode ? `code=${mediaCode}` : ''].filter(Boolean).join(', ');
+      setAudioError(
+        `Không thể phát bài hát này${detail ? ` (${detail})` : ''}. Hãy kiểm tra lại tệp âm thanh.`
+      );
+    },
+    [getTrackAudioUrl]
   );
 
   const startPlaybackWithUrl = useCallback(
     (track: Track, streamUrl: string, forcePlain = false, startAtSec?: number) => {
       const attemptId = ++playbackAttemptRef.current;
+      handledFailureAttemptRef.current = -1;
 
       if (!streamUrl) {
         setIsPlaying(false);
@@ -847,44 +1111,19 @@ export default function App() {
           if (playbackAttemptRef.current !== attemptId) return;
           const errName =
             err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
-          if (errName === 'AbortError') {
-            return;
-          }
-
-          if (
-            track.source === 'offline' &&
-            track.fallbackObjectUrl &&
-            streamUrl !== track.fallbackObjectUrl &&
-            !retriedTrackIdsRef.current.has(`${track.id}:fb`)
-          ) {
-            retriedTrackIdsRef.current.add(`${track.id}:fb`);
-            startPlaybackWithUrl(track, track.fallbackObjectUrl, usePlain, startAtSec);
-            return;
-          }
-
-          if (
-            !usePlain &&
-            (streamUrl.startsWith('http://') || streamUrl.startsWith('https://')) &&
-            !retriedTrackIdsRef.current.has(`${track.id}:plain`)
-          ) {
-            retriedTrackIdsRef.current.add(`${track.id}:plain`);
-            startPlaybackWithUrl(track, streamUrl, true, startAtSec);
-            return;
-          }
-
-          setIsPlaying(false);
-          if (errName === 'NotAllowedError') {
-            setAudioError('Thiết bị tạm chặn phát tự động — hãy bấm nút Phát để bắt đầu.');
-          } else {
-            const mediaCode = targetEl.error?.code;
-            const detail = [errName, mediaCode ? `code=${mediaCode}` : ''].filter(Boolean).join(', ');
-            setAudioError(
-              `Không thể phát luồng ${track.source === 'b2' ? 'Backblaze B2' : 'âm thanh'}${detail ? ` (${detail})` : ''}. Kiểm tra lại kết nối mạng hoặc tệp nhạc.`
-            );
-          }
+          void diagnoseAndHandleAudioFailure({
+            track,
+            streamUrl,
+            usePlain,
+            mediaCode: targetEl.error?.code,
+            errName,
+            startAtSec,
+            attemptId,
+            retryFn: startPlaybackWithUrl,
+          });
         });
     },
-    [ensureAudioGraph, muted, shouldUsePlainAudio, volume]
+    [diagnoseAndHandleAudioFailure, ensureAudioGraph, muted, shouldUsePlainAudio, volume]
   );
 
   const playTrack = useCallback(
@@ -951,7 +1190,14 @@ export default function App() {
       const streamUrl = getTrackAudioUrl(track);
       startPlaybackWithUrl(track, streamUrl, false, options?.startAtSec);
     },
-    [dlnaCast, getCastAudioUrl, getTrackAudioUrl, multiSync, startPlaybackWithUrl, toSyncTrackMeta]
+    [
+      dlnaCast,
+      getCastAudioUrl,
+      getTrackAudioUrl,
+      multiSync,
+      startPlaybackWithUrl,
+      toSyncTrackMeta,
+    ]
   );
 
   // When a DLNA TV/speaker connects, forward current track to the DLNA renderer
@@ -1132,30 +1378,145 @@ export default function App() {
     [getActiveAudioEl, multiSync]
   );
 
-  // Apply authoritative Multi-Device Sync room state
+  // Apply authoritative Multi-Device Sync room state (Online catalog + Same-Wi-Fi P2P Offline)
   useEffect(() => {
     if (!multiSync.joined) {
       lastAppliedSyncKeyRef.current = '';
+      latestEventKeyRef.current = '';
+      setSyncStatusNotice('');
       return;
     }
     const roomState = multiSync.roomState;
     if (!roomState || !roomState.trackId) return;
 
     const eventKey = `${roomState.roomId}:${roomState.trackId}:${roomState.isPlaying}:${roomState.updatedAtMs}:${roomState.updatedByClientId || ''}`;
+    latestEventKeyRef.current = eventKey;
     if (lastAppliedSyncKeyRef.current === eventKey) return;
 
+    const ownedLocalMatch = allTracks.find((t) => t.id === roomState.trackId);
     const sameOriginAlreadyActive =
       roomState.updatedByClientId === multiSync.clientId &&
-      lastAppliedSyncKeyRef.current !== '' &&
-      currentTrack?.id === roomState.trackId;
+      currentTrack?.id === roomState.trackId &&
+      (lastAppliedSyncKeyRef.current !== '' || Boolean(ownedLocalMatch));
     if (sameOriginAlreadyActive) {
       lastAppliedSyncKeyRef.current = eventKey;
       return;
     }
 
-    const targetTrack = allTracks.find((t) => t.id === roomState.trackId);
+    const buildRemoteOfflineTrack = (streamUrl: string): Track => {
+      const meta = roomState.trackMeta!;
+      const allowLanCover = isCapacitorNative() || window.location.protocol === 'http:';
+      return {
+        id: roomState.trackId!,
+        title: meta.title || 'Nhạc offline cùng Wi-Fi',
+        artist: meta.artist || 'Thiết bị trong phòng',
+        album: meta.album || 'Nhạc offline P2P',
+        duration: meta.duration || 0,
+        format: meta.format || 'AUDIO',
+        fileName: meta.fileName || `${roomState.trackId}.mp3`,
+        fileSize: meta.fileSize || 0,
+        source: 'offline',
+        remoteStreamUrl: streamUrl,
+        coverUrl: allowLanCover ? meta.lanCoverUrl || meta.coverUrl : meta.coverUrl,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    };
+
+    let targetTrack = ownedLocalMatch;
+    if (ownedLocalMatch) {
+      setRemoteSyncTrack(null);
+      setSyncStatusNotice('');
+    } else if (roomState.trackMeta?.source === 'offline') {
+      const hostId = roomState.trackMeta.hostClientId || roomState.updatedByClientId || '';
+      if (remoteSyncTrack?.id === roomState.trackId && remoteSyncTrack.remoteStreamUrl) {
+        targetTrack = remoteSyncTrack;
+        setSyncStatusNotice('');
+      } else {
+        const cachedUrl = getCachedReceivedUrl(roomState.trackId, hostId);
+        if (cachedUrl) {
+          const p2pTrack = buildRemoteOfflineTrack(cachedUrl);
+          setRemoteSyncTrack(p2pTrack);
+          setSyncStatusNotice('');
+          targetTrack = p2pTrack;
+        } else {
+          lastAppliedSyncKeyRef.current = eventKey;
+          if (!hostId || hostId === multiSync.clientId) {
+            setSyncStatusNotice('');
+            setAudioError('Không tìm thấy thiết bị đang giữ tệp nhạc offline trong phòng Wi-Fi.');
+            return;
+          }
+
+          [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
+          setIsPlaying(false);
+          setAudioError('');
+          setSyncStatusNotice(
+            `Đang nhận trực tiếp qua Wi-Fi bài "${roomState.trackMeta.title}"...`
+          );
+
+          const requestedTrackId = roomState.trackId;
+          const lanStreamUrl = roomState.trackMeta.lanStreamUrl;
+          void requestTrackP2p({
+            hostClientId: hostId,
+            trackId: requestedTrackId,
+            lanStreamUrl,
+          }).then((result) => {
+            if (!multiSyncJoinedRef.current) return;
+            const latestState = latestSyncRoomStateRef.current;
+            if (!latestState || latestState.trackId !== requestedTrackId || !latestState.trackMeta) {
+              return;
+            }
+            if (!result) {
+              setSyncStatusNotice('');
+              return;
+            }
+
+            const allowLanCover = isCapacitorNative() || window.location.protocol === 'http:';
+            const meta = latestState.trackMeta;
+            const p2pTrack: Track = {
+              id: requestedTrackId,
+              title: meta.title || 'Nhạc offline cùng Wi-Fi',
+              artist: meta.artist || 'Thiết bị trong phòng',
+              album: meta.album || 'Nhạc offline P2P',
+              duration: meta.duration || 0,
+              format: meta.format || 'AUDIO',
+              fileName: meta.fileName || `${requestedTrackId}.mp3`,
+              fileSize: meta.fileSize || 0,
+              source: 'offline',
+              remoteStreamUrl: result.url,
+              coverUrl: allowLanCover ? meta.lanCoverUrl || meta.coverUrl : meta.coverUrl,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+
+            lastAppliedSyncKeyRef.current = latestEventKeyRef.current;
+            setRemoteSyncTrack(p2pTrack);
+            setSyncStatusNotice('');
+            setAudioError('');
+
+            const targetPos = multiSync.estimateTargetPositionSec(latestState);
+            isApplyingRemoteSyncRef.current = true;
+            if (latestState.isPlaying) {
+              playTrack(p2pTrack, { skipSyncEmit: true, startAtSec: targetPos });
+            } else {
+              setCurrentTrackId(p2pTrack.id);
+              [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
+              setIsPlaying(false);
+              pendingSeekSecRef.current = targetPos;
+              setCurrentTime(targetPos);
+            }
+            window.setTimeout(() => {
+              isApplyingRemoteSyncRef.current = false;
+            }, 120);
+          });
+          return;
+        }
+      }
+    }
+
     if (!targetTrack) {
       lastAppliedSyncKeyRef.current = eventKey;
+      setSyncStatusNotice('');
       setAudioError(
         `Thiết bị khác đang phát "${roomState.trackMeta?.title || roomState.trackId}" nhưng máy này chưa có bài đó (hãy cập nhật Online).`
       );
@@ -1172,7 +1533,9 @@ export default function App() {
       }, 120);
     };
 
-    if (currentTrack?.id !== targetTrack.id) {
+    const currentUrl = currentTrack ? getTrackAudioUrl(currentTrack) : '';
+    const nextUrl = getTrackAudioUrl(targetTrack);
+    if (currentTrack?.id !== targetTrack.id || currentUrl !== nextUrl) {
       if (roomState.isPlaying) {
         playTrack(targetTrack, { skipSyncEmit: true, startAtSec: targetPos });
       } else {
@@ -1201,7 +1564,7 @@ export default function App() {
         setCurrentTime(targetPos);
       }
       if (roomState.isPlaying && activeEl.paused) {
-        startPlaybackWithUrl(targetTrack, getTrackAudioUrl(targetTrack), undefined, targetPos);
+        startPlaybackWithUrl(targetTrack, nextUrl, undefined, targetPos);
       } else if (!roomState.isPlaying && !activeEl.paused) {
         activeEl.pause();
         setIsPlaying(false);
@@ -1210,12 +1573,15 @@ export default function App() {
     releaseGuard();
   }, [
     allTracks,
-    currentTrack?.id,
+    currentTrack,
     dlnaCast,
     getActiveAudioEl,
+    getCachedReceivedUrl,
     getTrackAudioUrl,
     multiSync,
     playTrack,
+    remoteSyncTrack,
+    requestTrackP2p,
     startPlaybackWithUrl,
   ]);
 
@@ -1675,7 +2041,7 @@ export default function App() {
         ref={audioRef}
         playsInline
         crossOrigin="anonymous"
-        preload="metadata"
+        preload="none"
         onPlay={() => {
           if (usePlainAudioRef.current) return;
           ensureAudioGraph();
@@ -1718,70 +2084,21 @@ export default function App() {
         onError={(e) => {
           if (usePlainAudioRef.current || !e.currentTarget.getAttribute('src')) return;
           const curSrc = e.currentTarget.getAttribute('src') || '';
-          if (
-            currentTrack &&
-            currentTrack.source === 'offline' &&
-            currentTrack.fallbackObjectUrl &&
-            curSrc !== currentTrack.fallbackObjectUrl &&
-            !retriedTrackIdsRef.current.has(`${currentTrack.id}:fb`)
-          ) {
-            retriedTrackIdsRef.current.add(`${currentTrack.id}:fb`);
-            startPlaybackWithUrl(currentTrack, currentTrack.fallbackObjectUrl, false);
-            return;
-          }
-          if (
-            currentTrack &&
-            isDirectB2Active() &&
-            currentTrack.source === 'b2' &&
-            !retriedTrackIdsRef.current.has(`${currentTrack.id}:b2auth`)
-          ) {
-            retriedTrackIdsRef.current.add(`${currentTrack.id}:b2auth`);
-            const attemptId = ++playbackAttemptRef.current;
-            Promise.all([
-              ensureDirectB2Session(true),
-              isCapacitorNative() ? ensureNativeAudioProxyInfo() : Promise.resolve(null),
-            ])
-              .then(() => {
-                if (playbackAttemptRef.current !== attemptId) return;
-                const freshUrl = getTrackAudioUrl(currentTrack);
-                if (freshUrl) {
-                  startPlaybackWithUrl(currentTrack, freshUrl);
-                }
-              })
-              .catch(() => {
-                if (playbackAttemptRef.current !== attemptId) return;
-                setIsPlaying(false);
-                setAudioError(
-                  'Không thể tải luồng âm thanh từ Backblaze B2. Hãy kiểm tra lại mạng hoặc đồng bộ lại danh sách.'
-                );
-              });
-            return;
-          }
-          if (
-            currentTrack &&
-            (curSrc.startsWith('http://') || curSrc.startsWith('https://')) &&
-            !retriedTrackIdsRef.current.has(`${currentTrack.id}:plain`)
-          ) {
-            retriedTrackIdsRef.current.add(`${currentTrack.id}:plain`);
-            const directUrl =
-              isDirectB2Active() && currentTrack.source === 'b2'
-                ? resolveDirectB2TrackStreamUrl(currentTrack) || curSrc
-                : curSrc;
-            startPlaybackWithUrl(currentTrack, directUrl, true);
-            return;
-          }
-          setIsPlaying(false);
-          const mediaCode = e.currentTarget.error?.code;
-          setAudioError(
-            `Không thể phát bài hát này${mediaCode ? ` (code=${mediaCode})` : ''}. Hãy kiểm tra lại quyền truy cập tệp hoặc kết nối mạng.`
-          );
+          void diagnoseAndHandleAudioFailure({
+            track: currentTrack,
+            streamUrl: curSrc,
+            usePlain: false,
+            mediaCode: e.currentTarget.error?.code,
+            attemptId: playbackAttemptRef.current,
+            retryFn: startPlaybackWithUrl,
+          });
         }}
       />
 
       <audio
         ref={plainAudioRef}
         playsInline
-        preload="metadata"
+        preload="none"
         onPlay={() => {
           if (!usePlainAudioRef.current) return;
           setIsPlaying(true);
@@ -1822,36 +2139,15 @@ export default function App() {
         }}
         onError={(e) => {
           if (!usePlainAudioRef.current || !e.currentTarget.getAttribute('src')) return;
-          if (
-            currentTrack &&
-            isDirectB2Active() &&
-            currentTrack.source === 'b2' &&
-            !retriedTrackIdsRef.current.has(`${currentTrack.id}:b2auth`)
-          ) {
-            retriedTrackIdsRef.current.add(`${currentTrack.id}:b2auth`);
-            const attemptId = ++playbackAttemptRef.current;
-            ensureDirectB2Session(true)
-              .then(() => {
-                if (playbackAttemptRef.current !== attemptId) return;
-                const freshUrl = resolveDirectB2TrackStreamUrl(currentTrack);
-                if (freshUrl) {
-                  startPlaybackWithUrl(currentTrack, freshUrl, true);
-                }
-              })
-              .catch(() => {
-                if (playbackAttemptRef.current !== attemptId) return;
-                setIsPlaying(false);
-                setAudioError(
-                  'Không thể tải luồng âm thanh từ Backblaze B2. Hãy kiểm tra lại mạng hoặc đồng bộ lại danh sách.'
-                );
-              });
-            return;
-          }
-          setIsPlaying(false);
-          const mediaCode = e.currentTarget.error?.code;
-          setAudioError(
-            `Không thể phát bài hát này${mediaCode ? ` (code=${mediaCode})` : ''}. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.`
-          );
+          const curSrc = e.currentTarget.getAttribute('src') || '';
+          void diagnoseAndHandleAudioFailure({
+            track: currentTrack,
+            streamUrl: curSrc,
+            usePlain: true,
+            mediaCode: e.currentTarget.error?.code,
+            attemptId: playbackAttemptRef.current,
+            retryFn: startPlaybackWithUrl,
+          });
         }}
       />
 
@@ -2053,7 +2349,21 @@ export default function App() {
                   )}
                 </div>
 
-                {audioError && <p className="text-xs text-red-600 font-medium">{audioError}</p>}
+                {(wifiP2pTransferStatus || syncStatusNotice) && (
+                  <p className="text-xs text-sky-700 font-medium bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+                    {wifiP2pTransferStatus
+                      ? wifiP2pTransferStatus.mode === 'sending'
+                        ? `Đang truyền trực tiếp qua Wi-Fi sang thiết bị khác (${wifiP2pTransferStatus.progressPct}%)...`
+                        : `Đang nhận trực tiếp qua Wi-Fi (${wifiP2pTransferStatus.progressPct}%)...`
+                      : syncStatusNotice}
+                  </p>
+                )}
+
+                {(audioError || wifiP2pError) && (
+                  <p className="text-xs text-red-600 font-medium">
+                    {audioError || wifiP2pError}
+                  </p>
+                )}
 
                 {/* Progress Bar, Track Info Below Progress, and Centered Controls + Bottom-Right Favorite */}
                 <div className="space-y-3 pt-2 border-t border-slate-100">
@@ -3078,6 +3388,7 @@ export default function App() {
         syncClients={multiSync.clients}
         syncRoomState={multiSync.roomState}
         syncError={multiSync.syncError}
+        wifiP2pStatus={wifiP2pTransferStatus}
         onJoinSyncRoom={(roomIdInput, nameInput) => {
           const activeEl = getActiveAudioEl();
           multiSync.joinRoom({
@@ -3088,7 +3399,12 @@ export default function App() {
             initialIsPlaying: effectiveIsPlaying,
           });
         }}
-        onLeaveSyncRoom={multiSync.leaveRoom}
+        onLeaveSyncRoom={() => {
+          clearWifiP2pCache();
+          setRemoteSyncTrack(null);
+          setSyncStatusNotice('');
+          multiSync.leaveRoom();
+        }}
       />
     </div>
   );

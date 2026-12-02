@@ -7,7 +7,20 @@ export interface SyncTrackMeta {
   artist: string;
   album: string;
   format: string;
+  fileName?: string;
+  fileSize?: number;
+  duration?: number;
+  source?: 'b2' | 'local' | 'offline';
   coverUrl?: string;
+  hostClientId?: string;
+  lanStreamUrl?: string;
+  lanCoverUrl?: string;
+}
+
+export interface SyncSignalMessage {
+  fromClientId: string;
+  signalType: string;
+  payload: unknown;
 }
 
 export interface SyncClientInfo {
@@ -126,6 +139,7 @@ export function useMultiDeviceSync() {
   const pingIntervalRef = useRef<number | null>(null);
   const retryDelayRef = useRef(1500);
   const shouldStayJoinedRef = useRef(false);
+  const signalListenersRef = useRef<Set<(msg: SyncSignalMessage) => void>>(new Set());
   const joinConfigRef = useRef<{
     roomId: string;
     deviceName: string;
@@ -228,6 +242,9 @@ export function useMultiDeviceSync() {
             t0?: number;
             serverNowMs?: number;
             state?: SyncRoomState;
+            fromClientId?: string;
+            signalType?: string;
+            payload?: unknown;
           };
 
           if (msg.type === 'sync:pong' && typeof msg.serverNowMs === 'number') {
@@ -235,6 +252,22 @@ export function useMultiDeviceSync() {
             const t0 = typeof msg.t0 === 'number' ? msg.t0 : t1;
             const midpoint = (t0 + t1) / 2;
             setClockOffsetMs(msg.serverNowMs - midpoint);
+            return;
+          }
+
+          if (msg.type === 'sync:signal' && msg.fromClientId && msg.signalType) {
+            const signalMsg: SyncSignalMessage = {
+              fromClientId: msg.fromClientId,
+              signalType: msg.signalType,
+              payload: msg.payload ?? null,
+            };
+            signalListenersRef.current.forEach((listener) => {
+              try {
+                listener(signalMsg);
+              } catch {
+                // Ignore listener error
+              }
+            });
             return;
           }
 
@@ -364,6 +397,26 @@ export function useMultiDeviceSync() {
     [sendPayload]
   );
 
+  const sendSignal = useCallback(
+    (toClientId: string, signalType: string, payload: unknown): boolean => {
+      if (!shouldStayJoinedRef.current || !toClientId || !signalType) return false;
+      return sendPayload({
+        type: 'sync:signal',
+        toClientId,
+        signalType,
+        payload,
+      });
+    },
+    [sendPayload]
+  );
+
+  const subscribeSignals = useCallback((listener: (msg: SyncSignalMessage) => void) => {
+    signalListenersRef.current.add(listener);
+    return () => {
+      signalListenersRef.current.delete(listener);
+    };
+  }, []);
+
   const estimateTargetPositionSec = useCallback(
     (state: SyncRoomState): number => {
       if (!state.isPlaying) return Math.max(0, state.positionSec);
@@ -390,6 +443,8 @@ export function useMultiDeviceSync() {
     joinRoom,
     leaveRoom,
     emitCommand,
+    sendSignal,
+    subscribeSignals,
     estimateTargetPositionSec,
   };
 }
