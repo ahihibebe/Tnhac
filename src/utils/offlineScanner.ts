@@ -36,6 +36,19 @@ export interface NativeProxyInfo {
   port: number;
   token: string;
   baseUrl: string;
+  lanIp?: string;
+  lanBaseUrl?: string;
+}
+
+export interface DlnaDeviceNative {
+  id: string;
+  friendlyName: string;
+  manufacturer?: string;
+  modelName?: string;
+  locationUrl: string;
+  host: string;
+  avTransportControlUrl: string;
+  renderingControlUrl?: string;
 }
 
 interface ScanProgressEvent {
@@ -48,6 +61,23 @@ interface ScanProgressEvent {
 interface OfflineMusicPluginInterface {
   getServerInfo(): Promise<NativeProxyInfo>;
   openCastSettings(): Promise<{ opened?: boolean }>;
+  discoverDlnaDevices(): Promise<{ devices?: DlnaDeviceNative[] }>;
+  probeDlnaDevice(options: { address: string }): Promise<{ device?: DlnaDeviceNative }>;
+  dlnaPlayMedia(options: {
+    avTransportControlUrl: string;
+    audioUrl: string;
+    title: string;
+    artist: string;
+    album?: string;
+    coverUrl?: string;
+    mimeType?: string;
+  }): Promise<{ ok?: boolean }>;
+  dlnaControl(options: {
+    action: 'play' | 'pause' | 'stop' | 'setVolume';
+    avTransportControlUrl?: string;
+    renderingControlUrl?: string;
+    volume?: number;
+  }): Promise<{ ok?: boolean }>;
   pickAndScanFolder(): Promise<{
     tracks: NativeOfflineTrackItem[];
     totalCount?: number;
@@ -78,7 +108,12 @@ export function getCachedNativeProxyInfo(): NativeProxyInfo | null {
 
 export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | null> {
   if (!Capacitor.isNativePlatform()) return null;
-  if (cachedNativeProxyInfo && cachedNativeProxyInfo.port > 0 && cachedNativeProxyInfo.token) {
+  if (
+    cachedNativeProxyInfo &&
+    cachedNativeProxyInfo.port > 0 &&
+    cachedNativeProxyInfo.token &&
+    cachedNativeProxyInfo.lanBaseUrl
+  ) {
     return cachedNativeProxyInfo;
   }
   try {
@@ -88,9 +123,9 @@ export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | nu
       return info;
     }
   } catch {
-    return null;
+    return cachedNativeProxyInfo;
   }
-  return null;
+  return cachedNativeProxyInfo;
 }
 
 export function rebindNativeProxyUrl(
@@ -109,6 +144,21 @@ export function rebindNativeProxyUrl(
     return parsed.toString();
   } catch {
     return url;
+  }
+}
+
+export function toLanProxyUrl(
+  url: string | undefined,
+  proxyInfo: NativeProxyInfo | null
+): string | undefined {
+  if (!url || !proxyInfo?.lanBaseUrl) return url;
+  const rebound = rebindNativeProxyUrl(url, proxyInfo) || url;
+  if (!rebound.startsWith('http://127.0.0.1:')) return rebound;
+  try {
+    const parsed = new URL(rebound);
+    return `${proxyInfo.lanBaseUrl}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return rebound;
   }
 }
 
@@ -139,11 +189,13 @@ export function buildNativeB2ProxyUrl(params: {
   url: string;
   authorizationToken: string;
   mimeType: string;
+  preferLan?: boolean;
 }): string | null {
   if (!Capacitor.isNativePlatform() || !cachedNativeProxyInfo) return null;
-  const { baseUrl, token } = cachedNativeProxyInfo;
-  if (!baseUrl || !token) return null;
-  return `${baseUrl}/b2?token=${encodeURIComponent(token)}&url=${encodeURIComponent(
+  const { baseUrl, lanBaseUrl, token } = cachedNativeProxyInfo;
+  const origin = params.preferLan && lanBaseUrl ? lanBaseUrl : baseUrl;
+  if (!origin || !token) return null;
+  return `${origin}/b2?token=${encodeURIComponent(token)}&url=${encodeURIComponent(
     params.url
   )}&auth=${encodeURIComponent(params.authorizationToken)}&mime=${encodeURIComponent(
     params.mimeType
@@ -158,6 +210,45 @@ export async function openNativeCastSettings(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function discoverDlnaNative(): Promise<DlnaDeviceNative[]> {
+  if (!Capacitor.isNativePlatform()) return [];
+  const res = await OfflineMusicPlugin.discoverDlnaDevices();
+  return Array.isArray(res?.devices) ? res.devices : [];
+}
+
+export async function probeDlnaNative(address: string): Promise<DlnaDeviceNative | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  const res = await OfflineMusicPlugin.probeDlnaDevice({ address });
+  return res?.device || null;
+}
+
+export async function dlnaPlayNative(params: {
+  avTransportControlUrl: string;
+  audioUrl: string;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  mimeType?: string;
+}): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('NATIVE_ONLY');
+  }
+  await OfflineMusicPlugin.dlnaPlayMedia(params);
+}
+
+export async function dlnaControlNative(params: {
+  action: 'play' | 'pause' | 'stop' | 'setVolume';
+  avTransportControlUrl?: string;
+  renderingControlUrl?: string;
+  volume?: number;
+}): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error('NATIVE_ONLY');
+  }
+  await OfflineMusicPlugin.dlnaControl(params);
 }
 
 export function isAudioFile(fileName: string): boolean {
@@ -736,6 +827,7 @@ export async function scanAllOfflineMusicNative(
       listenerHandle = await OfflineMusicPlugin.addListener('scanProgress', (event) => {
         if (event?.port && event.token) {
           cachedNativeProxyInfo = {
+            ...cachedNativeProxyInfo,
             port: event.port,
             token: event.token,
             baseUrl: `http://127.0.0.1:${event.port}`,
@@ -759,6 +851,7 @@ export async function scanAllOfflineMusicNative(
     const res = await OfflineMusicPlugin.scanAllAudio();
     if (res?.port && res.token) {
       cachedNativeProxyInfo = {
+        ...cachedNativeProxyInfo,
         port: res.port,
         token: res.token,
         baseUrl: `http://127.0.0.1:${res.port}`,
@@ -793,6 +886,7 @@ export async function scanFolderNative(
       listenerHandle = await OfflineMusicPlugin.addListener('scanProgress', (event) => {
         if (event?.port && event.token) {
           cachedNativeProxyInfo = {
+            ...cachedNativeProxyInfo,
             port: event.port,
             token: event.token,
             baseUrl: `http://127.0.0.1:${event.port}`,
@@ -816,6 +910,7 @@ export async function scanFolderNative(
     const res = await OfflineMusicPlugin.pickAndScanFolder();
     if (res?.port && res.token) {
       cachedNativeProxyInfo = {
+        ...cachedNativeProxyInfo,
         port: res.port,
         token: res.token,
         baseUrl: `http://127.0.0.1:${res.port}`,

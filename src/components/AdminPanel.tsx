@@ -24,6 +24,7 @@ import {
   getServerBaseUrl,
   isCapacitorNative,
   normalizeServerUrl,
+  parseServerUrlFromTxtContent,
   readJsonResponse,
   resolveApiUrl,
   setServerBaseUrl,
@@ -168,6 +169,11 @@ export function AdminPanel({
   const [b2Testing, setB2Testing] = useState(false);
   const [b2Syncing, setB2Syncing] = useState(false);
   const adminTxtInputRef = useRef<HTMLInputElement | null>(null);
+  const serverUrlTxtInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setServerUrlInput(getServerBaseUrl());
+  }, [adminToken]);
 
   useEffect(() => {
     if (!adminToken) {
@@ -220,9 +226,9 @@ export function AdminPanel({
     Authorization: `Bearer ${adminToken}`,
   });
 
-  const handleSaveServerUrlConfig = async () => {
+  const verifyAndSaveServerUrl = async (rawInput: string, sourceLabel?: string) => {
     setServerConfigStatus(null);
-    const trimmedInput = serverUrlInput.trim();
+    const trimmedInput = rawInput.trim();
     if (!trimmedInput) {
       setServerBaseUrl('');
       onServerUrlChanged?.();
@@ -248,6 +254,7 @@ export function AdminPanel({
       return;
     }
 
+    setServerUrlInput(normalized);
     setServerConfigTesting(true);
     try {
       const res = await fetch(`${normalized}/api/health`, { cache: 'no-store' });
@@ -264,7 +271,9 @@ export function AdminPanel({
       onServerUrlChanged?.();
       setServerConfigStatus({
         type: 'success',
-        text: `Đã kết nối & lưu máy chủ TNhac: ${normalized}`,
+        text: sourceLabel
+          ? `Đã cập nhật tự động từ ${sourceLabel} & kết nối máy chủ: ${normalized}`
+          : `Đã kết nối & lưu máy chủ TNhac: ${normalized}`,
       });
     } catch (err) {
       setServerBaseUrl(normalized);
@@ -274,10 +283,38 @@ export function AdminPanel({
         text:
           err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
             ? err.message
-            : 'Không thể kết nối tới địa chỉ này. Đã lưu URL để thử lại khi có mạng.',
+            : `Không thể kết nối tới địa chỉ này. Đã lưu URL${sourceLabel ? ` từ ${sourceLabel}` : ''} để thử lại khi có mạng.`,
       });
     } finally {
       setServerConfigTesting(false);
+    }
+  };
+
+  const handleSaveServerUrlConfig = async () => {
+    await verifyAndSaveServerUrl(serverUrlInput);
+  };
+
+  const handleImportServerUrlTxt = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setServerConfigStatus(null);
+    setLoginError('');
+    try {
+      const raw = await file.text();
+      const extracted = parseServerUrlFromTxtContent(raw);
+      if (!extracted) {
+        const msg =
+          'Tệp .txt chưa có địa chỉ máy chủ hợp lệ (ví dụ: https://ten-may-chu.com hoặc server_url=http://192.168.1.10:3000).';
+        setServerConfigStatus({ type: 'error', text: msg });
+        if (!adminToken) setLoginError(msg);
+        return;
+      }
+      await verifyAndSaveServerUrl(extracted, file.name);
+    } catch {
+      const msg = 'Không thể đọc tệp .txt đã chọn.';
+      setServerConfigStatus({ type: 'error', text: msg });
+      if (!adminToken) setLoginError(msg);
     }
   };
 
@@ -1063,10 +1100,28 @@ export function AdminPanel({
 
           <form onSubmit={handleLogin} className="space-y-4">
             {isCapacitorNative() && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Địa chỉ máy chủ TNhac (Server URL)
-                </label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Địa chỉ máy chủ TNhac (Server URL)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => serverUrlTxtInputRef.current?.click()}
+                    disabled={serverConfigTesting}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <FileText className="w-3 h-3" />
+                    <span>Cập nhật từ file .txt</span>
+                  </button>
+                  <input
+                    ref={serverUrlTxtInputRef}
+                    type="file"
+                    accept=".txt,text/plain"
+                    onChange={handleImportServerUrlTxt}
+                    className="hidden"
+                  />
+                </div>
                 <input
                   type="url"
                   value={serverUrlInput}
@@ -1074,6 +1129,15 @@ export function AdminPanel({
                   placeholder="http://192.168.1.x:3000 hoặc https://ten-mien.com"
                   className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
                 />
+                {serverConfigStatus && (
+                  <p
+                    className={`text-xs font-medium ${
+                      serverConfigStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
+                    }`}
+                  >
+                    {serverConfigStatus.text}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1317,6 +1381,22 @@ export function AdminPanel({
                 onChange={(e) => setServerUrlInput(e.target.value)}
                 placeholder="http://192.168.1.x:3000 hoặc https://ten-mien.com"
                 className="flex-1 min-w-[220px] px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              />
+              <button
+                type="button"
+                onClick={() => serverUrlTxtInputRef.current?.click()}
+                disabled={serverConfigTesting}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Cập nhật từ file .txt</span>
+              </button>
+              <input
+                ref={serverUrlTxtInputRef}
+                type="file"
+                accept=".txt,text/plain"
+                onChange={handleImportServerUrlTxt}
+                className="hidden"
               />
               <button
                 type="button"

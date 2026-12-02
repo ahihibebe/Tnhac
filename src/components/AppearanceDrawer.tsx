@@ -1,10 +1,11 @@
-import { Cloud, ImagePlus, Palette, Server, Shield, X } from 'lucide-react';
-import { useState, type ChangeEvent } from 'react';
+import { Cloud, FileText, ImagePlus, Palette, Server, Shield, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { AppearanceSettings, B2ConfigStatus } from '../types/music';
 import {
   diagnoseServerUrlHint,
   getServerBaseUrl,
   normalizeServerUrl,
+  parseServerUrlFromTxtContent,
   readJsonResponse,
   setServerBaseUrl,
 } from '../utils/api';
@@ -59,6 +60,8 @@ export function AppearanceDrawer({
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
   );
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const [wallpaperNotice, setWallpaperNotice] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
   const [serverTesting, setServerTesting] = useState(false);
@@ -66,12 +69,22 @@ export function AppearanceDrawer({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const serverTxtInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setServerUrlInput(getServerBaseUrl());
+    }
+  }, [open]);
+
+  const isPresetWallpaper = WALLPAPER_PRESETS.some((p) => p.url === settings.wallpaperUrl);
+  const hasCustomWallpaper = Boolean(settings.wallpaperUrl) && !isPresetWallpaper;
 
   if (!open) return null;
 
-  const handleSaveAndTestServerUrl = async () => {
+  const verifyAndSaveServerUrl = async (rawUrl: string, sourceLabel?: string) => {
     setServerStatus(null);
-    const trimmed = serverUrlInput.trim();
+    const trimmed = rawUrl.trim();
     if (!trimmed) {
       setServerBaseUrl('');
       onServerUrlChanged?.();
@@ -100,6 +113,7 @@ export function AppearanceDrawer({
       return;
     }
 
+    setServerUrlInput(normalized);
     setServerTesting(true);
     try {
       const res = await fetch(`${normalized}/api/health`, { cache: 'no-store' });
@@ -116,7 +130,9 @@ export function AppearanceDrawer({
       onServerUrlChanged?.();
       setServerStatus({
         type: 'success',
-        text: `Đã kết nối và lưu máy chủ: ${normalized}`,
+        text: sourceLabel
+          ? `Đã cập nhật tự động từ ${sourceLabel} & kết nối máy chủ: ${normalized}`
+          : `Đã kết nối và lưu máy chủ: ${normalized}`,
       });
     } catch (err) {
       setServerBaseUrl(normalized);
@@ -126,15 +142,44 @@ export function AppearanceDrawer({
         text:
           err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
             ? err.message
-            : 'Không thể kết nối tới địa chỉ này. Đã lưu URL để thử lại khi có mạng.',
+            : `Không thể kết nối tới địa chỉ này. Đã lưu URL${sourceLabel ? ` từ ${sourceLabel}` : ''} để thử lại khi có mạng.`,
       });
     } finally {
       setServerTesting(false);
     }
   };
 
+  const handleSaveAndTestServerUrl = async () => {
+    await verifyAndSaveServerUrl(serverUrlInput);
+  };
+
+  const handleImportServerTxt = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setServerStatus(null);
+    try {
+      const raw = await file.text();
+      const extracted = parseServerUrlFromTxtContent(raw);
+      if (!extracted) {
+        setServerStatus({
+          type: 'error',
+          text: 'Tệp .txt chưa có địa chỉ máy chủ hợp lệ (ví dụ: https://ten-may-chu.com hoặc server_url=http://192.168.1.10:3000).',
+        });
+        return;
+      }
+      await verifyAndSaveServerUrl(extracted, file.name);
+    } catch {
+      setServerStatus({
+        type: 'error',
+        text: 'Không thể đọc tệp .txt đã chọn.',
+      });
+    }
+  };
+
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     setUploadError('');
+    setWallpaperNotice('');
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -148,6 +193,8 @@ export function AppearanceDrawer({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
+        setSelectedFileName(file.name);
+        setWallpaperNotice('Đã chọn ảnh nền cá nhân');
         onChange({
           ...settings,
           wallpaperUrl: reader.result,
@@ -160,8 +207,10 @@ export function AppearanceDrawer({
 
   const applyCustomUrl = () => {
     setUploadError('');
+    setWallpaperNotice('');
     const trimmed = urlInput.trim();
     if (!trimmed) {
+      setSelectedFileName('');
       onChange({ ...settings, wallpaperUrl: '' });
       return;
     }
@@ -171,6 +220,8 @@ export function AppearanceDrawer({
         setUploadError('Liên kết ảnh phải bắt đầu bằng http:// hoặc https://');
         return;
       }
+      setSelectedFileName('');
+      setWallpaperNotice('Đã chọn ảnh từ liên kết');
       onChange({
         ...settings,
         wallpaperUrl: parsed.toString(),
@@ -251,7 +302,10 @@ export function AppearanceDrawer({
                       <button
                         key={preset.id}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setWallpaperNotice('');
+                          setUploadError('');
+                          setSelectedFileName('');
                           onChange({
                             ...settings,
                             wallpaperUrl: preset.url,
@@ -261,8 +315,8 @@ export function AppearanceDrawer({
                                 : settings.whiteVeilOpacity === 100
                                   ? 78
                                   : settings.whiteVeilOpacity,
-                          })
-                        }
+                          });
+                        }}
                         className={`group text-left rounded-xl border p-2 transition-all ${
                           isActive
                             ? 'border-sky-600 ring-1 ring-sky-600 bg-sky-50/40'
@@ -306,11 +360,52 @@ export function AppearanceDrawer({
                   />
                 </label>
 
+                {hasCustomWallpaper && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-2.5 flex items-center gap-3">
+                    <div className="w-20 h-12 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
+                      <img
+                        src={settings.wallpaperUrl}
+                        alt="Ảnh nền cá nhân đã chọn"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {selectedFileName ||
+                          (settings.wallpaperUrl.startsWith('http')
+                            ? 'Ảnh nền từ liên kết'
+                            : 'Ảnh nền cá nhân đã chọn')}
+                      </p>
+                      <p className="text-[11px] text-sky-700 truncate">
+                        Đang áp dụng làm ảnh nền
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFileName('');
+                        setWallpaperNotice('');
+                        setUrlInput('');
+                        onChange({ ...settings, wallpaperUrl: '' });
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-rose-600 shrink-0"
+                    >
+                      Xóa ảnh
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex gap-2">
                   <input
                     type="url"
                     value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
+                    onChange={(e) => {
+                      setUrlInput(e.target.value);
+                      if (wallpaperNotice === 'Đã chọn ảnh từ liên kết') {
+                        setWallpaperNotice('');
+                      }
+                    }}
                     placeholder="Hoặc dán liên kết ảnh https://..."
                     className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:border-sky-600 bg-white text-slate-900"
                   />
@@ -322,6 +417,9 @@ export function AppearanceDrawer({
                     Áp dụng
                   </button>
                 </div>
+                {wallpaperNotice && (
+                  <p className="text-xs font-medium text-emerald-700">{wallpaperNotice}</p>
+                )}
                 {uploadError && <p className="text-xs text-red-600">{uploadError}</p>}
               </section>
 
@@ -448,18 +546,36 @@ export function AppearanceDrawer({
                   placeholder="https://ten-may-chu-tnhac.com"
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 focus:outline-none focus:border-sky-600"
                 />
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-400">
                     Để trống nếu chạy trực tiếp trên web máy chủ
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleSaveAndTestServerUrl}
-                    disabled={serverTesting}
-                    className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
-                  >
-                    {serverTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra'}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => serverTxtInputRef.current?.click()}
+                      disabled={serverTesting}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Cập nhật từ file .txt</span>
+                    </button>
+                    <input
+                      ref={serverTxtInputRef}
+                      type="file"
+                      accept=".txt,text/plain"
+                      onChange={handleImportServerTxt}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveAndTestServerUrl}
+                      disabled={serverTesting}
+                      className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
+                    >
+                      {serverTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra'}
+                    </button>
+                  </div>
                 </div>
                 {serverStatus && (
                   <p

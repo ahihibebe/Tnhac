@@ -50,6 +50,17 @@ import {
   lookupOnlineCoverUrl,
   saveTrackCoverBuffer,
 } from './server/metadata.ts';
+import {
+  discoverDlnaDevices,
+  dlnaPause,
+  dlnaPlay,
+  dlnaSetUriAndPlay,
+  dlnaSetVolume,
+  dlnaStop,
+  getLocalLanIpv4,
+  probeDlnaFromHostOrUrl,
+} from './server/dlna.ts';
+import { attachSyncWebSocketServer } from './server/syncRoom.ts';
 
 dotenv.config();
 
@@ -358,6 +369,164 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, service: 'tnhac' });
+  });
+
+  // ---------------- DLNA / UPnP Discovery & Control ----------------
+
+  app.get('/api/dlna/discover', async (_req: Request, res: Response) => {
+    try {
+      const devices = await discoverDlnaDevices(2000);
+      res.json({ devices });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể quét thiết bị DLNA/UPnP.',
+      });
+    }
+  });
+
+  app.post('/api/dlna/probe', async (req: Request, res: Response) => {
+    try {
+      const address = typeof req.body?.address === 'string' ? req.body.address.trim() : '';
+      if (!address) {
+        res.status(400).json({ error: 'Vui lòng nhập địa chỉ IP hoặc URL thiết bị DLNA.' });
+        return;
+      }
+      const device = await probeDlnaFromHostOrUrl(address);
+      if (!device) {
+        res.status(404).json({
+          error: 'Không tìm thấy dịch vụ DLNA/UPnP AVTransport tại địa chỉ này.',
+        });
+        return;
+      }
+      res.json({ device });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kiểm tra thiết bị DLNA thất bại.',
+      });
+    }
+  });
+
+  app.post('/api/dlna/play', async (req: Request, res: Response) => {
+    try {
+      const avTransportControlUrl =
+        typeof req.body?.avTransportControlUrl === 'string'
+          ? req.body.avTransportControlUrl.trim()
+          : '';
+      const rawAudioUrl =
+        typeof req.body?.audioUrl === 'string' ? req.body.audioUrl.trim() : '';
+      if (!avTransportControlUrl || !rawAudioUrl) {
+        res.status(400).json({ error: 'Thiếu URL điều khiển DLNA hoặc URL luồng nhạc.' });
+        return;
+      }
+
+      const lanIp = getLocalLanIpv4();
+      const hostHeader = req.get('host') || `127.0.0.1:${PORT}`;
+      const baseOrigin =
+        lanIp && /^(localhost|127\.0\.0\.1)/i.test(hostHeader)
+          ? `http://${lanIp}:${PORT}`
+          : `${req.protocol}://${hostHeader}`;
+
+      const audioUrl = rawAudioUrl.startsWith('/')
+        ? `${baseOrigin}${rawAudioUrl}`
+        : rawAudioUrl;
+      const rawCoverUrl =
+        typeof req.body?.coverUrl === 'string' ? req.body.coverUrl.trim() : '';
+      const coverUrl = rawCoverUrl.startsWith('/')
+        ? `${baseOrigin}${rawCoverUrl}`
+        : rawCoverUrl || undefined;
+
+      await dlnaSetUriAndPlay({
+        avTransportControlUrl,
+        audioUrl,
+        title: typeof req.body?.title === 'string' ? req.body.title : 'TNhac',
+        artist: typeof req.body?.artist === 'string' ? req.body.artist : 'TNhac',
+        album: typeof req.body?.album === 'string' ? req.body.album : 'TNhac',
+        coverUrl,
+        mimeType: typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/mpeg',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể phát nhạc qua DLNA/UPnP.',
+      });
+    }
+  });
+
+  app.post('/api/dlna/resume', async (req: Request, res: Response) => {
+    try {
+      const avTransportControlUrl =
+        typeof req.body?.avTransportControlUrl === 'string'
+          ? req.body.avTransportControlUrl.trim()
+          : '';
+      if (!avTransportControlUrl) {
+        res.status(400).json({ error: 'Thiếu URL điều khiển DLNA.' });
+        return;
+      }
+      await dlnaPlay(avTransportControlUrl);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể tiếp tục phát DLNA.',
+      });
+    }
+  });
+
+  app.post('/api/dlna/pause', async (req: Request, res: Response) => {
+    try {
+      const avTransportControlUrl =
+        typeof req.body?.avTransportControlUrl === 'string'
+          ? req.body.avTransportControlUrl.trim()
+          : '';
+      if (!avTransportControlUrl) {
+        res.status(400).json({ error: 'Thiếu URL điều khiển DLNA.' });
+        return;
+      }
+      await dlnaPause(avTransportControlUrl);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể tạm dừng DLNA.',
+      });
+    }
+  });
+
+  app.post('/api/dlna/stop', async (req: Request, res: Response) => {
+    try {
+      const avTransportControlUrl =
+        typeof req.body?.avTransportControlUrl === 'string'
+          ? req.body.avTransportControlUrl.trim()
+          : '';
+      if (!avTransportControlUrl) {
+        res.status(400).json({ error: 'Thiếu URL điều khiển DLNA.' });
+        return;
+      }
+      await dlnaStop(avTransportControlUrl);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể dừng DLNA.',
+      });
+    }
+  });
+
+  app.post('/api/dlna/volume', async (req: Request, res: Response) => {
+    try {
+      const renderingControlUrl =
+        typeof req.body?.renderingControlUrl === 'string'
+          ? req.body.renderingControlUrl.trim()
+          : '';
+      const volume = Number(req.body?.volume);
+      if (!renderingControlUrl || !Number.isFinite(volume)) {
+        res.status(400).json({ error: 'Thiếu thông tin điều chỉnh âm lượng DLNA.' });
+        return;
+      }
+      await dlnaSetVolume(renderingControlUrl, volume);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể chỉnh âm lượng DLNA.',
+      });
+    }
   });
 
   app.get('/api/tracks', async (req: Request, res: Response) => {
@@ -1305,9 +1474,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`TTPod White Music Server running on http://0.0.0.0:${PORT}`);
   });
+  attachSyncWebSocketServer(httpServer);
 }
 
 startServer().catch((err) => {

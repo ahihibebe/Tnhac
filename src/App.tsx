@@ -40,7 +40,8 @@ import { AppearanceDrawer } from './components/AppearanceDrawer';
 import { CastModal } from './components/CastModal';
 import { LyricsPanel } from './components/LyricsPanel';
 import { TTPodVisualizer } from './components/TTPodVisualizer';
-import { useChromecast } from './hooks/useChromecast';
+import { useDlnaCast } from './hooks/useDlnaCast';
+import { useMultiDeviceSync, type SyncTrackMeta } from './hooks/useMultiDeviceSync';
 import type {
   AppearanceSettings,
   B2ConfigStatus,
@@ -313,8 +314,12 @@ export default function App() {
     []
   );
 
-  // Chromecast Wi-Fi TV integration
-  const chromecast = useChromecast(audioRef, plainAudioRef);
+  // DLNA/UPnP Cast & Multi-Device WebSocket Sync integrations
+  const dlnaCast = useDlnaCast();
+  const multiSync = useMultiDeviceSync();
+  const isApplyingRemoteSyncRef = useRef(false);
+  const lastAppliedSyncKeyRef = useRef('');
+  const pendingSeekSecRef = useRef<number | null>(null);
 
   // Combined catalog (Online/Server + Scanned Offline)
   const allTracks = useMemo(() => [...tracks, ...offlineTracks], [tracks, offlineTracks]);
@@ -687,11 +692,11 @@ export default function App() {
       const clamped = Math.max(0, Math.min(1, Math.round(nextLevel * 100) / 100));
       setVolume(clamped);
       setMuted(clamped === 0);
-      if (chromecast.castConnected) {
-        chromecast.setCastVolumeLevel(clamped);
+      if (dlnaCast.castConnected) {
+        dlnaCast.setCastVolumeLevel(clamped);
       }
     },
-    [chromecast]
+    [dlnaCast]
   );
 
   const stepVolume = useCallback(
@@ -744,15 +749,43 @@ export default function App() {
     return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
   }, []);
 
-  const getCastAudioUrl = useCallback((track: Track): string => {
-    if (isDirectB2Active() && track.source === 'b2') {
-      return resolveDirectB2TrackStreamUrl(track);
-    }
-    return getTrackAudioUrl(track);
-  }, [getTrackAudioUrl]);
+  const getCastAudioUrl = useCallback(
+    (track: Track): string => {
+      if (isDirectB2Active() && track.source === 'b2') {
+        if (isCapacitorNative()) {
+          const reqInfo = getDirectB2StreamRequestInfo(track);
+          if (reqInfo) {
+            const lanUrl = buildNativeB2ProxyUrl({ ...reqInfo, preferLan: true });
+            if (lanUrl) return lanUrl;
+          }
+        }
+        return resolveDirectB2TrackStreamUrl(track);
+      }
+      if (track.source === 'offline') {
+        return getTrackAudioUrl(track);
+      }
+      if (!getServerBaseUrl()) {
+        return `/api/tracks/${encodeURIComponent(track.id)}/stream`;
+      }
+      return getTrackAudioUrl(track);
+    },
+    [getTrackAudioUrl]
+  );
+
+  const toSyncTrackMeta = useCallback(
+    (track: Track): SyncTrackMeta => ({
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      format: track.format,
+      coverUrl: resolveCoverUrl(track),
+    }),
+    []
+  );
 
   const startPlaybackWithUrl = useCallback(
-    (track: Track, streamUrl: string, forcePlain = false) => {
+    (track: Track, streamUrl: string, forcePlain = false, startAtSec?: number) => {
       const attemptId = ++playbackAttemptRef.current;
 
       if (!streamUrl) {
@@ -787,14 +820,26 @@ export default function App() {
       targetEl.volume = volume;
       targetEl.muted = muted;
 
-      if (targetEl.getAttribute('src') !== streamUrl) {
+      const srcChanged = targetEl.getAttribute('src') !== streamUrl;
+      if (srcChanged) {
+        pendingSeekSecRef.current =
+          typeof startAtSec === 'number' && startAtSec > 0 ? startAtSec : null;
         targetEl.src = streamUrl;
+      } else if (typeof startAtSec === 'number' && startAtSec >= 0) {
+        pendingSeekSecRef.current = null;
+        targetEl.currentTime = startAtSec;
+        setCurrentTime(startAtSec);
       }
 
       targetEl
         .play()
         .then(() => {
           if (playbackAttemptRef.current !== attemptId) return;
+          if (pendingSeekSecRef.current !== null && targetEl.readyState >= 1) {
+            targetEl.currentTime = pendingSeekSecRef.current;
+            setCurrentTime(pendingSeekSecRef.current);
+            pendingSeekSecRef.current = null;
+          }
           setIsPlaying(true);
           setAudioError('');
         })
@@ -813,7 +858,7 @@ export default function App() {
             !retriedTrackIdsRef.current.has(`${track.id}:fb`)
           ) {
             retriedTrackIdsRef.current.add(`${track.id}:fb`);
-            startPlaybackWithUrl(track, track.fallbackObjectUrl, usePlain);
+            startPlaybackWithUrl(track, track.fallbackObjectUrl, usePlain, startAtSec);
             return;
           }
 
@@ -823,7 +868,7 @@ export default function App() {
             !retriedTrackIdsRef.current.has(`${track.id}:plain`)
           ) {
             retriedTrackIdsRef.current.add(`${track.id}:plain`);
-            startPlaybackWithUrl(track, streamUrl, true);
+            startPlaybackWithUrl(track, streamUrl, true, startAtSec);
             return;
           }
 
@@ -843,7 +888,7 @@ export default function App() {
   );
 
   const playTrack = useCallback(
-    (track: Track) => {
+    (track: Track, options?: { skipSyncEmit?: boolean; startAtSec?: number }) => {
       setAudioError('');
       setCurrentTrackId(track.id);
       retriedTrackIdsRef.current.delete(track.id);
@@ -851,7 +896,17 @@ export default function App() {
       retriedTrackIdsRef.current.delete(`${track.id}:plain`);
       retriedTrackIdsRef.current.delete(`${track.id}:b2auth`);
 
-      if (chromecast.castConnected) {
+      if (!options?.skipSyncEmit && multiSync.joined && !isApplyingRemoteSyncRef.current) {
+        multiSync.emitCommand({
+          action: 'track',
+          trackId: track.id,
+          trackMeta: toSyncTrackMeta(track),
+          positionSec: options?.startAtSec ?? 0,
+          isPlaying: true,
+        });
+      }
+
+      if (dlnaCast.castConnected) {
         [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
         const prepareCast = async () => {
           if (isDirectB2Active() && track.source === 'b2' && !hasValidDirectB2Session()) {
@@ -859,8 +914,8 @@ export default function App() {
           }
           const streamUrl = getCastAudioUrl(track);
           const coverUrl = resolveCoverUrl(track);
-          const ok = await chromecast.loadTrackToCast(track, streamUrl, coverUrl);
-          if (!ok && track.source === 'offline') {
+          const ok = await dlnaCast.loadTrackToCast(track, streamUrl, coverUrl);
+          if (!ok) {
             setCastModalOpen(true);
           }
         };
@@ -880,7 +935,7 @@ export default function App() {
             .then(() => {
               if (playbackAttemptRef.current !== attemptId) return;
               const freshUrl = getTrackAudioUrl(track);
-              startPlaybackWithUrl(track, freshUrl);
+              startPlaybackWithUrl(track, freshUrl, false, options?.startAtSec);
             })
             .catch((err) => {
               if (playbackAttemptRef.current !== attemptId) return;
@@ -894,29 +949,22 @@ export default function App() {
       }
 
       const streamUrl = getTrackAudioUrl(track);
-      startPlaybackWithUrl(track, streamUrl);
+      startPlaybackWithUrl(track, streamUrl, false, options?.startAtSec);
     },
-    [chromecast, getCastAudioUrl, getTrackAudioUrl, startPlaybackWithUrl]
+    [dlnaCast, getCastAudioUrl, getTrackAudioUrl, multiSync, startPlaybackWithUrl, toSyncTrackMeta]
   );
 
-  // When a Chromecast TV session connects, forward current online track to the TV
+  // When a DLNA TV/speaker connects, forward current track to the DLNA renderer
   const prevCastConnectedRef = useRef(false);
   useEffect(() => {
-    const justConnected = chromecast.castConnected && !prevCastConnectedRef.current;
-    prevCastConnectedRef.current = chromecast.castConnected;
+    const justConnected = dlnaCast.castConnected && !prevCastConnectedRef.current;
+    prevCastConnectedRef.current = dlnaCast.castConnected;
 
-    if (justConnected && currentTrack) {
+    if (justConnected) {
       [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
       setIsPlaying(false);
-      chromecast
-        .loadTrackToCast(currentTrack, getCastAudioUrl(currentTrack), resolveCoverUrl(currentTrack))
-        .then((ok) => {
-          if (!ok && currentTrack.source === 'offline') {
-            setCastModalOpen(true);
-          }
-        });
     }
-  }, [chromecast, currentTrack, getCastAudioUrl]);
+  }, [dlnaCast.castConnected]);
 
   useEffect(() => {
     if (!currentTrack) {
@@ -953,8 +1001,8 @@ export default function App() {
   }, [currentTrack, getTrackAudioUrl, shouldUsePlainAudio]);
 
   const togglePlayPause = useCallback(() => {
-    if (chromecast.castConnected) {
-      chromecast.toggleCastPlayPause();
+    if (dlnaCast.castConnected) {
+      dlnaCast.toggleCastPlayPause();
       return;
     }
 
@@ -976,10 +1024,24 @@ export default function App() {
             const nextUsePlain = shouldUsePlainAudio(currentTrack, freshUrl);
             const activeEl = nextUsePlain ? plainAudioRef.current : audioRef.current;
             if (!activeEl || activeEl.paused) {
+              if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
+                multiSync.emitCommand({
+                  action: 'play',
+                  trackId: currentTrack.id,
+                  trackMeta: toSyncTrackMeta(currentTrack),
+                  positionSec: activeEl?.currentTime || currentTime,
+                });
+              }
               startPlaybackWithUrl(currentTrack, freshUrl, nextUsePlain);
             } else {
               activeEl.pause();
               setIsPlaying(false);
+              if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
+                multiSync.emitCommand({
+                  action: 'pause',
+                  positionSec: activeEl.currentTime || currentTime,
+                });
+              }
             }
           })
           .catch((err) => {
@@ -999,12 +1061,35 @@ export default function App() {
     if (!activeEl) return;
 
     if (activeEl.paused) {
+      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
+        multiSync.emitCommand({
+          action: 'play',
+          trackId: currentTrack.id,
+          trackMeta: toSyncTrackMeta(currentTrack),
+          positionSec: activeEl.currentTime || currentTime,
+        });
+      }
       startPlaybackWithUrl(currentTrack, streamUrl, usePlain);
     } else {
       activeEl.pause();
       setIsPlaying(false);
+      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
+        multiSync.emitCommand({
+          action: 'pause',
+          positionSec: activeEl.currentTime || currentTime,
+        });
+      }
     }
-  }, [chromecast, currentTrack, getTrackAudioUrl, shouldUsePlainAudio, startPlaybackWithUrl]);
+  }, [
+    currentTime,
+    currentTrack,
+    dlnaCast,
+    getTrackAudioUrl,
+    multiSync,
+    shouldUsePlainAudio,
+    startPlaybackWithUrl,
+    toSyncTrackMeta,
+  ]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -1024,12 +1109,15 @@ export default function App() {
     const audioEl = getActiveAudioEl();
     if (audioEl && audioEl.currentTime > 3) {
       audioEl.currentTime = 0;
+      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
+        multiSync.emitCommand({ action: 'seek', positionSec: 0 });
+      }
       return;
     }
     const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
     const prevIdx = idx <= 0 ? allTracks.length - 1 : idx - 1;
     playTrack(allTracks[prevIdx]);
-  }, [allTracks, currentTrack, getActiveAudioEl, playTrack]);
+  }, [allTracks, currentTrack, getActiveAudioEl, multiSync, playTrack]);
 
   const handleSeek = useCallback(
     (timeSec: number) => {
@@ -1037,11 +1125,101 @@ export default function App() {
       if (!audioEl) return;
       audioEl.currentTime = timeSec;
       setCurrentTime(timeSec);
+      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
+        multiSync.emitCommand({ action: 'seek', positionSec: timeSec });
+      }
     },
-    [getActiveAudioEl]
+    [getActiveAudioEl, multiSync]
   );
 
-  const effectiveIsPlaying = chromecast.castConnected ? chromecast.castPlaying : isPlaying;
+  // Apply authoritative Multi-Device Sync room state
+  useEffect(() => {
+    if (!multiSync.joined) {
+      lastAppliedSyncKeyRef.current = '';
+      return;
+    }
+    const roomState = multiSync.roomState;
+    if (!roomState || !roomState.trackId) return;
+
+    const eventKey = `${roomState.roomId}:${roomState.trackId}:${roomState.isPlaying}:${roomState.updatedAtMs}:${roomState.updatedByClientId || ''}`;
+    if (lastAppliedSyncKeyRef.current === eventKey) return;
+
+    const sameOriginAlreadyActive =
+      roomState.updatedByClientId === multiSync.clientId &&
+      lastAppliedSyncKeyRef.current !== '' &&
+      currentTrack?.id === roomState.trackId;
+    if (sameOriginAlreadyActive) {
+      lastAppliedSyncKeyRef.current = eventKey;
+      return;
+    }
+
+    const targetTrack = allTracks.find((t) => t.id === roomState.trackId);
+    if (!targetTrack) {
+      lastAppliedSyncKeyRef.current = eventKey;
+      setAudioError(
+        `Thiết bị khác đang phát "${roomState.trackMeta?.title || roomState.trackId}" nhưng máy này chưa có bài đó (hãy cập nhật Online).`
+      );
+      return;
+    }
+
+    lastAppliedSyncKeyRef.current = eventKey;
+    const targetPos = multiSync.estimateTargetPositionSec(roomState);
+    isApplyingRemoteSyncRef.current = true;
+
+    const releaseGuard = () => {
+      window.setTimeout(() => {
+        isApplyingRemoteSyncRef.current = false;
+      }, 120);
+    };
+
+    if (currentTrack?.id !== targetTrack.id) {
+      if (roomState.isPlaying) {
+        playTrack(targetTrack, { skipSyncEmit: true, startAtSec: targetPos });
+      } else {
+        setCurrentTrackId(targetTrack.id);
+        [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
+        setIsPlaying(false);
+        pendingSeekSecRef.current = targetPos;
+        setCurrentTime(targetPos);
+      }
+      releaseGuard();
+      return;
+    }
+
+    if (dlnaCast.castConnected) {
+      if (roomState.isPlaying !== dlnaCast.castPlaying) {
+        dlnaCast.toggleCastPlayPause();
+      }
+      releaseGuard();
+      return;
+    }
+
+    const activeEl = getActiveAudioEl();
+    if (activeEl) {
+      if (Math.abs(activeEl.currentTime - targetPos) > 0.7) {
+        activeEl.currentTime = targetPos;
+        setCurrentTime(targetPos);
+      }
+      if (roomState.isPlaying && activeEl.paused) {
+        startPlaybackWithUrl(targetTrack, getTrackAudioUrl(targetTrack), undefined, targetPos);
+      } else if (!roomState.isPlaying && !activeEl.paused) {
+        activeEl.pause();
+        setIsPlaying(false);
+      }
+    }
+    releaseGuard();
+  }, [
+    allTracks,
+    currentTrack?.id,
+    dlnaCast,
+    getActiveAudioEl,
+    getTrackAudioUrl,
+    multiSync,
+    playTrack,
+    startPlaybackWithUrl,
+  ]);
+
+  const effectiveIsPlaying = dlnaCast.castConnected ? dlnaCast.castPlaying : isPlaying;
 
   // Media Session API for background playback, lock-screen metadata & headset/notification controls
   const mediaCallbacksRef = useRef({
@@ -1169,15 +1347,10 @@ export default function App() {
     };
   }, []);
 
-  const handleCastButtonClick = async () => {
-    if (chromecast.castConnected) {
-      setCastModalOpen(true);
-      return;
-    }
-    const result = await chromecast.requestCastSession();
-    if (!result.openedNativePicker) {
-      chromecast.setCastStatusText(result.reason || '');
-      setCastModalOpen(true);
+  const handleCastButtonClick = () => {
+    setCastModalOpen(true);
+    if (!dlnaCast.castConnected && dlnaCast.devices.length === 0) {
+      dlnaCast.scanDevices();
     }
   };
 
@@ -1520,6 +1693,11 @@ export default function App() {
           if (usePlainAudioRef.current) return;
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
+          if (pendingSeekSecRef.current !== null) {
+            e.currentTarget.currentTime = pendingSeekSecRef.current;
+            setCurrentTime(pendingSeekSecRef.current);
+            pendingSeekSecRef.current = null;
+          }
         }}
         onEnded={() => {
           if (usePlainAudioRef.current) return;
@@ -1620,6 +1798,11 @@ export default function App() {
           if (!usePlainAudioRef.current) return;
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
+          if (pendingSeekSecRef.current !== null) {
+            e.currentTarget.currentTime = pendingSeekSecRef.current;
+            setCurrentTime(pendingSeekSecRef.current);
+            pendingSeekSecRef.current = null;
+          }
         }}
         onEnded={() => {
           if (!usePlainAudioRef.current) return;
@@ -1743,24 +1926,43 @@ export default function App() {
               </button>
             </nav>
 
-            {/* Top-right Chromecast Wi-Fi TV Icon Button */}
-            <button
-              type="button"
-              onClick={handleCastButtonClick}
-              aria-label="Phát lên TV qua Chromecast"
-              title={
-                chromecast.castConnected
-                  ? `Đang phát tới ${chromecast.castDeviceName}`
-                  : 'Truyền nhạc lên Chromecast / TV cùng mạng Wi-Fi'
-              }
-              className={`justify-self-end inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-colors shrink-0 ${
-                chromecast.castConnected
-                  ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
-                  : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:text-sky-700'
-              }`}
-            >
-              <Cast className="w-4 h-4 shrink-0" />
-            </button>
+            {/* Top-right DLNA / UPnP & Multi-Device Sync + Settings Buttons */}
+            <div className="justify-self-end flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCastButtonClick}
+                aria-label="Phát qua DLNA/UPnP hoặc nhiều thiết bị"
+                title={
+                  dlnaCast.castConnected
+                    ? `Đang phát DLNA tới ${dlnaCast.castDeviceName}`
+                    : multiSync.joined
+                      ? `Đang đồng bộ phòng ${multiSync.roomId} (${multiSync.clients.length} thiết bị)`
+                      : 'Truyền nhạc qua DLNA/UPnP hoặc phát cùng lúc nhiều thiết bị'
+                }
+                className={`relative inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-colors shrink-0 ${
+                  dlnaCast.castConnected || multiSync.joined
+                    ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
+                    : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:text-sky-700'
+                }`}
+              >
+                <Cast className="w-4 h-4 shrink-0" />
+                {multiSync.joined && multiSync.clients.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold font-mono flex items-center justify-center">
+                    {multiSync.clients.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Cài đặt Ảnh nền và Quản trị"
+                title="Cài đặt Ảnh nền & Quản trị"
+                className="hidden sm:inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:text-sky-700 transition-colors shrink-0"
+              >
+                <Settings className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
           </div>
         </header>
 
@@ -2694,25 +2896,9 @@ export default function App() {
           )}
         </main>
 
-        {/* Muted bottom footer text with quiet wallpaper/admin links */}
+        {/* Muted bottom footer credit */}
         <footer className="py-4 pb-20 sm:pb-5 px-4 text-center text-xs text-slate-400/80 flex flex-wrap items-center justify-center gap-2 select-none">
-          <span>· Trình nghe nhạc cá nhân · Đồng bộ lưu trữ Backblaze B2.</span>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="hover:text-slate-600 transition-colors"
-          >
-            Ảnh nền
-          </button>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={() => setActiveTab('admin')}
-            className="hover:text-slate-600 transition-colors"
-          >
-            Quản trị
-          </button>
+          <span>Deside by Trường</span>
         </footer>
 
         {/* Compact Mini Transport Bar when browsing Library, Offline, or Admin */}
@@ -2852,34 +3038,57 @@ export default function App() {
         onServerUrlChanged={() => fetchTracks({ sync: true })}
       />
 
-      {/* Chromecast TV Modal */}
+      {/* DLNA / UPnP & Multi-Device Sync Modal */}
       <CastModal
         open={castModalOpen}
         onClose={() => setCastModalOpen(false)}
-        castConnected={chromecast.castConnected}
-        castDeviceName={chromecast.castDeviceName}
-        castPlaying={chromecast.castPlaying}
-        castVolume={chromecast.castVolume}
-        castStatusText={chromecast.castStatusText}
         currentTrack={currentTrack}
-        onRetryCast={async () => {
-          const result = await chromecast.requestCastSession();
-          if (result.openedNativePicker) {
-            setCastModalOpen(false);
-          } else {
-            chromecast.setCastStatusText(result.reason || '');
+        dlnaDevices={dlnaCast.devices}
+        dlnaScanning={dlnaCast.scanning}
+        dlnaProbing={dlnaCast.probing}
+        castConnected={dlnaCast.castConnected}
+        castDeviceName={dlnaCast.castDeviceName}
+        connectedDeviceId={dlnaCast.connectedDevice?.id}
+        castPlaying={dlnaCast.castPlaying}
+        castVolume={dlnaCast.castVolume}
+        castStatusText={dlnaCast.castStatusText}
+        hasRenderingVolumeControl={Boolean(dlnaCast.connectedDevice?.renderingControlUrl)}
+        onScanDlna={dlnaCast.scanDevices}
+        onProbeDlna={dlnaCast.probeDevice}
+        onPlayOnDlna={async (device) => {
+          if (!currentTrack) return false;
+          if (isDirectB2Active() && currentTrack.source === 'b2' && !hasValidDirectB2Session()) {
+            await ensureDirectB2Session().catch(() => {});
           }
+          const audioUrl = getCastAudioUrl(currentTrack);
+          const coverUrl = resolveCoverUrl(currentTrack);
+          return dlnaCast.playOnDlnaDevice(device, currentTrack, audioUrl, coverUrl);
         }}
-        onOpenNativeCast={async () => {
-          await chromecast.openNativeCastSettings();
-          setCastModalOpen(false);
-        }}
-        onToggleCastPlayPause={chromecast.toggleCastPlayPause}
-        onChangeCastVolume={chromecast.setCastVolumeLevel}
+        onToggleCastPlayPause={dlnaCast.toggleCastPlayPause}
+        onChangeCastVolume={dlnaCast.setCastVolumeLevel}
         onStopCasting={() => {
-          chromecast.stopCasting();
-          setCastModalOpen(false);
+          dlnaCast.stopCasting();
         }}
+        syncClientId={multiSync.clientId}
+        syncJoined={multiSync.joined}
+        syncConnecting={multiSync.connecting}
+        syncWsConnected={multiSync.wsConnected}
+        syncRoomId={multiSync.roomId}
+        syncDeviceName={multiSync.deviceName}
+        syncClients={multiSync.clients}
+        syncRoomState={multiSync.roomState}
+        syncError={multiSync.syncError}
+        onJoinSyncRoom={(roomIdInput, nameInput) => {
+          const activeEl = getActiveAudioEl();
+          multiSync.joinRoom({
+            roomId: roomIdInput,
+            deviceName: nameInput,
+            initialTrack: currentTrack ? toSyncTrackMeta(currentTrack) : null,
+            initialPositionSec: activeEl?.currentTime ?? currentTime,
+            initialIsPlaying: effectiveIsPlaying,
+          });
+        }}
+        onLeaveSyncRoom={multiSync.leaveRoom}
       />
     </div>
   );

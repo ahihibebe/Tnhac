@@ -126,3 +126,38 @@ export function diagnoseServerUrlHint(rawUrl: string): string | null {
   return null;
 }
 
+export function parseServerUrlFromTxtContent(raw: string): string {
+  const clean = raw.replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
+    const keyMatch =
+      /^(?:server_?url|api_?(?:base_)?url|dia_chi_may_chu|may_chu|server|host|url)\s*(?:=|:)\s*(.+)$/i.exec(
+        trimmed
+      );
+    if (keyMatch && keyMatch[1]) {
+      const normalized = normalizeServerUrl(keyMatch[1].replace(/^["']|["']$/g, ''));
+      if (normalized) return normalized;
+    }
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
+    const urlTokenMatch = /(https?:\/\/[^\s"'<>]+|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:\/[^\s"'<>]*)?)/i.exec(
+      trimmed
+    );
+    if (urlTokenMatch && urlTokenMatch[1]) {
+      const normalized = normalizeServerUrl(urlTokenMatch[1]);
+      if (normalized) return normalized;
+    }
+    if (!/\s/.test(trimmed) && trimmed.includes('.')) {
+      const normalized = normalizeServerUrl(trimmed);
+      if (normalized) return normalized;
+    }
+  }
+
+  return '';
+}

@@ -23,6 +23,9 @@ if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+    '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+    '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
@@ -71,9 +74,11 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
+import android.content.Context;
 import android.database.Cursor;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.DocumentsContract;
@@ -91,6 +96,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -98,18 +104,25 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -117,6 +130,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @CapacitorPlugin(
     name = "OfflineMusic",
@@ -164,7 +179,7 @@ public class OfflineMusicPlugin extends Plugin {
             return;
         }
         try {
-            serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+            serverSocket = new ServerSocket(0, 50, InetAddress.getByName("0.0.0.0"));
             serverPort = serverSocket.getLocalPort();
             serverRunning = true;
             Thread acceptThread = new Thread(() -> {
@@ -185,13 +200,30 @@ public class OfflineMusicPlugin extends Plugin {
         }
     }
 
+    private String getLocalWifiIpv4() {
+        try {
+            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (nif.isLoopback() || !nif.isUp()) continue;
+                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
     @PluginMethod
     public void getServerInfo(PluginCall call) {
         ensureLocalServerStarted();
+        String lanIp = getLocalWifiIpv4();
         JSObject ret = new JSObject();
         ret.put("port", serverPort);
         ret.put("token", serverToken);
         ret.put("baseUrl", serverPort > 0 ? "http://127.0.0.1:" + serverPort : "");
+        ret.put("lanIp", lanIp);
+        ret.put("lanBaseUrl", (serverPort > 0 && !lanIp.isEmpty()) ? ("http://" + lanIp + ":" + serverPort) : "");
         call.resolve(ret);
     }
 
@@ -1086,6 +1118,341 @@ public class OfflineMusicPlugin extends Plugin {
             }
         }
         return dlAdded;
+    }
+
+    // ---------------- Native DLNA / UPnP SSDP Discovery & SOAP Control ----------------
+
+    private boolean isPrivateLanHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String[] parts = host.split("\\\\.");
+        if (parts.length != 4) return false;
+        try {
+            int a = Integer.parseInt(parts[0]);
+            int b = Integer.parseInt(parts[1]);
+            if (a == 10) return true;
+            if (a == 172 && b >= 16 && b <= 31) return true;
+            if (a == 192 && b == 168) return true;
+        } catch (NumberFormatException ignored) {}
+        return false;
+    }
+
+    private String readHttpText(String urlStr) throws IOException {
+        URL url = new URL(urlStr);
+        if (!"http".equalsIgnoreCase(url.getProtocol()) || !isPrivateLanHost(url.getHost())) {
+            throw new IOException("Invalid LAN URL");
+        }
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(2500);
+        conn.setReadTimeout(2500);
+        int status = conn.getResponseCode();
+        if (status < 200 || status >= 300) {
+            conn.disconnect();
+            throw new IOException("HTTP " + status);
+        }
+        try (InputStream in = conn.getInputStream();
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toString("UTF-8");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private String extractXmlTagValue(String xml, String tag) {
+        if (xml == null) return "";
+        Pattern p = Pattern.compile("<(?:[a-zA-Z0-9_-]+:)?" + tag + "[^>]*>([\\\\s\\\\S]*?)</(?:[a-zA-Z0-9_-]+:)?" + tag + ">", Pattern.CASE_INSENSITIVE);
+        Matcher m = p.matcher(xml);
+        if (!m.find()) return "";
+        return m.group(1)
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+            .trim();
+    }
+
+    private String extractServiceControlUrl(String xml, String serviceKeyword, String baseUrl) {
+        Pattern p = Pattern.compile("<service[^>]*>([\\\\s\\\\S]*?)</service>", Pattern.CASE_INSENSITIVE);
+        Matcher m = p.matcher(xml);
+        while (m.find()) {
+            String block = m.group(1);
+            String serviceType = extractXmlTagValue(block, "serviceType");
+            if (serviceType.toLowerCase(Locale.ROOT).contains(serviceKeyword.toLowerCase(Locale.ROOT))) {
+                String ctrl = extractXmlTagValue(block, "controlURL");
+                if (!ctrl.isEmpty()) {
+                    try {
+                        return new URL(new URL(baseUrl), ctrl).toString();
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+        return "";
+    }
+
+    private JSObject fetchAndParseDlnaDevice(String locationUrl) {
+        try {
+            URL loc = new URL(locationUrl);
+            if (!"http".equalsIgnoreCase(loc.getProtocol()) || !isPrivateLanHost(loc.getHost())) {
+                return null;
+            }
+            String xml = readHttpText(locationUrl);
+            String urlBase = extractXmlTagValue(xml, "URLBase");
+            if (urlBase.isEmpty()) {
+                urlBase = loc.getProtocol() + "://" + loc.getAuthority();
+            }
+            String avCtrl = extractServiceControlUrl(xml, "AVTransport", urlBase);
+            if (avCtrl.isEmpty()) return null;
+            URL avUrl = new URL(avCtrl);
+            if (!isPrivateLanHost(avUrl.getHost())) return null;
+
+            String renCtrl = extractServiceControlUrl(xml, "RenderingControl", urlBase);
+            String friendlyName = extractXmlTagValue(xml, "friendlyName");
+            if (friendlyName.isEmpty()) friendlyName = "DLNA Renderer (" + loc.getHost() + ")";
+
+            JSObject dev = new JSObject();
+            dev.put("id", loc.getHost() + ":" + avCtrl);
+            dev.put("friendlyName", friendlyName);
+            dev.put("manufacturer", extractXmlTagValue(xml, "manufacturer"));
+            dev.put("modelName", extractXmlTagValue(xml, "modelName"));
+            dev.put("locationUrl", locationUrl);
+            dev.put("host", loc.getHost());
+            dev.put("avTransportControlUrl", avCtrl);
+            if (!renCtrl.isEmpty()) {
+                dev.put("renderingControlUrl", renCtrl);
+            }
+            return dev;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void discoverDlnaDevices(PluginCall call) {
+        new Thread(() -> {
+            WifiManager.MulticastLock multicastLock = null;
+            DatagramSocket socket = null;
+            try {
+                WifiManager wifi = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi != null) {
+                    multicastLock = wifi.createMulticastLock("tnhac_ssdp");
+                    multicastLock.setReferenceCounted(true);
+                    multicastLock.acquire();
+                }
+
+                socket = new DatagramSocket();
+                socket.setSoTimeout(400);
+                InetAddress group = InetAddress.getByName("239.255.255.250");
+                String[] targets = new String[] {
+                    "urn:schemas-upnp-org:service:AVTransport:1",
+                    "urn:schemas-upnp-org:device:MediaRenderer:1"
+                };
+                for (String st : targets) {
+                    String req = "M-SEARCH * HTTP/1.1\\r\\n"
+                        + "HOST: 239.255.255.250:1900\\r\\n"
+                        + "MAN: \\"ssdp:discover\\"\\r\\n"
+                        + "MX: 2\\r\\n"
+                        + "ST: " + st + "\\r\\n\\r\\n";
+                    byte[] data = req.getBytes("UTF-8");
+                    DatagramPacket packet = new DatagramPacket(data, data.length, group, 1900);
+                    socket.send(packet);
+                }
+
+                Set<String> locations = new LinkedHashSet<>();
+                long deadline = System.currentTimeMillis() + 2200;
+                byte[] buf = new byte[4096];
+                Pattern locPattern = Pattern.compile("^LOCATION:\\\\s*(.+)$", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+                while (System.currentTimeMillis() < deadline) {
+                    DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                    try {
+                        socket.receive(resp);
+                        String text = new String(resp.getData(), 0, resp.getLength(), "UTF-8");
+                        Matcher m = locPattern.matcher(text);
+                        if (m.find()) {
+                            locations.add(m.group(1).trim());
+                        }
+                    } catch (SocketTimeoutException ignored) {}
+                }
+
+                JSArray devices = new JSArray();
+                Set<String> seenIds = new HashSet<>();
+                for (String loc : locations) {
+                    JSObject dev = fetchAndParseDlnaDevice(loc);
+                    if (dev != null) {
+                        String id = dev.getString("id");
+                        if (id != null && !seenIds.contains(id)) {
+                            seenIds.add(id);
+                            devices.put(dev);
+                        }
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("devices", devices);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Không thể quét thiết bị DLNA/UPnP: " + e.getMessage());
+            } finally {
+                if (socket != null) {
+                    try { socket.close(); } catch (Exception ignored) {}
+                }
+                if (multicastLock != null && multicastLock.isHeld()) {
+                    try { multicastLock.release(); } catch (Exception ignored) {}
+                }
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void probeDlnaDevice(PluginCall call) {
+        String address = call.getString("address", "").trim();
+        if (address.isEmpty()) {
+            call.reject("Vui lòng nhập địa chỉ IP hoặc URL thiết bị DLNA.");
+            return;
+        }
+        new Thread(() -> {
+            List<String> candidates = new ArrayList<>();
+            if (address.startsWith("http://") || address.startsWith("https://")) {
+                candidates.add(address);
+            } else if (address.contains(":")) {
+                candidates.add("http://" + address + "/description.xml");
+                candidates.add("http://" + address + "/dmr/description.xml");
+                candidates.add("http://" + address + "/DeviceDescription.xml");
+                candidates.add("http://" + address + "/");
+            } else {
+                candidates.add("http://" + address + ":49152/description.xml");
+                candidates.add("http://" + address + ":8200/rootDesc.xml");
+                candidates.add("http://" + address + ":1400/xml/device_description.xml");
+                candidates.add("http://" + address + ":9197/dmr");
+                candidates.add("http://" + address + ":38400/description.xml");
+                candidates.add("http://" + address + ":8060/");
+            }
+
+            for (String url : candidates) {
+                JSObject dev = fetchAndParseDlnaDevice(url);
+                if (dev != null) {
+                    call.resolve(new JSObject().put("device", dev));
+                    return;
+                }
+            }
+            call.reject("Không tìm thấy dịch vụ DLNA/UPnP AVTransport tại địa chỉ này.");
+        }).start();
+    }
+
+    private String escapeXmlText(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\\"", "&quot;")
+            .replace("'", "&apos;");
+    }
+
+    private void sendSoapAction(String controlUrl, String serviceUrn, String action, String innerBody) throws IOException {
+        URL url = new URL(controlUrl);
+        if (!"http".equalsIgnoreCase(url.getProtocol()) || !isPrivateLanHost(url.getHost())) {
+            throw new IOException("Control URL must be on LAN");
+        }
+        String envelope = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>"
+            + "<s:Envelope xmlns:s=\\"http://schemas.xmlsoap.org/soap/envelope/\\" s:encodingStyle=\\"http://schemas.xmlsoap.org/soap/encoding/\\">"
+            + "<s:Body><u:" + action + " xmlns:u=\\"" + serviceUrn + "\\">" + innerBody + "</u:" + action + "></s:Body>"
+            + "</s:Envelope>";
+        byte[] payload = envelope.getBytes("UTF-8");
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(4000);
+        conn.setReadTimeout(5000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "text/xml; charset=\\"utf-8\\"");
+        conn.setRequestProperty("SOAPACTION", "\\"" + serviceUrn + "#" + action + "\\"");
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(payload);
+        }
+        int status = conn.getResponseCode();
+        conn.disconnect();
+        if (status < 200 || status >= 300) {
+            throw new IOException("DLNA SOAP " + action + " HTTP " + status);
+        }
+    }
+
+    @PluginMethod
+    public void dlnaPlayMedia(PluginCall call) {
+        String avUrl = call.getString("avTransportControlUrl", "");
+        String audioUrl = call.getString("audioUrl", "");
+        String title = call.getString("title", "TNhac");
+        String artist = call.getString("artist", "TNhac");
+        String album = call.getString("album", "TNhac");
+        String coverUrl = call.getString("coverUrl", "");
+        String mimeType = call.getString("mimeType", "audio/mpeg");
+
+        if (avUrl.isEmpty() || audioUrl.isEmpty()) {
+            call.reject("Thiếu thông tin thiết bị DLNA hoặc đường dẫn nhạc.");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                String didl = "<DIDL-Lite xmlns=\\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\\" xmlns:dc=\\"http://purl.org/dc/elements/1.1/\\" xmlns:upnp=\\"urn:schemas-upnp-org:metadata-1-0/upnp/\\">"
+                    + "<item id=\\"tnhac-0\\" parentID=\\"-1\\" restricted=\\"1\\">"
+                    + "<dc:title>" + escapeXmlText(title) + "</dc:title>"
+                    + "<upnp:artist>" + escapeXmlText(artist) + "</upnp:artist>"
+                    + "<upnp:album>" + escapeXmlText(album) + "</upnp:album>"
+                    + (coverUrl.isEmpty() ? "" : "<upnp:albumArtURI>" + escapeXmlText(coverUrl) + "</upnp:albumArtURI>")
+                    + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+                    + "<res protocolInfo=\\"http-get:*:" + escapeXmlText(mimeType) + ":*\\">" + escapeXmlText(audioUrl) + "</res>"
+                    + "</item></DIDL-Lite>";
+
+                sendSoapAction(
+                    avUrl,
+                    "urn:schemas-upnp-org:service:AVTransport:1",
+                    "SetAVTransportURI",
+                    "<InstanceID>0</InstanceID><CurrentURI>" + escapeXmlText(audioUrl) + "</CurrentURI><CurrentURIMetaData>" + escapeXmlText(didl) + "</CurrentURIMetaData>"
+                );
+                sendSoapAction(
+                    avUrl,
+                    "urn:schemas-upnp-org:service:AVTransport:1",
+                    "Play",
+                    "<InstanceID>0</InstanceID><Speed>1</Speed>"
+                );
+                call.resolve(new JSObject().put("ok", true));
+            } catch (Exception e) {
+                call.reject("Không thể phát tới thiết bị DLNA: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void dlnaControl(PluginCall call) {
+        String action = call.getString("action", "");
+        String avUrl = call.getString("avTransportControlUrl", "");
+        String renUrl = call.getString("renderingControlUrl", "");
+        int volume = call.getInt("volume", 85);
+
+        new Thread(() -> {
+            try {
+                if ("play".equals(action)) {
+                    sendSoapAction(avUrl, "urn:schemas-upnp-org:service:AVTransport:1", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+                } else if ("pause".equals(action)) {
+                    sendSoapAction(avUrl, "urn:schemas-upnp-org:service:AVTransport:1", "Pause", "<InstanceID>0</InstanceID>");
+                } else if ("stop".equals(action)) {
+                    sendSoapAction(avUrl, "urn:schemas-upnp-org:service:AVTransport:1", "Stop", "<InstanceID>0</InstanceID>");
+                } else if ("setVolume".equals(action) && !renUrl.isEmpty()) {
+                    int clamped = Math.max(0, Math.min(100, volume));
+                    sendSoapAction(renUrl, "urn:schemas-upnp-org:service:RenderingControl:1", "SetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>" + clamped + "</DesiredVolume>");
+                } else {
+                    call.reject("Thao tác DLNA không hợp lệ.");
+                    return;
+                }
+                call.resolve(new JSObject().put("ok", true));
+            } catch (Exception e) {
+                call.reject("Điều khiển DLNA thất bại: " + e.getMessage());
+            }
+        }).start();
     }
 }
 `;
