@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type { Track } from '../src/types/music.ts';
+import type { OnlineStorageStats, Track } from '../src/types/music.ts';
+import { fixMojibakeText } from './metadata.ts';
 
 export interface B2Credentials {
   keyId: string;
@@ -33,7 +34,34 @@ const AUDIO_EXTENSIONS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'we
 const CATALOG_MANIFEST_FILE = '._ttpod_catalog.json';
 
 let cachedSession: B2AuthSession | null = null;
-let b2DownloadCapExceededUntil = 0;
+const inFlightAuth = new Map<string, Promise<B2AuthSession>>();
+
+export class B2HttpError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'B2HttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function parseB2ErrorSummary(rawBody: string): { code: string; detail: string } {
+  try {
+    const parsed = JSON.parse(rawBody) as { code?: string; message?: string };
+    return {
+      code: typeof parsed.code === 'string' ? parsed.code : '',
+      detail: typeof parsed.message === 'string' ? parsed.message : rawBody.replace(/\s+/g, ' ').trim(),
+    };
+  } catch {
+    return {
+      code: '',
+      detail: rawBody.replace(/\s+/g, ' ').trim(),
+    };
+  }
+}
 
 function hashConfig(creds: B2Credentials): string {
   return crypto
@@ -44,19 +72,7 @@ function hashConfig(creds: B2Credentials): string {
 
 export function clearB2SessionCache(): void {
   cachedSession = null;
-  b2DownloadCapExceededUntil = 0;
-}
-
-export function isB2DownloadCapCooldownActive(): boolean {
-  return Date.now() < b2DownloadCapExceededUntil;
-}
-
-export function markB2DownloadCapExceeded(durationMs = 10 * 60 * 1000): void {
-  b2DownloadCapExceededUntil = Date.now() + durationMs;
-}
-
-export function clearB2DownloadCapCooldown(): void {
-  b2DownloadCapExceededUntil = 0;
+  inFlightAuth.clear();
 }
 
 export function isAudioFileName(fileName: string): boolean {
@@ -75,7 +91,7 @@ export function encodeB2Path(fileName: string): string {
 
 export async function authorizeB2(creds: B2Credentials): Promise<B2AuthSession> {
   if (!creds.keyId || !creds.applicationKey) {
-    throw new Error('Thiếu Backblaze Key ID hoặc Application Key.');
+    throw new B2HttpError(400, 'missing_credentials', 'Thiếu Backblaze Key ID hoặc Application Key.');
   }
 
   const configHash = hashConfig(creds);
@@ -83,48 +99,71 @@ export async function authorizeB2(creds: B2Credentials): Promise<B2AuthSession> 
     return cachedSession;
   }
 
-  const basicAuth = Buffer.from(`${creds.keyId}:${creds.applicationKey}`, 'utf8').toString('base64');
-  const res = await fetch('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
-    method: 'GET',
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-    },
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Xác thực Backblaze B2 thất bại (${res.status}): ${errText}`);
+  const existingPromise = inFlightAuth.get(configHash);
+  if (existingPromise) {
+    return existingPromise;
   }
 
-  const data = (await res.json()) as {
-    accountId: string;
-    authorizationToken: string;
-    apiUrl: string;
-    downloadUrl: string;
-    allowed?: {
-      bucketId?: string;
-      bucketName?: string;
+  const authPromise = (async (): Promise<B2AuthSession> => {
+    const basicAuth = Buffer.from(`${creds.keyId}:${creds.applicationKey}`, 'utf8').toString('base64');
+    const res = await fetch('https://api.backblazeb2.com/b2api/v2/b2_authorize_account', {
+      method: 'GET',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+      },
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const { code, detail } = parseB2ErrorSummary(errText);
+      const hint =
+        res.status === 401
+          ? 'Key ID hoặc Application Key Backblaze B2 không hợp lệ hoặc đã bị thu hồi.'
+          : detail || `Mã lỗi HTTP ${res.status}`;
+      throw new B2HttpError(
+        res.status,
+        code || (res.status === 401 ? 'unauthorized' : 'b2_auth_failed'),
+        `Xác thực Backblaze B2 thất bại (${res.status}): ${hint}`
+      );
+    }
+
+    const data = (await res.json()) as {
+      accountId: string;
+      authorizationToken: string;
+      apiUrl: string;
+      downloadUrl: string;
+      allowed?: {
+        bucketId?: string;
+        bucketName?: string;
+      };
     };
-  };
 
-  cachedSession = {
-    accountId: data.accountId,
-    authorizationToken: data.authorizationToken,
-    apiUrl: data.apiUrl,
-    downloadUrl: data.downloadUrl,
-    allowedBucketId: data.allowed?.bucketId,
-    allowedBucketName: data.allowed?.bucketName,
-    expiresAt: Date.now() + 10 * 60 * 60 * 1000, // 10 hours
-    configHash,
-  };
+    cachedSession = {
+      accountId: data.accountId,
+      authorizationToken: data.authorizationToken,
+      apiUrl: data.apiUrl,
+      downloadUrl: data.downloadUrl,
+      allowedBucketId: data.allowed?.bucketId,
+      allowedBucketName: data.allowed?.bucketName,
+      expiresAt: Date.now() + 10 * 60 * 60 * 1000, // 10 hours
+      configHash,
+    };
 
-  return cachedSession;
+    return cachedSession;
+  })();
+
+  inFlightAuth.set(configHash, authPromise);
+  try {
+    return await authPromise;
+  } finally {
+    inFlightAuth.delete(configHash);
+  }
 }
 
 export async function resolveBucketInfo(
   creds: B2Credentials
 ): Promise<{ session: B2AuthSession; bucketId: string; bucketName: string }> {
-  const session = await authorizeB2(creds);
+  let session = await authorizeB2(creds);
 
   let bucketId = creds.bucketId || session.allowedBucketId || '';
   let bucketName = creds.bucketName || session.allowedBucketName || '';
@@ -133,7 +172,7 @@ export async function resolveBucketInfo(
     return { session, bucketId, bucketName };
   }
 
-  const res = await fetch(`${session.apiUrl}/b2api/v2/b2_list_buckets`, {
+  let res = await fetch(`${session.apiUrl}/b2api/v2/b2_list_buckets`, {
     method: 'POST',
     headers: {
       Authorization: session.authorizationToken,
@@ -146,12 +185,34 @@ export async function resolveBucketInfo(
     }),
   });
 
+  if (res.status === 401) {
+    clearB2SessionCache();
+    session = await authorizeB2(creds);
+    res = await fetch(`${session.apiUrl}/b2api/v2/b2_list_buckets`, {
+      method: 'POST',
+      headers: {
+        Authorization: session.authorizationToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        accountId: session.accountId,
+        ...(bucketId ? { bucketId } : {}),
+        ...(bucketName ? { bucketName } : {}),
+      }),
+    });
+  }
+
   if (!res.ok) {
-    const errText = await res.text();
+    const errText = await res.text().catch(() => '');
     if (bucketId) {
       return { session, bucketId, bucketName: bucketName || 'b2-bucket' };
     }
-    throw new Error(`Không thể truy vấn Bucket Backblaze B2 (${res.status}): ${errText}`);
+    const { code, detail } = parseB2ErrorSummary(errText);
+    throw new B2HttpError(
+      res.status,
+      code || 'b2_bucket_error',
+      `Không thể truy vấn Bucket Backblaze B2 (${res.status}): ${detail || 'Lỗi truy vấn bucket'}`
+    );
   }
 
   const data = (await res.json()) as {
@@ -163,7 +224,7 @@ export async function resolveBucketInfo(
     data.buckets[0];
 
   if (!matched) {
-    throw new Error('Không tìm thấy Bucket nào trên tài khoản Backblaze B2.');
+    throw new B2HttpError(404, 'bucket_not_found', 'Không tìm thấy Bucket nào trên tài khoản Backblaze B2.');
   }
 
   return {
@@ -354,13 +415,7 @@ export async function deleteB2FileAllVersions(
 
     if (!delRes.ok) {
       const errText = await delRes.text();
-      const alreadyGone =
-        delRes.status === 404 ||
-        errText.includes('file_not_present') ||
-        errText.includes('not_found');
-      if (!alreadyGone) {
-        throw new Error(`Không thể xóa tệp trên Backblaze B2 (${delRes.status}): ${errText}`);
-      }
+      throw new Error(`Không thể xóa tệp trên Backblaze B2 (${delRes.status}): ${errText}`);
     }
   }
 }
@@ -371,7 +426,6 @@ export async function renameB2File(
     sourceFileId: string;
     oldFileName: string;
     newFileName: string;
-    contentType?: string;
     fileInfo?: Record<string, string>;
   }
 ): Promise<B2FileEntry> {
@@ -388,12 +442,7 @@ export async function renameB2File(
       destinationBucketId: bucketId,
       fileName: params.newFileName,
       metadataDirective: params.fileInfo ? 'REPLACE' : 'COPY',
-      ...(params.fileInfo
-        ? {
-            contentType: params.contentType || 'b2/x-auto',
-            fileInfo: params.fileInfo,
-          }
-        : {}),
+      ...(params.fileInfo ? { fileInfo: params.fileInfo } : {}),
     }),
   });
 
@@ -414,82 +463,29 @@ export async function renameB2File(
   return copied;
 }
 
-export interface B2ParsedError {
-  code: string;
-  message: string;
-  rawText: string;
-}
-
-export async function parseB2ErrorBody(res: globalThis.Response): Promise<B2ParsedError> {
-  try {
-    const rawText = await res.text();
-    if (!rawText) {
-      return { code: '', message: '', rawText: '' };
-    }
-    try {
-      const json = JSON.parse(rawText) as { code?: unknown; message?: unknown };
-      return {
-        code: typeof json.code === 'string' ? json.code : '',
-        message: typeof json.message === 'string' ? json.message : '',
-        rawText,
-      };
-    } catch {
-      return { code: '', message: '', rawText };
-    }
-  } catch {
-    return { code: '', message: '', rawText: '' };
-  }
-}
-
-export function formatB2DownloadError(
-  status: number,
-  parsed: B2ParsedError
-): { httpStatus: number; code: string; error: string } {
-  if (parsed.code === 'download_cap_exceeded') {
-    markB2DownloadCapExceeded();
+export function formatB2DownloadError(status: number, bodyText = ''): { code: string; message: string } {
+  const lower = bodyText.toLowerCase();
+  if (status === 403 && (lower.includes('download_cap_exceeded') || lower.includes('cap_exceeded') || lower.includes('bandwidth'))) {
     return {
-      httpStatus: 403,
       code: 'download_cap_exceeded',
-      error:
-        'Backblaze B2 đã hết hạn mức tải xuống hôm nay (gói miễn phí giới hạn 1 GB băng thông hoặc 2.500 lượt tải Class B/ngày). Hãy vào Backblaze.com → Caps & Alerts để tăng hạn mức hoặc chờ qua ngày mới.',
+      message: 'Tài khoản Backblaze B2 đã chạm giới hạn băng thông tải xuống trong ngày (Daily Download Cap).',
     };
   }
-  if (
-    status === 401 ||
-    parsed.code === 'expired_auth_token' ||
-    parsed.code === 'bad_auth_token' ||
-    parsed.code === 'unauthorized'
-  ) {
+  if (status === 401 || lower.includes('bad_auth_token') || lower.includes('expired_auth_token')) {
     return {
-      httpStatus: 401,
-      code: parsed.code || 'unauthorized',
-      error:
-        'Phiên xác thực Backblaze B2 không hợp lệ hoặc Application Key thiếu quyền đọc tệp (readFiles). Hãy kiểm tra lại cấu hình trong Quản trị.',
+      code: 'unauthorized',
+      message: 'Phiên xác thực Backblaze B2 đã hết hạn hoặc khóa không hợp lệ.',
     };
   }
-  if (status === 404 || parsed.code === 'not_found' || parsed.code === 'file_not_present') {
+  if (status === 404 || lower.includes('not_found')) {
     return {
-      httpStatus: 404,
-      code: parsed.code || 'not_found',
-      error:
-        'Không tìm thấy tệp âm thanh trên Backblaze B2 (có thể tệp đã bị đổi tên hoặc xóa). Hãy bấm Cập nhật danh sách trong Quản trị.',
-    };
-  }
-  if (status === 403) {
-    return {
-      httpStatus: 403,
-      code: parsed.code || 'forbidden',
-      error: parsed.message
-        ? `Backblaze B2 từ chối tải tệp (${parsed.code || '403'}): ${parsed.message}`
-        : 'Backblaze B2 từ chối quyền tải tệp (403). Hãy kiểm tra quyền Application Key và hạn mức tài khoản.',
+      code: 'not_found',
+      message: 'Tệp âm thanh không còn tồn tại trên Bucket Backblaze B2.',
     };
   }
   return {
-    httpStatus: status >= 400 ? status : 502,
-    code: parsed.code || 'b2_error',
-    error: parsed.message
-      ? `Không thể tải luồng âm thanh từ Backblaze B2 (${status}${parsed.code ? ` - ${parsed.code}` : ''}): ${parsed.message}`
-      : `Không thể tải luồng âm thanh từ Backblaze B2 (HTTP ${status}).`,
+    code: `b2_http_${status}`,
+    message: `Không thể tải luồng âm thanh từ Backblaze B2 (mã ${status}).`,
   };
 }
 
@@ -497,16 +493,11 @@ export async function downloadB2FileStream(
   creds: B2Credentials,
   params: { fileId?: string; fileName: string; rangeHeader?: string }
 ): Promise<globalThis.Response> {
-  const performFetch = async (useFileNameFallback = false) => {
+  const runRequest = async () => {
     const { session, bucketName } = await resolveBucketInfo(creds);
-    const useById = Boolean(params.fileId) && !useFileNameFallback;
-    const url = useById
-      ? `${session.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(
-          params.fileId as string
-        )}`
-      : `${session.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodeB2Path(
-          params.fileName
-        )}`;
+    const url = params.fileId
+      ? `${session.downloadUrl}/b2api/v2/b2_download_file_by_id?fileId=${encodeURIComponent(params.fileId)}`
+      : `${session.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodeB2Path(params.fileName)}`;
 
     const headers: Record<string, string> = {
       Authorization: session.authorizationToken,
@@ -518,114 +509,26 @@ export async function downloadB2FileStream(
     return fetch(url, { method: 'GET', headers });
   };
 
-  let res = await performFetch(false);
-
-  // Retry once on 401 (stale/expired cached auth token)
+  let res = await runRequest();
   if (res.status === 401) {
-    await res.body?.cancel().catch(() => {});
     clearB2SessionCache();
-    res = await performFetch(false);
+    res = await runRequest();
   }
-
-  // Retry once by fileName if fileId returned 404 (e.g. re-uploaded file with newer fileId)
-  if (res.status === 404 && params.fileId && params.fileName) {
-    await res.body?.cancel().catch(() => {});
-    res = await performFetch(true);
-  }
-
-  if (res.ok || res.status === 206) {
-    clearB2DownloadCapCooldown();
-  }
-
   return res;
 }
 
-export async function testB2DownloadCapability(
-  creds: B2Credentials,
-  sampleTrack?: { fileId?: string; fileName: string }
-): Promise<{ ok: boolean; code?: string; error?: string }> {
-  if (!sampleTrack?.fileName) {
-    return { ok: true };
-  }
-  try {
-    const res = await downloadB2FileStream(creds, {
-      fileId: sampleTrack.fileId,
-      fileName: sampleTrack.fileName,
-      rangeHeader: 'bytes=0-0',
-    });
-    if (res.ok || res.status === 206) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: true };
-    }
-    const parsed = await parseB2ErrorBody(res);
-    const formatted = formatB2DownloadError(res.status, parsed);
-    return { ok: false, code: formatted.code, error: formatted.error };
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'network_error',
-      error: err instanceof Error ? err.message : 'Không thể kiểm tra luồng tải từ Backblaze B2.',
-    };
-  }
-}
-
-export async function pruneB2FileOldVersions(
-  creds: B2Credentials,
-  fileName: string,
-  keepFileId?: string
-): Promise<void> {
-  const { session, bucketId } = await resolveBucketInfo(creds);
-  let startFileName: string | null = fileName;
-  let startFileId: string | null = null;
-  let keptNewestUpload = Boolean(keepFileId);
-
-  for (let page = 0; page < 20; page += 1) {
-    const versionsRes = await fetch(`${session.apiUrl}/b2api/v2/b2_list_file_versions`, {
-      method: 'POST',
-      headers: {
-        Authorization: session.authorizationToken,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        bucketId,
-        startFileName,
-        ...(startFileId ? { startFileId } : {}),
-        prefix: fileName,
-        maxFileCount: 100,
-      }),
-    });
-
-    if (!versionsRes.ok) break;
-    const data = (await versionsRes.json()) as {
-      files?: Array<{ fileId: string; fileName: string; action?: string }>;
-      nextFileName?: string | null;
-      nextFileId?: string | null;
-    };
-
-    for (const entry of data.files || []) {
-      if (entry.fileName !== fileName) continue;
-      if (keepFileId && entry.fileId === keepFileId) continue;
-      if (!keepFileId && !keptNewestUpload && (!entry.action || entry.action === 'upload')) {
-        keptNewestUpload = true;
-        continue;
-      }
-      await fetch(`${session.apiUrl}/b2api/v2/b2_delete_file_version`, {
-        method: 'POST',
-        headers: {
-          Authorization: session.authorizationToken,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          fileId: entry.fileId,
-          fileName: entry.fileName,
-        }),
-      }).catch(() => {});
-    }
-
-    if (!data.nextFileName || data.nextFileName !== fileName) break;
-    startFileName = data.nextFileName;
-    startFileId = data.nextFileId || null;
-  }
+export function getB2StorageStats(tracks: Track[], bucketName?: string): OnlineStorageStats {
+  const b2Tracks = tracks.filter((t) => t.source === 'b2');
+  const usedBytes = b2Tracks.reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
+  const quotaGb = Number(process.env.B2_QUOTA_GB || 10);
+  const quotaBytes = Math.max(1, quotaGb) * 1024 * 1024 * 1024;
+  return {
+    usedBytes,
+    quotaBytes,
+    remainingBytes: Math.max(0, quotaBytes - usedBytes),
+    trackCount: b2Tracks.length,
+    bucketName,
+  };
 }
 
 export async function pushCatalogManifestToB2(creds: B2Credentials, tracks: Track[]): Promise<void> {
@@ -634,12 +537,11 @@ export async function pushCatalogManifestToB2(creds: B2Credentials, tracks: Trac
     JSON.stringify({ updatedAt: new Date().toISOString(), tracks: b2Tracks }, null, 2),
     'utf8'
   );
-  const uploaded = await uploadFileToB2(creds, {
+  await uploadFileToB2(creds, {
     fileName: CATALOG_MANIFEST_FILE,
     buffer: payload,
     contentType: 'application/json',
   });
-  await pruneB2FileOldVersions(creds, CATALOG_MANIFEST_FILE, uploaded.fileId).catch(() => {});
 }
 
 export async function fetchCatalogManifestFromB2(creds: B2Credentials): Promise<Track[] | null> {
@@ -647,14 +549,20 @@ export async function fetchCatalogManifestFromB2(creds: B2Credentials): Promise<
     const res = await downloadB2FileStream(creds, { fileName: CATALOG_MANIFEST_FILE });
     if (!res.ok) return null;
     const json = (await res.json()) as { tracks?: Track[] };
-    return Array.isArray(json.tracks) ? json.tracks : null;
+    if (!Array.isArray(json.tracks)) return null;
+    return json.tracks.map((t) => ({
+      ...t,
+      title: fixMojibakeText(t.title) || t.title,
+      artist: fixMojibakeText(t.artist) || t.artist,
+      album: fixMojibakeText(t.album) || t.album,
+    }));
   } catch {
     return null;
   }
 }
 
 export function parseTrackTitleAndArtist(fileName: string): { title: string; artist: string } {
-  const baseName = (fileName.split('/').pop() || fileName).replace(/\.[^.]+$/, '');
+  const baseName = fixMojibakeText((fileName.split('/').pop() || fileName).replace(/\.[^.]+$/, ''));
   const parts = baseName.split(' - ');
   if (parts.length >= 2) {
     return {

@@ -4,87 +4,43 @@ import path from 'node:path';
 
 const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
-const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const javaPackagePath = path.join(
+  androidDir,
+  'app',
+  'src',
+  'main',
+  'java',
+  'com',
+  'tnhac',
+  'player'
+);
 
-function run(cmd) {
-  console.log(`> ${cmd}`);
-  execSync(cmd, { stdio: 'inherit', cwd: rootDir });
-}
-
-if (!fs.existsSync(androidDir)) {
-  run('npx cap add android');
-}
-
-run('npx cap sync android');
-
-// Ensure AndroidManifest.xml has required permissions for background playback, Cast, and local music scanning
-const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
-if (fs.existsSync(manifestPath)) {
-  let manifest = fs.readFileSync(manifestPath, 'utf8');
-  const requiredPermissions = [
-    '<uses-permission android:name="android.permission.INTERNET" />',
-    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
-    '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
-    '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
-    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
-    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
-    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
-    '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
-    '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
-  ];
-
-  const missing = requiredPermissions.filter((perm) => {
-    const nameMatch = /android:name="([^"]+)"/.exec(perm);
-    return nameMatch && !manifest.includes(nameMatch[1]);
-  });
-
-  if (missing.length > 0) {
-    manifest = manifest.replace(
-      '<application',
-      `    ${missing.join('\n    ')}\n\n    <application`
-    );
-  }
-
-  if (!manifest.includes('android:usesCleartextTraffic')) {
-    manifest = manifest.replace(
-      '<application',
-      '<application\n        android:usesCleartextTraffic="true"'
-    );
-  }
-
-  if (!manifest.includes('android:requestLegacyExternalStorage')) {
-    manifest = manifest.replace(
-      '<application',
-      '<application\n        android:requestLegacyExternalStorage="true"'
-    );
-  }
-
-  fs.writeFileSync(manifestPath, manifest, 'utf8');
-}
-
-// Install native OfflineMusic Capacitor plugin & enable automatic media playback in MainActivity
-const javaPkgDir = path.join(androidDir, 'app', 'src', 'main', 'java', 'com', 'tnhac', 'player');
-fs.mkdirSync(javaPkgDir, { recursive: true });
-
-const offlineMusicPluginJava = `package com.tnhac.player;
+const OFFLINE_MUSIC_PLUGIN_JAVA = `package com.tnhac.player;
 
 import android.Manifest;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentUris;
-import android.content.Intent;
-import android.content.res.AssetFileDescriptor;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
-import android.media.MediaScannerConnection;
+import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
-import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.util.Size;
+
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
+import androidx.documentfile.provider.DocumentFile;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -95,1429 +51,1579 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-import java.io.BufferedReader;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.io.RandomAccessFile;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
-import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import javax.xml.parsers.DocumentBuilderFactory;
 
 @CapacitorPlugin(
     name = "OfflineMusic",
     permissions = {
-        @Permission(strings = { Manifest.permission.READ_MEDIA_AUDIO }, alias = "audioMedia"),
-        @Permission(strings = { Manifest.permission.READ_EXTERNAL_STORAGE }, alias = "legacyStorage")
+        @Permission(
+            alias = "audio",
+            strings = { Manifest.permission.READ_MEDIA_AUDIO }
+        ),
+        @Permission(
+            alias = "storage",
+            strings = { Manifest.permission.READ_EXTERNAL_STORAGE }
+        )
     }
 )
 public class OfflineMusicPlugin extends Plugin {
+    private static final int DISCOVERY_PORT = 38471;
+    private static final String DISCOVER_TOKEN = "TNHAC_SYNC_DISCOVER";
+    private static final Set<String> AUDIO_EXTS = new HashSet<>();
+    static {
+        Collections.addAll(AUDIO_EXTS, "mp3", "flac", "wav", "ogg", "m4a", "aac", "webm", "opus");
+    }
 
-    private static final Set<String> AUDIO_EXTS = new HashSet<>(
-        Arrays.asList("mp3", "flac", "wav", "ogg", "m4a", "aac", "webm", "opus")
-    );
-
-    private static final Set<String> IGNORED_DIRS = new HashSet<>(
-        Arrays.asList("android", ".thumbnails", ".trash", ".git")
-    );
-
-    private ServerSocket serverSocket;
-    private int serverPort = 0;
-    private final String serverToken = UUID.randomUUID().toString().replace("-", "");
-    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private ServerSocket httpServerSocket;
+    private int httpPort = 0;
     private volatile boolean serverRunning = false;
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+
+    // Whitelisted content URIs exposed by /local and /cover
+    private final Map<String, Uri> allowedContentUris = new ConcurrentHashMap<>();
+    private final Map<String, String> trackMimeByUri = new ConcurrentHashMap<>();
+
+    // Built-in Wi-Fi LAN Sync Room state (Zero external server required)
+    private final Object syncLock = new Object();
+    private volatile boolean lanRoomActive = false;
+    private String lanRoomCode = "";
+    private String lanHostName = "";
+    private JSONObject lanRoomState = new JSONObject();
+    private final Map<String, JSONObject> lanPeers = new LinkedHashMap<>();
+    private final List<JSONObject> lanEvents = new ArrayList<>();
+    private final AtomicLong lanEventSeq = new AtomicLong(0);
+    private DatagramSocket discoveryResponderSocket;
 
     @Override
     public void load() {
         super.load();
-        ensureLocalServerStarted();
+        startLocalHttpServer();
     }
 
     @Override
     protected void handleOnDestroy() {
+        stopLanSyncRoomInternal();
         serverRunning = false;
-        if (serverSocket != null) {
+        if (httpServerSocket != null) {
             try {
-                serverSocket.close();
+                httpServerSocket.close();
             } catch (IOException ignored) {}
         }
         executor.shutdownNow();
         super.handleOnDestroy();
     }
 
-    private synchronized void ensureLocalServerStarted() {
-        if (serverRunning && serverPort > 0 && serverSocket != null && !serverSocket.isClosed()) {
-            return;
-        }
+    private synchronized void startLocalHttpServer() {
+        if (serverRunning && httpPort > 0) return;
         try {
-            serverSocket = new ServerSocket(0, 50, InetAddress.getByName("0.0.0.0"));
-            serverPort = serverSocket.getLocalPort();
+            httpServerSocket = new ServerSocket(0, 64, InetAddress.getByName("0.0.0.0"));
+            httpPort = httpServerSocket.getLocalPort();
             serverRunning = true;
-            Thread acceptThread = new Thread(() -> {
-                while (serverRunning && serverSocket != null && !serverSocket.isClosed()) {
+            executor.submit(() -> {
+                while (serverRunning && httpServerSocket != null && !httpServerSocket.isClosed()) {
                     try {
-                        Socket client = serverSocket.accept();
-                        executor.execute(() -> handleHttpClient(client));
+                        Socket client = httpServerSocket.accept();
+                        executor.submit(() -> handleHttpClient(client));
                     } catch (IOException ignored) {
                         if (!serverRunning) break;
                     }
                 }
-            }, "TNhac-LocalAudioProxy");
-            acceptThread.setDaemon(true);
-            acceptThread.start();
-        } catch (IOException ignored) {
-            serverRunning = false;
-            serverPort = 0;
+            });
+        } catch (IOException e) {
+            httpPort = 0;
         }
     }
 
-    private String getLocalWifiIpv4() {
+    private String getDeviceRealName() {
         try {
-            for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (nif.isLoopback() || !nif.isUp()) continue;
-                for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
+            ContentResolver cr = getContext().getContentResolver();
+            String devName = Settings.Global.getString(cr, "device_name");
+            if (devName != null && !devName.trim().isEmpty()) {
+                return devName.trim();
+            }
+            String btName = Settings.Secure.getString(cr, "bluetooth_name");
+            if (btName != null && !btName.trim().isEmpty()) {
+                return btName.trim();
+            }
+        } catch (Exception ignored) {}
+
+        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "Android";
+        if (!manufacturer.isEmpty() && !model.toLowerCase(Locale.ROOT).startsWith(manufacturer.toLowerCase(Locale.ROOT))) {
+            String cap = manufacturer.substring(0, 1).toUpperCase(Locale.ROOT) + manufacturer.substring(1);
+            return cap + " " + model;
+        }
+        return model;
+    }
+
+    private String getLanIpv4Address() {
+        try {
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                WifiInfo info = wm.getConnectionInfo();
+                if (info != null) {
+                    int ipInt = info.getIpAddress();
+                    if (ipInt != 0) {
+                        return String.format(Locale.US, "%d.%d.%d.%d",
+                                (ipInt & 0xff), (ipInt >> 8 & 0xff), (ipInt >> 16 & 0xff), (ipInt >> 24 & 0xff));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
                         return addr.getHostAddress();
                     }
                 }
             }
         } catch (Exception ignored) {}
-        return "";
-    }
-
-    private String getNativeDeviceName() {
-        try {
-            String globalName = Settings.Global.getString(getContext().getContentResolver(), "device_name");
-            if (globalName != null && !globalName.trim().isEmpty()) {
-                return globalName.trim();
-            }
-        } catch (Exception ignored) {}
-        try {
-            String btName = Settings.Secure.getString(getContext().getContentResolver(), "bluetooth_name");
-            if (btName != null && !btName.trim().isEmpty()) {
-                return btName.trim();
-            }
-        } catch (Exception ignored) {}
-        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
-        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
-        if (!model.isEmpty()) {
-            if (!manufacturer.isEmpty() && !model.toLowerCase(Locale.ROOT).startsWith(manufacturer.toLowerCase(Locale.ROOT))) {
-                String capMaker = manufacturer.substring(0, 1).toUpperCase(Locale.ROOT) + manufacturer.substring(1);
-                return capMaker + " " + model;
-            }
-            return model;
-        }
-        return "Android";
+        return "127.0.0.1";
     }
 
     @PluginMethod
     public void getServerInfo(PluginCall call) {
-        ensureLocalServerStarted();
-        String lanIp = getLocalWifiIpv4();
+        startLocalHttpServer();
+        String lanIp = getLanIpv4Address();
         JSObject ret = new JSObject();
-        ret.put("port", serverPort);
-        ret.put("token", serverToken);
-        ret.put("baseUrl", serverPort > 0 ? "http://127.0.0.1:" + serverPort : "");
+        ret.put("port", httpPort);
         ret.put("lanIp", lanIp);
-        ret.put("lanBaseUrl", (serverPort > 0 && !lanIp.isEmpty()) ? ("http://" + lanIp + ":" + serverPort) : "");
-        ret.put("deviceName", getNativeDeviceName());
+        ret.put("baseUrl", "http://127.0.0.1:" + httpPort);
+        ret.put("lanBaseUrl", "http://" + lanIp + ":" + httpPort);
+        ret.put("deviceName", getDeviceRealName());
+        call.resolve(ret);
+    }
+
+    private static String fixMojibake(String raw) {
+        if (raw == null) return "";
+        String clean = raw.replace("\\0", "").trim();
+        if (clean.isEmpty()) return "";
+        boolean hasTelltale = false;
+        for (int i = 0; i < clean.length(); i++) {
+            char ch = clean.charAt(i);
+            if (ch == 0x00C2 || ch == 0x00C3 || ch == 0x00C4 || ch == 0x00C5 || ch == 0x00E1 || ch == 0x00E2) {
+                hasTelltale = true;
+                break;
+            }
+        }
+        if (hasTelltale) {
+            try {
+                byte[] latin1 = clean.getBytes(StandardCharsets.ISO_8859_1);
+                String decoded = new String(latin1, StandardCharsets.UTF_8);
+                if (!decoded.contains("\\uFFFD")) {
+                    return decoded.trim();
+                }
+            } catch (Exception ignored) {}
+        }
+        return clean;
+    }
+
+    private static String normalizeAudioMime(String fileName, String rawMime) {
+        String lowerName = fileName != null ? fileName.toLowerCase(Locale.ROOT) : "";
+        String ext = "";
+        int dot = lowerName.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < lowerName.length()) {
+            ext = lowerName.substring(dot + 1);
+        }
+        switch (ext) {
+            case "mp3": return "audio/mpeg";
+            case "flac": return "audio/flac";
+            case "wav": return "audio/wav";
+            case "ogg": return "audio/ogg";
+            case "opus": return "audio/ogg";
+            case "m4a":
+            case "mp4": return "audio/mp4";
+            case "aac": return "audio/aac";
+            case "webm": return "audio/webm";
+            default: break;
+        }
+        if (rawMime != null) {
+            String m = rawMime.toLowerCase(Locale.ROOT);
+            if (m.contains("mp3") || m.contains("mpeg")) return "audio/mpeg";
+            if (m.contains("flac")) return "audio/flac";
+            if (m.contains("wav")) return "audio/wav";
+            if (m.contains("mp4") || m.contains("m4a")) return "audio/mp4";
+            if (m.contains("aac")) return "audio/aac";
+            if (m.contains("ogg") || m.contains("opus")) return "audio/ogg";
+            if (m.contains("webm")) return "audio/webm";
+            if (m.startsWith("audio/")) return m;
+        }
+        return "audio/mpeg";
+    }
+
+    private int[] extractAudioSpec(Uri uri, String fileName, long fileSize, double durationSec) {
+        // Returns [sampleRate, bitDepth, bitrateKbps, isLossless (0/1)]
+        int sampleRate = 0;
+        int bitDepth = 0;
+        int bitrateKbps = 0;
+        int isLossless = 0;
+        String lower = fileName != null ? fileName.toLowerCase(Locale.ROOT) : "";
+        String ext = "";
+        int dot = lower.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < lower.length()) ext = lower.substring(dot + 1);
+
+        int readSize = ("mp3".equals(ext) || "ogg".equals(ext) || "opus".equals(ext)) ? 4096 : 16384;
+        byte[] buf = new byte[readSize];
+        int readLen = 0;
+        int start = 0;
+        try (InputStream is = getContext().getContentResolver().openInputStream(uri)) {
+            if (is != null) {
+                byte[] hdr = new byte[10];
+                int hRead = 0;
+                while (hRead < 10) {
+                    int n = is.read(hdr, hRead, 10 - hRead);
+                    if (n <= 0) break;
+                    hRead += n;
+                }
+                if (hRead == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+                    long tagSize = ((hdr[6] & 0x7fL) << 21) | ((hdr[7] & 0x7fL) << 14) | ((hdr[8] & 0x7fL) << 7) | (hdr[9] & 0x7fL);
+                    long skipped = 0;
+                    while (skipped < tagSize) {
+                        long s = is.skip(tagSize - skipped);
+                        if (s <= 0) break;
+                        skipped += s;
+                    }
+                } else if (hRead > 0) {
+                    System.arraycopy(hdr, 0, buf, 0, hRead);
+                    readLen = hRead;
+                }
+                while (readLen < buf.length) {
+                    int n = is.read(buf, readLen, buf.length - readLen);
+                    if (n <= 0) break;
+                    readLen += n;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (("flac".equals(ext) || (start + 42 <= readLen && buf[start] == 'f' && buf[start + 1] == 'L' && buf[start + 2] == 'a' && buf[start + 3] == 'C'))
+                && start + 42 <= readLen) {
+            int blockType = buf[start + 4] & 0x7f;
+            if (blockType == 0) {
+                int s = start + 8;
+                sampleRate = ((buf[s + 10] & 0xff) << 12) | ((buf[s + 11] & 0xff) << 4) | ((buf[s + 12] & 0xf0) >>> 4);
+                bitDepth = (((buf[s + 12] & 0x01) << 4) | ((buf[s + 13] & 0xf0) >>> 4)) + 1;
+                isLossless = 1;
+            }
+        } else if (("wav".equals(ext) || (readLen >= 36 && buf[0] == 'R' && buf[1] == 'I' && buf[2] == 'F' && buf[3] == 'F'))
+                && readLen >= 36) {
+            int off = 12;
+            while (off + 8 <= readLen) {
+                String cid = new String(buf, off, 4, StandardCharsets.US_ASCII);
+                int csize = (buf[off + 4] & 0xff) | ((buf[off + 5] & 0xff) << 8) | ((buf[off + 6] & 0xff) << 16) | ((buf[off + 7] & 0xff) << 24);
+                int dOff = off + 8;
+                if ("fmt ".equals(cid) && dOff + 16 <= readLen) {
+                    int fmt = (buf[dOff] & 0xff) | ((buf[dOff + 1] & 0xff) << 8);
+                    sampleRate = (buf[dOff + 4] & 0xff) | ((buf[dOff + 5] & 0xff) << 8) | ((buf[dOff + 6] & 0xff) << 16) | ((buf[dOff + 7] & 0xff) << 24);
+                    int byteRate = (buf[dOff + 8] & 0xff) | ((buf[dOff + 9] & 0xff) << 8) | ((buf[dOff + 10] & 0xff) << 16) | ((buf[dOff + 11] & 0xff) << 24);
+                    bitDepth = (buf[dOff + 14] & 0xff) | ((buf[dOff + 15] & 0xff) << 8);
+                    if (fmt == 0xfffe && csize >= 40 && dOff + 20 <= readLen) {
+                        int validBits = (buf[dOff + 18] & 0xff) | ((buf[dOff + 19] & 0xff) << 8);
+                        if (validBits > 0) bitDepth = validBits;
+                    }
+                    if (byteRate > 0) bitrateKbps = (int) Math.round((byteRate * 8.0) / 1000.0);
+                    isLossless = (fmt == 1 || fmt == 3 || fmt == 0xfffe) ? 1 : 0;
+                    break;
+                }
+                if (csize < 0) break;
+                off = dOff + csize + (csize % 2);
+            }
+        } else if ("m4a".equals(ext) || "mp4".equals(ext) || "alac".equals(ext)) {
+            for (int i = 0; i <= readLen - 32; i++) {
+                if (buf[i] == 'a' && buf[i + 1] == 'l' && buf[i + 2] == 'a' && buf[i + 3] == 'c') {
+                    int compat = buf[i + 12] & 0xff;
+                    int bd = buf[i + 13] & 0xff;
+                    int ch = buf[i + 17] & 0xff;
+                    int sr = ((buf[i + 28] & 0xff) << 24) | ((buf[i + 29] & 0xff) << 16) | ((buf[i + 30] & 0xff) << 8) | (buf[i + 31] & 0xff);
+                    if (compat == 0 && (bd == 16 || bd == 20 || bd == 24 || bd == 32) && ch >= 1 && ch <= 8 && sr >= 8000 && sr <= 384000) {
+                        sampleRate = sr;
+                        bitDepth = bd;
+                        isLossless = 1;
+                        break;
+                    }
+                }
+            }
+        } else if ("mp3".equals(ext) && start + 4 < readLen) {
+            int[] sr1 = {44100, 48000, 32000, 0};
+            int[] br1 = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
+            int lim = Math.min(readLen - 4, start + 16384);
+            for (int i = start; i < lim; i++) {
+                if ((buf[i] & 0xff) == 0xff && (buf[i + 1] & 0xe0) == 0xe0) {
+                    int ver = (buf[i + 1] >>> 3) & 0x03;
+                    int brIdx = (buf[i + 2] >>> 4) & 0x0f;
+                    int srIdx = (buf[i + 2] >>> 2) & 0x03;
+                    if (ver == 3 && brIdx > 0 && brIdx < 15 && srIdx < 3) {
+                        sampleRate = sr1[srIdx];
+                        bitrateKbps = br1[brIdx];
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (bitrateKbps <= 0 && durationSec > 0 && fileSize > 0) {
+            bitrateKbps = (int) Math.round((fileSize * 8.0) / (durationSec * 1000.0));
+        }
+        return new int[]{sampleRate, bitDepth, bitrateKbps, isLossless};
+    }
+
+    private boolean hasAudioPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return getPermissionState("audio") == PermissionState.GRANTED ||
+                   ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        }
+        return getPermissionState("storage") == PermissionState.GRANTED ||
+               ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void scanOfflineMusic(PluginCall call) {
+        if (!hasAudioPermission()) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissionForAlias("audio", call, "audioPermissionCallback");
+            } else {
+                requestPermissionForAlias("storage", call, "audioPermissionCallback");
+            }
+            return;
+        }
+        performMediaStoreScan(call);
+    }
+
+    @PermissionCallback
+    private void audioPermissionCallback(PluginCall call) {
+        if (hasAudioPermission()) {
+            performMediaStoreScan(call);
+        } else {
+            JSObject res = new JSObject();
+            res.put("tracks", new JSArray());
+            res.put("folderName", "Bộ nhớ điện thoại");
+            res.put("needsPermission", true);
+            res.put("message", "Cần cấp quyền đọc âm thanh để quét nhạc trên máy.");
+            call.resolve(res);
+        }
+    }
+
+    private void performMediaStoreScan(PluginCall call) {
+        startLocalHttpServer();
+        executor.submit(() -> {
+            JSArray tracks = new JSArray();
+            String lanIp = getLanIpv4Address();
+            String localBase = "http://127.0.0.1:" + httpPort;
+            String lanBase = "http://" + lanIp + ":" + httpPort;
+
+            ContentResolver cr = getContext().getContentResolver();
+            Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String[] projection = new String[]{
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.SIZE,
+                    MediaStore.Audio.Media.MIME_TYPE,
+                    MediaStore.Audio.Media.IS_MUSIC
+            };
+
+            try (Cursor cursor = cr.query(collection, projection, null, null, MediaStore.Audio.Media.DATE_ADDED + " DESC")) {
+                if (cursor != null) {
+                    int totalCount = cursor.getCount();
+                    JSArray batch = new JSArray();
+                    int idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
+                    int titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE);
+                    int artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST);
+                    int albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM);
+                    int durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION);
+                    int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME);
+                    int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE);
+                    int mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE);
+
+                    while (cursor.moveToNext()) {
+                        long mediaId = cursor.getLong(idCol);
+                        String fileName = cursor.getString(nameCol);
+                        if (fileName == null) fileName = "track-" + mediaId + ".mp3";
+                        long size = cursor.getLong(sizeCol);
+                        long durationMs = cursor.getLong(durCol);
+                        if (size < 10240) continue;
+
+                        String rawMime = cursor.getString(mimeCol);
+                        String mime = normalizeAudioMime(fileName, rawMime);
+                        Uri contentUri = ContentUris.withAppendedId(collection, mediaId);
+                        String id = "offline-ms-" + mediaId;
+
+                        allowedContentUris.put(id, contentUri);
+                        trackMimeByUri.put(id, mime);
+
+                        String title = fixMojibake(cursor.getString(titleCol));
+                        if (title.isEmpty()) {
+                            title = fileName.replaceFirst("\\\\.[^.]+$", "");
+                        }
+                        String artist = fixMojibake(cursor.getString(artistCol));
+                        if (artist.isEmpty() || "<unknown>".equalsIgnoreCase(artist)) {
+                            artist = "Nhạc trên máy";
+                        }
+                        String album = fixMojibake(cursor.getString(albumCol));
+                        if (album.isEmpty()) album = "Bộ nhớ điện thoại";
+
+                        String ext = "AUDIO";
+                        int dot = fileName.lastIndexOf('.');
+                        if (dot >= 0 && dot + 1 < fileName.length()) {
+                            ext = fileName.substring(dot + 1).toUpperCase(Locale.ROOT);
+                        }
+
+                        double durationSec = Math.max(0, durationMs / 1000.0);
+                        int[] spec = extractAudioSpec(contentUri, fileName, size, durationSec);
+                        String qId = URLEncoder.encode(id, "UTF-8");
+                        JSObject item = new JSObject();
+                        item.put("id", id);
+                        item.put("title", title);
+                        item.put("artist", artist);
+                        item.put("album", album);
+                        item.put("duration", durationSec);
+                        item.put("format", ext);
+                        item.put("fileName", fileName);
+                        item.put("fileSize", size);
+                        item.put("mimeType", mime);
+                        if (spec[0] > 0) item.put("sampleRate", spec[0]);
+                        if (spec[1] > 0) item.put("bitDepth", spec[1]);
+                        if (spec[2] > 0) item.put("bitrateKbps", spec[2]);
+                        item.put("isLossless", spec[3] == 1);
+                        item.put("localObjectUrl", localBase + "/local?id=" + qId);
+                        item.put("lanStreamUrl", lanBase + "/local?id=" + qId);
+                        item.put("coverUrl", localBase + "/cover?id=" + qId);
+                        item.put("lanCoverUrl", lanBase + "/cover?id=" + qId);
+                        tracks.put(item);
+                        batch.put(item);
+
+                        if (batch.length() >= 40) {
+                            JSObject ev = new JSObject();
+                            ev.put("scanned", tracks.length());
+                            ev.put("total", Math.max(totalCount, tracks.length()));
+                            ev.put("folderName", "Bộ nhớ điện thoại");
+                            ev.put("currentFileName", fileName);
+                            ev.put("batchTracks", batch);
+                            notifyListeners("offlineScanProgress", ev);
+                            batch = new JSArray();
+                        }
+                    }
+
+                    if (batch.length() > 0) {
+                        JSObject ev = new JSObject();
+                        ev.put("scanned", tracks.length());
+                        ev.put("total", Math.max(totalCount, tracks.length()));
+                        ev.put("folderName", "Bộ nhớ điện thoại");
+                        ev.put("batchTracks", batch);
+                        notifyListeners("offlineScanProgress", ev);
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            JSObject res = new JSObject();
+            res.put("tracks", tracks);
+            res.put("folderName", "Bộ nhớ điện thoại");
+            res.put("needsPermission", false);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void pickFolderAndScan(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, intent, "folderPickCallback");
+    }
+
+    @ActivityCallback
+    private void folderPickCallback(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject res = new JSObject();
+            res.put("tracks", new JSArray());
+            res.put("folderName", "Thư mục đã chọn");
+            res.put("canceled", true);
+            call.resolve(res);
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        if (treeUri == null) {
+            JSObject res = new JSObject();
+            res.put("tracks", new JSArray());
+            res.put("folderName", "Thư mục đã chọn");
+            res.put("canceled", true);
+            call.resolve(res);
+            return;
+        }
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(
+                    treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+
+        startLocalHttpServer();
+        executor.submit(() -> {
+            JSArray tracks = new JSArray();
+            String lanIp = getLanIpv4Address();
+            String localBase = "http://127.0.0.1:" + httpPort;
+            String lanBase = "http://" + lanIp + ":" + httpPort;
+
+            DocumentFile root = DocumentFile.fromTreeUri(getContext(), treeUri);
+            String folderName = root != null && root.getName() != null ? root.getName() : "Thư mục nhạc";
+            JSArray[] batchRef = new JSArray[]{ new JSArray() };
+            if (root != null) {
+                scanDocumentFolder(root, tracks, batchRef, folderName, localBase, lanBase, 0);
+            }
+            if (batchRef[0].length() > 0) {
+                JSObject ev = new JSObject();
+                ev.put("scanned", tracks.length());
+                ev.put("total", tracks.length());
+                ev.put("folderName", folderName);
+                ev.put("batchTracks", batchRef[0]);
+                notifyListeners("offlineScanProgress", ev);
+            }
+
+            JSObject res = new JSObject();
+            res.put("tracks", tracks);
+            res.put("folderName", folderName);
+            res.put("canceled", false);
+            call.resolve(res);
+        });
+    }
+
+    private void scanDocumentFolder(DocumentFile dir, JSArray out, JSArray[] batchRef, String rootFolderName, String localBase, String lanBase, int depth) {
+        if (depth > 4 || dir == null) return;
+        DocumentFile[] children = dir.listFiles();
+        for (DocumentFile f : children) {
+            if (f.isDirectory()) {
+                scanDocumentFolder(f, out, batchRef, rootFolderName, localBase, lanBase, depth + 1);
+                continue;
+            }
+            String name = f.getName();
+            if (name == null) continue;
+            int dot = name.lastIndexOf('.');
+            String ext = dot >= 0 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+            if (!AUDIO_EXTS.contains(ext)) continue;
+
+            Uri fileUri = f.getUri();
+            String id = "offline-saf-" + Integer.toHexString(fileUri.toString().hashCode());
+            String mime = normalizeAudioMime(name, f.getType());
+            allowedContentUris.put(id, fileUri);
+            trackMimeByUri.put(id, mime);
+
+            String title = fixMojibake(name.replaceFirst("\\\\.[^.]+$", ""));
+            String artist = "Nhạc trên máy";
+            double durationSec = 0;
+
+            MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+            try {
+                mmr.setDataSource(getContext(), fileUri);
+                String t = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+                String a = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+                String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (!t.isEmpty()) title = t;
+                if (!a.isEmpty()) artist = a;
+                if (d != null) durationSec = Math.max(0, Long.parseLong(d) / 1000.0);
+            } catch (Exception ignored) {
+            } finally {
+                try { mmr.release(); } catch (Exception ignored) {}
+            }
+
+            try {
+                int[] spec = extractAudioSpec(fileUri, name, f.length(), durationSec);
+                String qId = URLEncoder.encode(id, "UTF-8");
+                JSObject item = new JSObject();
+                item.put("id", id);
+                item.put("title", title);
+                item.put("artist", artist);
+                item.put("album", dir.getName() != null ? dir.getName() : "Thư mục trên máy");
+                item.put("duration", durationSec);
+                item.put("format", ext.toUpperCase(Locale.ROOT));
+                item.put("fileName", name);
+                item.put("fileSize", f.length());
+                item.put("mimeType", mime);
+                if (spec[0] > 0) item.put("sampleRate", spec[0]);
+                if (spec[1] > 0) item.put("bitDepth", spec[1]);
+                if (spec[2] > 0) item.put("bitrateKbps", spec[2]);
+                item.put("isLossless", spec[3] == 1);
+                item.put("localObjectUrl", localBase + "/local?id=" + qId);
+                item.put("lanStreamUrl", lanBase + "/local?id=" + qId);
+                item.put("coverUrl", localBase + "/cover?id=" + qId);
+                item.put("lanCoverUrl", lanBase + "/cover?id=" + qId);
+                out.put(item);
+                batchRef[0].put(item);
+                if (batchRef[0].length() >= 30) {
+                    JSObject ev = new JSObject();
+                    ev.put("scanned", out.length());
+                    ev.put("total", out.length());
+                    ev.put("folderName", rootFolderName);
+                    ev.put("currentFileName", name);
+                    ev.put("batchTracks", batchRef[0]);
+                    notifyListeners("offlineScanProgress", ev);
+                    batchRef[0] = new JSArray();
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    // ---------------- Built-in Wi-Fi LAN Sync Room (Zero Server) ----------------
+
+    @PluginMethod
+    public void startLanSyncRoom(PluginCall call) {
+        startLocalHttpServer();
+        String roomCode = call.getString("roomCode", "TNHAC1").toUpperCase(Locale.ROOT);
+        String hostName = call.getString("hostName", getDeviceRealName());
+        String clientId = call.getString("clientId", "host");
+
+        stopLanSyncRoomInternal();
+        synchronized (syncLock) {
+            lanRoomCode = roomCode;
+            lanHostName = hostName;
+            lanPeers.clear();
+            lanEvents.clear();
+            lanEventSeq.set(0);
+            lanRoomState = new JSONObject();
+            try {
+                JSONObject hostPeer = new JSONObject();
+                hostPeer.put("clientId", clientId);
+                hostPeer.put("deviceName", hostName);
+                hostPeer.put("role", "host");
+                hostPeer.put("joinedAt", System.currentTimeMillis());
+                lanPeers.put(clientId, hostPeer);
+            } catch (Exception ignored) {}
+            lanRoomActive = true;
+        }
+
+        startLanRoomDiscoveryResponder();
+
+        String lanIp = getLanIpv4Address();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("roomCode", roomCode);
+        ret.put("lanIp", lanIp);
+        ret.put("port", httpPort);
+        ret.put("hostUrl", "http://" + lanIp + ":" + httpPort);
         call.resolve(ret);
     }
 
     @PluginMethod
-    public void openCastSettings(PluginCall call) {
+    public void stopLanSyncRoom(PluginCall call) {
+        stopLanSyncRoomInternal();
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private void stopLanSyncRoomInternal() {
+        lanRoomActive = false;
+        if (discoveryResponderSocket != null) {
+            try { discoveryResponderSocket.close(); } catch (Exception ignored) {}
+            discoveryResponderSocket = null;
+        }
+        synchronized (syncLock) {
+            lanPeers.clear();
+            lanEvents.clear();
+            lanRoomCode = "";
+        }
+    }
+
+    private void startLanRoomDiscoveryResponder() {
+        executor.submit(() -> {
+            WifiManager.MulticastLock lock = acquireMulticastLock();
+            try {
+                discoveryResponderSocket = new DatagramSocket(DISCOVERY_PORT);
+                discoveryResponderSocket.setReuseAddress(true);
+                byte[] buf = new byte[1024];
+                while (lanRoomActive && !discoveryResponderSocket.isClosed()) {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    discoveryResponderSocket.receive(pkt);
+                    String msg = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
+                    if (!msg.startsWith(DISCOVER_TOKEN)) continue;
+
+                    String lanIp = getLanIpv4Address();
+                    JSONObject reply = new JSONObject();
+                    reply.put("app", "TNhac");
+                    reply.put("type", "apk-room");
+                    reply.put("roomCode", lanRoomCode);
+                    reply.put("hostName", lanHostName);
+                    reply.put("hostUrl", "http://" + lanIp + ":" + httpPort);
+                    reply.put("peerCount", lanPeers.size());
+                    byte[] out = reply.toString().getBytes(StandardCharsets.UTF_8);
+                    DatagramPacket resp = new DatagramPacket(out, out.length, pkt.getAddress(), pkt.getPort());
+                    discoveryResponderSocket.send(resp);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                releaseMulticastLock(lock);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void discoverLanSyncRooms(PluginCall call) {
+        int timeoutMs = call.getInt("timeoutMs", 1500);
+        executor.submit(() -> {
+            JSArray rooms = new JSArray();
+            JSArray serverUrls = new JSArray();
+            Set<String> seenRooms = new HashSet<>();
+            Set<String> seenServers = new HashSet<>();
+            WifiManager.MulticastLock lock = acquireMulticastLock();
+
+            try (DatagramSocket sock = new DatagramSocket()) {
+                sock.setBroadcast(true);
+                sock.setSoTimeout(Math.max(500, Math.min(timeoutMs, 4000)));
+                byte[] query = DISCOVER_TOKEN.getBytes(StandardCharsets.UTF_8);
+
+                List<InetAddress> targets = new ArrayList<>();
+                targets.add(InetAddress.getByName("255.255.255.255"));
+                Enumeration<NetworkInterface> nifs = NetworkInterface.getNetworkInterfaces();
+                while (nifs != null && nifs.hasMoreElements()) {
+                    NetworkInterface nif = nifs.nextElement();
+                    if (!nif.isUp() || nif.isLoopback()) continue;
+                    for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                        if (ia.getBroadcast() != null) {
+                            targets.add(ia.getBroadcast());
+                        }
+                    }
+                }
+
+                for (InetAddress target : targets) {
+                    try {
+                        sock.send(new DatagramPacket(query, query.length, target, DISCOVERY_PORT));
+                    } catch (Exception ignored) {}
+                }
+
+                long deadline = System.currentTimeMillis() + Math.max(600, timeoutMs);
+                byte[] recvBuf = new byte[4096];
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        DatagramPacket pkt = new DatagramPacket(recvBuf, recvBuf.length);
+                        sock.receive(pkt);
+                        String body = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
+                        JSONObject json = new JSONObject(body);
+                        if (!"TNhac".equals(json.optString("app"))) continue;
+
+                        String type = json.optString("type");
+                        if ("node-server".equals(type)) {
+                            String url = json.optString("serverUrl");
+                            if (!url.isEmpty() && seenServers.add(url)) {
+                                serverUrls.put(url);
+                            }
+                            JSONArray srvRooms = json.optJSONArray("rooms");
+                            if (srvRooms != null) {
+                                for (int i = 0; i < srvRooms.length(); i++) {
+                                    JSONObject r = srvRooms.getJSONObject(i);
+                                    String code = r.optString("code");
+                                    if (!code.isEmpty() && seenRooms.add(code + "@" + url)) {
+                                        JSObject jsRoom = new JSObject();
+                                        jsRoom.put("roomCode", code);
+                                        jsRoom.put("hostName", r.optString("hostName", "TNhac Server"));
+                                        jsRoom.put("hostUrl", url);
+                                        jsRoom.put("peerCount", r.optInt("peerCount", 1));
+                                        rooms.put(jsRoom);
+                                    }
+                                }
+                            }
+                        } else if ("apk-room".equals(type)) {
+                            String code = json.optString("roomCode");
+                            String hostUrl = json.optString("hostUrl");
+                            if (!code.isEmpty() && !hostUrl.isEmpty() && seenRooms.add(code + "@" + hostUrl)) {
+                                JSObject jsRoom = new JSObject();
+                                jsRoom.put("roomCode", code);
+                                jsRoom.put("hostName", json.optString("hostName", "Thiết bị TNhac"));
+                                jsRoom.put("hostUrl", hostUrl);
+                                jsRoom.put("peerCount", json.optInt("peerCount", 1));
+                                rooms.put(jsRoom);
+                            }
+                        }
+                    } catch (IOException timeoutOrErr) {
+                        break;
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {
+            } finally {
+                releaseMulticastLock(lock);
+            }
+
+            JSObject res = new JSObject();
+            res.put("rooms", rooms);
+            res.put("serverUrls", serverUrls);
+            call.resolve(res);
+        });
+    }
+
+    // ---------------- Native DLNA/UPnP Discovery & Cast ----------------
+
+    @PluginMethod
+    public void discoverDlnaDevices(PluginCall call) {
+        int timeoutMs = call.getInt("timeoutMs", 3000);
+        executor.submit(() -> {
+            JSArray outDevices = new JSArray();
+            Set<String> seenLocations = new HashSet<>();
+            WifiManager.MulticastLock lock = acquireMulticastLock();
+
+            try (DatagramSocket sock = new DatagramSocket()) {
+                sock.setSoTimeout(Math.max(800, Math.min(timeoutMs, 4500)));
+                String[] searchTargets = new String[]{
+                        "urn:schemas-upnp-org:device:MediaRenderer:1",
+                        "urn:schemas-upnp-org:service:AVTransport:1"
+                };
+                InetAddress ssdpAddr = InetAddress.getByName("239.255.255.250");
+                for (String st : searchTargets) {
+                    String msearch = "M-SEARCH * HTTP/1.1\\r\\n"
+                            + "HOST: 239.255.255.250:1900\\r\\n"
+                            + "MAN: \\"ssdp:discover\\"\\r\\n"
+                            + "MX: 2\\r\\n"
+                            + "ST: " + st + "\\r\\n\\r\\n";
+                    byte[] bytes = msearch.getBytes(StandardCharsets.UTF_8);
+                    sock.send(new DatagramPacket(bytes, bytes.length, ssdpAddr, 1900));
+                }
+
+                long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
+                byte[] buf = new byte[4096];
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                        sock.receive(pkt);
+                        String raw = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                        String location = extractHeader(raw, "location");
+                        if (location != null && seenLocations.add(location)) {
+                            JSObject device = fetchDlnaDescription(location);
+                            if (device != null) {
+                                outDevices.put(device);
+                            }
+                        }
+                    } catch (IOException e) {
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                releaseMulticastLock(lock);
+            }
+
+            JSObject res = new JSObject();
+            res.put("devices", outDevices);
+            call.resolve(res);
+        });
+    }
+
+    private static String extractHeader(String headers, String target) {
+        for (String line : headers.split("\\r?\\n")) {
+            int idx = line.indexOf(':');
+            if (idx > 0) {
+                String k = line.substring(0, idx).trim().toLowerCase(Locale.ROOT);
+                if (k.equals(target)) {
+                    return line.substring(idx + 1).trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    private JSObject fetchDlnaDescription(String locationUrl) {
         try {
-            Intent castIntent = new Intent(Settings.ACTION_CAST_SETTINGS);
-            castIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(castIntent);
-            call.resolve(new JSObject().put("opened", true));
-            return;
-        } catch (Exception ignored) {}
-        try {
-            Intent wifiDisplay = new Intent("android.settings.WIFI_DISPLAY_SETTINGS");
-            wifiDisplay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(wifiDisplay);
-            call.resolve(new JSObject().put("opened", true));
-            return;
-        } catch (Exception ignored) {}
-        try {
-            Intent settingsIntent = new Intent(Settings.ACTION_SETTINGS);
-            settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(settingsIntent);
-            call.resolve(new JSObject().put("opened", true));
-            return;
+            URL url = new URL(locationUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
+            try (InputStream is = conn.getInputStream()) {
+                DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+                dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+                Document doc = dbf.newDocumentBuilder().parse(is);
+
+                String friendlyName = getTagText(doc, "friendlyName");
+                String manufacturer = getTagText(doc, "manufacturer");
+                String modelName = getTagText(doc, "modelName");
+                String avControl = null;
+                String renderControl = null;
+
+                NodeList services = doc.getElementsByTagName("service");
+                for (int i = 0; i < services.getLength(); i++) {
+                    Element el = (Element) services.item(i);
+                    String serviceType = getChildText(el, "serviceType");
+                    String controlURL = getChildText(el, "controlURL");
+                    if (controlURL == null || controlURL.isEmpty()) continue;
+                    String resolved = new URL(url, controlURL).toString();
+                    if (serviceType != null && serviceType.contains("AVTransport")) {
+                        avControl = resolved;
+                    } else if (serviceType != null && serviceType.contains("RenderingControl")) {
+                        renderControl = resolved;
+                    }
+                }
+
+                if (avControl == null) return null;
+                JSObject dev = new JSObject();
+                dev.put("id", locationUrl);
+                dev.put("name", friendlyName != null && !friendlyName.isEmpty() ? friendlyName : url.getHost());
+                dev.put("manufacturer", manufacturer != null ? manufacturer : "");
+                dev.put("modelName", modelName != null ? modelName : "");
+                dev.put("controlUrl", avControl);
+                if (renderControl != null) dev.put("renderingControlUrl", renderControl);
+                dev.put("location", locationUrl);
+                dev.put("ip", url.getHost());
+                return dev;
+            }
         } catch (Exception e) {
-            call.reject("Không thể mở cài đặt truyền màn hình trên thiết bị.");
+            return null;
+        }
+    }
+
+    private static String getTagText(Document doc, String tag) {
+        NodeList list = doc.getElementsByTagName(tag);
+        if (list.getLength() > 0 && list.item(0).getTextContent() != null) {
+            return list.item(0).getTextContent().trim();
+        }
+        return null;
+    }
+
+    private static String getChildText(Element parent, String tag) {
+        NodeList list = parent.getElementsByTagName(tag);
+        if (list.getLength() > 0 && list.item(0).getTextContent() != null) {
+            return list.item(0).getTextContent().trim();
+        }
+        return null;
+    }
+
+    private static String escapeXml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\\"", "&quot;")
+                .replace("'", "&apos;");
+    }
+
+    private void sendSoapRequest(String controlUrl, String serviceType, String action, String bodyInner) throws IOException {
+        String envelope = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>"
+                + "<s:Envelope xmlns:s=\\"http://schemas.xmlsoap.org/soap/envelope/\\" s:encodingStyle=\\"http://schemas.xmlsoap.org/soap/encoding/\\">"
+                + "<s:Body><u:" + action + " xmlns:u=\\"" + serviceType + "\\">"
+                + bodyInner
+                + "</u:" + action + "></s:Body></s:Envelope>";
+        HttpURLConnection conn = (HttpURLConnection) new URL(controlUrl).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(4000);
+        conn.setReadTimeout(4000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "text/xml; charset=\\"utf-8\\"");
+        conn.setRequestProperty("SOAPACTION", "\\"" + serviceType + "#" + action + "\\"");
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(envelope.getBytes(StandardCharsets.UTF_8));
+        }
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            throw new IOException("DLNA SOAP HTTP " + code);
         }
     }
 
     @PluginMethod
-    public void pickAndScanFolder(PluginCall call) {
-        ensureLocalServerStarted();
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(call, intent, "folderPickerCallback");
-    }
+    public void castToDlnaDevice(PluginCall call) {
+        String controlUrl = call.getString("controlUrl", "");
+        String streamUrl = call.getString("streamUrl", "");
+        String title = call.getString("title", "TNhac Track");
+        String artist = call.getString("artist", "TNhac");
+        String album = call.getString("album", "TNhac");
+        String mimeType = call.getString("mimeType", "audio/mpeg");
 
-    @ActivityCallback
-    private void folderPickerCallback(PluginCall call, ActivityResult result) {
-        if (call == null) return;
-        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
-            call.reject("CANCELLED");
+        if (controlUrl.isEmpty() || streamUrl.isEmpty()) {
+            call.reject("Thiếu controlUrl hoặc streamUrl.");
             return;
         }
-        Uri treeUri = result.getData().getData();
-        try {
-            getContext().getContentResolver().takePersistableUriPermission(
-                treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            );
-        } catch (Exception ignored) {}
 
-        new Thread(() -> {
+        executor.submit(() -> {
             try {
-                JSObject scanResult = scanDocumentTreeUri(treeUri);
-                call.resolve(scanResult);
+                String didl = "<DIDL-Lite xmlns=\\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\\" "
+                        + "xmlns:dc=\\"http://purl.org/dc/elements/1.1/\\" "
+                        + "xmlns:upnp=\\"urn:schemas-upnp-org:metadata-1-0/upnp/\\">"
+                        + "<item id=\\"0\\" parentID=\\"-1\\" restricted=\\"1\\">"
+                        + "<dc:title>" + escapeXml(title) + "</dc:title>"
+                        + "<dc:creator>" + escapeXml(artist) + "</dc:creator>"
+                        + "<upnp:album>" + escapeXml(album) + "</upnp:album>"
+                        + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
+                        + "<res protocolInfo=\\"http-get:*:" + escapeXml(mimeType) + ":*\\">" + escapeXml(streamUrl) + "</res>"
+                        + "</item></DIDL-Lite>";
+
+                String avSvc = "urn:schemas-upnp-org:service:AVTransport:1";
+                sendSoapRequest(controlUrl, avSvc, "SetAVTransportURI",
+                        "<InstanceID>0</InstanceID><CurrentURI>" + escapeXml(streamUrl) + "</CurrentURI>"
+                                + "<CurrentURIMetaData>" + escapeXml(didl) + "</CurrentURIMetaData>");
+                sendSoapRequest(controlUrl, avSvc, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                call.resolve(res);
             } catch (Exception e) {
-                call.reject("Lỗi khi quét thư mục đã chọn: " + e.getMessage());
+                call.reject("Lỗi phát DLNA: " + e.getMessage());
             }
-        }).start();
+        });
     }
 
-    private void emitScanProgressBatch(JSArray pendingBatch, int totalFound) {
-        if (pendingBatch == null || pendingBatch.length() == 0) return;
-        try {
-            JSObject payload = new JSObject();
-            payload.put("tracks", pendingBatch);
-            payload.put("totalFound", totalFound);
-            payload.put("port", serverPort);
-            payload.put("token", serverToken);
-            notifyListeners("scanProgress", payload);
-        } catch (Exception ignored) {}
-    }
+    @PluginMethod
+    public void dlnaControl(PluginCall call) {
+        String controlUrl = call.getString("controlUrl", "");
+        String renderingControlUrl = call.getString("renderingControlUrl", "");
+        String action = call.getString("action", "");
+        double seekSec = call.getDouble("seekSec", 0.0);
+        int volume = call.getInt("volume", 50);
 
-    private void pushScannedTrack(JSObject item, JSArray tracksArray, JSArray[] batchHolder) {
-        tracksArray.put(item);
-        if (batchHolder != null && batchHolder.length > 0) {
-            batchHolder[0].put(item);
-            if (batchHolder[0].length() >= 12) {
-                emitScanProgressBatch(batchHolder[0], tracksArray.length());
-                batchHolder[0] = new JSArray();
-            }
-        }
-    }
-
-    private JSObject scanDocumentTreeUri(Uri treeUri) {
-        ensureLocalServerStarted();
-        JSArray tracksArray = new JSArray();
-        JSArray[] batchHolder = new JSArray[] { new JSArray() };
-        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-        String folderLabel = rootDocId;
-        int colonIdx = rootDocId.lastIndexOf(':');
-        if (colonIdx >= 0 && colonIdx + 1 < rootDocId.length()) {
-            folderLabel = rootDocId.substring(colonIdx + 1);
-        } else if (rootDocId.endsWith(":")) {
-            folderLabel = "Bộ nhớ thiết bị";
-        }
-        walkDocumentTree(treeUri, rootDocId, folderLabel, 0, tracksArray, batchHolder);
-        if (batchHolder[0].length() > 0) {
-            emitScanProgressBatch(batchHolder[0], tracksArray.length());
-        }
-        JSObject result = new JSObject();
-        result.put("tracks", tracksArray);
-        result.put("totalCount", tracksArray.length());
-        result.put("folderName", folderLabel);
-        result.put("port", serverPort);
-        result.put("token", serverToken);
-        return result;
-    }
-
-    private void walkDocumentTree(
-        Uri treeUri,
-        String parentDocId,
-        String folderLabel,
-        int depth,
-        JSArray tracksArray,
-        JSArray[] batchHolder
-    ) {
-        if (depth > 8) return;
-        ContentResolver resolver = getContext().getContentResolver();
-        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
-        String[] projection = new String[] {
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED
-        };
-
-        try (Cursor cursor = resolver.query(childrenUri, projection, null, null, null)) {
-            if (cursor == null) return;
-            int idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
-            int nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-            int mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
-            int sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-            int modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
-
-            while (cursor.moveToNext()) {
-                String docId = idCol >= 0 ? cursor.getString(idCol) : null;
-                String name = nameCol >= 0 ? cursor.getString(nameCol) : null;
-                String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : null;
-                if (docId == null || name == null || name.startsWith(".")) continue;
-
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    if (IGNORED_DIRS.contains(name.toLowerCase(Locale.ROOT))) continue;
-                    String nextLabel = folderLabel.isEmpty() ? name : (folderLabel + "/" + name);
-                    walkDocumentTree(treeUri, docId, nextLabel, depth + 1, tracksArray, batchHolder);
-                } else if (isAudioFileName(name) || (mime != null && mime.startsWith("audio/"))) {
-                    long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
-                    long mod = modCol >= 0 ? cursor.getLong(modCol) : System.currentTimeMillis();
-                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-                    String resolvedMime = normalizeAudioMime(mime, name);
-                    String streamUrl = buildLocalStreamUrl(null, docUri.toString(), resolvedMime);
-
-                    JSObject item = new JSObject();
-                    item.put("id", "offline-saf-" + Math.abs(docId.hashCode()));
-                    item.put("fileName", name);
-                    item.put("title", "");
-                    item.put("artist", "");
-                    item.put("album", folderLabel);
-                    item.put("folderName", folderLabel);
-                    item.put("duration", 0.0);
-                    item.put("format", getExtension(name));
-                    item.put("fileSize", size);
-                    item.put("contentUri", docUri.toString());
-                    if (!streamUrl.isEmpty()) {
-                        item.put("streamUrl", streamUrl);
-                    }
-                    item.put("createdAt", mod > 0 ? mod : System.currentTimeMillis());
-                    pushScannedTrack(item, tracksArray, batchHolder);
+        executor.submit(() -> {
+            try {
+                String avSvc = "urn:schemas-upnp-org:service:AVTransport:1";
+                String rcSvc = "urn:schemas-upnp-org:service:RenderingControl:1";
+                switch (action) {
+                    case "pause":
+                        sendSoapRequest(controlUrl, avSvc, "Pause", "<InstanceID>0</InstanceID>");
+                        break;
+                    case "resume":
+                        sendSoapRequest(controlUrl, avSvc, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+                        break;
+                    case "stop":
+                        sendSoapRequest(controlUrl, avSvc, "Stop", "<InstanceID>0</InstanceID>");
+                        break;
+                    case "seek":
+                        int total = Math.max(0, (int) Math.floor(seekSec));
+                        String hms = String.format(Locale.US, "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60);
+                        sendSoapRequest(controlUrl, avSvc, "Seek",
+                                "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>" + hms + "</Target>");
+                        break;
+                    case "volume":
+                        String targetRc = renderingControlUrl.isEmpty() ? controlUrl : renderingControlUrl;
+                        sendSoapRequest(targetRc, rcSvc, "SetVolume",
+                                "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>"
+                                        + Math.max(0, Math.min(100, volume)) + "</DesiredVolume>");
+                        break;
+                    default:
+                        call.reject("Lệnh DLNA không hợp lệ.");
+                        return;
                 }
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Lỗi điều khiển DLNA: " + e.getMessage());
             }
-        } catch (Exception ignored) {}
+        });
     }
 
-    private void handleHttpClient(Socket client) {
+    private WifiManager.MulticastLock acquireMulticastLock() {
         try {
-            client.setSoTimeout(30000);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), "UTF-8"));
-            OutputStream out = client.getOutputStream();
-
-            String requestLine = reader.readLine();
-            if (requestLine == null || requestLine.isEmpty()) {
-                client.close();
-                return;
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                WifiManager.MulticastLock lock = wm.createMulticastLock("TNhacLock");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+                return lock;
             }
+        } catch (Exception ignored) {}
+        return null;
+    }
 
-            String[] reqParts = requestLine.split(" ");
-            String method = reqParts.length >= 1 ? reqParts[0].toUpperCase(Locale.ROOT) : "GET";
-            String rawTarget = reqParts.length >= 2 ? reqParts[1] : "/";
+    private void releaseMulticastLock(WifiManager.MulticastLock lock) {
+        if (lock != null) {
+            try {
+                if (lock.isHeld()) lock.release();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    // ---------------- Embedded HTTP Server (/local, /cover, /sync-room/*) ----------------
+
+    private void handleHttpClient(Socket socket) {
+        try (Socket s = socket) {
+            s.setSoTimeout(15000);
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = s.getOutputStream();
+
+            String requestLine = readAsciiLine(in);
+            if (requestLine == null || requestLine.isEmpty()) return;
+            String[] parts = requestLine.split(" ");
+            if (parts.length < 2) return;
+            String method = parts[0].toUpperCase(Locale.ROOT);
+            String fullPath = parts[1];
 
             Map<String, String> headers = new HashMap<>();
             String line;
-            while ((line = reader.readLine()) != null && !line.isEmpty()) {
-                int colon = line.indexOf(':');
-                if (colon > 0) {
-                    headers.put(
-                        line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
-                        line.substring(colon + 1).trim()
-                    );
+            while ((line = readAsciiLine(in)) != null && !line.isEmpty()) {
+                int idx = line.indexOf(':');
+                if (idx > 0) {
+                    headers.put(line.substring(0, idx).trim().toLowerCase(Locale.ROOT),
+                            line.substring(idx + 1).trim());
                 }
             }
 
             if ("OPTIONS".equals(method)) {
-                sendSimpleResponse(out, 204, "No Content", "text/plain", new byte[0]);
-                client.close();
+                sendCorsResponse(out, "204 No Content", "text/plain", new byte[0]);
                 return;
             }
 
-            String path = rawTarget;
-            Map<String, String> query = new HashMap<>();
-            int qIdx = rawTarget.indexOf('?');
+            String path = fullPath;
+            String query = "";
+            int qIdx = fullPath.indexOf('?');
             if (qIdx >= 0) {
-                path = rawTarget.substring(0, qIdx);
-                String qs = rawTarget.substring(qIdx + 1);
-                for (String pair : qs.split("&")) {
-                    int eq = pair.indexOf('=');
-                    if (eq > 0) {
-                        String k = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
-                        String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
-                        query.put(k, v);
+                path = fullPath.substring(0, qIdx);
+                query = fullPath.substring(qIdx + 1);
+            }
+            Map<String, String> params = parseQuery(query);
+
+            if ("/local".equals(path)) {
+                serveLocalAudio(out, method, params.get("id"), headers.get("range"));
+                return;
+            }
+            if ("/cover".equals(path)) {
+                serveLocalCover(out, method, params.get("id"));
+                return;
+            }
+            if (path.startsWith("/sync-room/")) {
+                byte[] bodyBytes = new byte[0];
+                if ("POST".equals(method)) {
+                    int len = 0;
+                    try {
+                        len = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+                    } catch (Exception ignored) {}
+                    if (len > 0 && len <= 4 * 1024 * 1024) {
+                        bodyBytes = readExactBytes(in, len);
+                    }
+                }
+                handleSyncRoomHttp(out, method, path, params, new String(bodyBytes, StandardCharsets.UTF_8));
+                return;
+            }
+
+            sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
+                    "{\\"error\\":\\"Not found\\"}".getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
+    }
+
+    private void handleSyncRoomHttp(OutputStream out, String method, String path, Map<String, String> params, String bodyText) throws IOException {
+        if ("/sync-room/join".equals(path) && "POST".equals(method)) {
+            try {
+                JSONObject req = new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
+                String clientId = req.optString("clientId", "guest-" + System.currentTimeMillis());
+                String name = req.optString("deviceName", "Thiết bị TNhac");
+                String reqRole = req.optString("role", "guest");
+
+                JSONObject resp = new JSONObject();
+                synchronized (syncLock) {
+                    String assignedRole = "host".equals(reqRole) ? "host" : "guest";
+                    JSONObject peer = new JSONObject();
+                    peer.put("clientId", clientId);
+                    peer.put("deviceName", name);
+                    peer.put("role", assignedRole);
+                    peer.put("joinedAt", System.currentTimeMillis());
+                    lanPeers.put(clientId, peer);
+
+                    resp.put("ok", true);
+                    resp.put("roomCode", lanRoomCode);
+                    resp.put("role", assignedRole);
+                    resp.put("peers", new JSONArray(lanPeers.values()));
+                    resp.put("state", lanRoomState);
+                }
+                sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
+                        resp.toString().getBytes(StandardCharsets.UTF_8));
+                return;
+            } catch (Exception e) {
+                sendCorsResponse(out, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\\"error\\":\\"Invalid JSON\\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+        }
+
+        if ("/sync-room/poll".equals(path) && "GET".equals(method)) {
+            long since = 0;
+            try { since = Long.parseLong(params.getOrDefault("since", "0")); } catch (Exception ignored) {}
+            JSONObject resp = new JSONObject();
+            synchronized (syncLock) {
+                try {
+                    resp.put("roomCode", lanRoomCode);
+                    resp.put("hostName", lanHostName);
+                    resp.put("peers", new JSONArray(lanPeers.values()));
+                    JSONArray evArr = new JSONArray();
+                    for (JSONObject ev : lanEvents) {
+                        if (ev.optLong("seq", 0) > since) {
+                            evArr.put(ev);
+                        }
+                    }
+                    resp.put("events", evArr);
+                } catch (Exception ignored) {}
+            }
+            sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
+                    resp.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        if ("/sync-room/event".equals(path) && "POST".equals(method)) {
+            try {
+                JSONObject req = new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
+                String type = req.optString("type", "");
+                String fromId = req.optString("clientId", "");
+                synchronized (syncLock) {
+                    if ("sync:command".equals(type)) {
+                        String action = req.optString("action", "play");
+                        double currentTime = req.optDouble("currentTime", 0.0);
+                        boolean isPlaying = req.optBoolean("isPlaying", false);
+                        if (req.has("track") && !req.isNull("track")) {
+                            lanRoomState.put("track", req.getJSONObject("track"));
+                        }
+                        lanRoomState.put("currentTime", currentTime);
+                        lanRoomState.put("isPlaying", isPlaying);
+                        lanRoomState.put("updatedAt", System.currentTimeMillis());
+                        lanRoomState.put("hostClientId", fromId);
+
+                        JSONObject payload = new JSONObject();
+                        payload.put("state", new JSONObject(lanRoomState.toString()));
+                        payload.put("action", action);
+                        payload.put("serverTime", System.currentTimeMillis());
+                        appendSyncEvent("sync:state", fromId, payload);
+                    } else if ("sync:signal".equals(type)) {
+                        JSONObject payload = new JSONObject();
+                        payload.put("toClientId", req.optString("toClientId", ""));
+                        payload.put("signalType", req.optString("signalType", ""));
+                        payload.put("data", req.opt("data"));
+                        appendSyncEvent("sync:signal", fromId, payload);
+                    } else if ("sync:p2p_tunnel".equals(type)) {
+                        JSONObject payload = new JSONObject();
+                        payload.put("toClientId", req.optString("toClientId", ""));
+                        payload.put("payload", req.opt("payload"));
+                        appendSyncEvent("sync:p2p_tunnel", fromId, payload);
+                    }
+                }
+                sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
+                        "{\\"ok\\":true}".getBytes(StandardCharsets.UTF_8));
+                return;
+            } catch (Exception e) {
+                sendCorsResponse(out, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\\"error\\":\\"Invalid event\\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+        }
+
+        if ("/sync-room/leave".equals(path) && "POST".equals(method)) {
+            try {
+                JSONObject req = new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
+                String cid = req.optString("clientId", "");
+                synchronized (syncLock) {
+                    lanPeers.remove(cid);
+                }
+            } catch (Exception ignored) {}
+            sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
+                    "{\\"ok\\":true}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
+                "{\\"error\\":\\"Unknown sync endpoint\\"}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void appendSyncEvent(String type, String fromClientId, JSONObject payload) {
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("seq", lanEventSeq.incrementAndGet());
+            ev.put("type", type);
+            ev.put("fromClientId", fromClientId);
+            ev.put("payload", payload);
+            lanEvents.add(ev);
+            while (lanEvents.size() > 350) {
+                lanEvents.remove(0);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private Uri resolveAuthorizedAudioUri(String id) {
+        if (id == null) return null;
+        Uri cached = allowedContentUris.get(id);
+        if (cached != null) return cached;
+        if (id.startsWith("offline-ms-") && hasAudioPermission()) {
+            try {
+                long mediaId = Long.parseLong(id.substring("offline-ms-".length()));
+                Uri contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId);
+                try (Cursor c = getContext().getContentResolver().query(
+                        contentUri,
+                        new String[]{ MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.MIME_TYPE },
+                        null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        String fileName = c.getString(0);
+                        String rawMime = c.getString(1);
+                        allowedContentUris.put(id, contentUri);
+                        trackMimeByUri.put(id, normalizeAudioMime(fileName, rawMime));
+                        return contentUri;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private void serveLocalAudio(OutputStream out, String method, String id, String rangeHeader) throws IOException {
+        Uri uri = resolveAuthorizedAudioUri(id);
+        if (uri == null) {
+            sendCorsResponse(out, "404 Not Found", "text/plain", "Not found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String mime = trackMimeByUri.getOrDefault(id, "audio/mpeg");
+        ContentResolver cr = getContext().getContentResolver();
+
+        long fileSize = -1;
+        try (Cursor c = cr.query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0) fileSize = c.getLong(idx);
+            }
+        } catch (Exception ignored) {}
+
+        if (fileSize <= 0) {
+            try (InputStream is = cr.openInputStream(uri)) {
+                if (is == null) {
+                    sendCorsResponse(out, "404 Not Found", "text/plain", new byte[0]);
+                    return;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                byte[] full = baos.toByteArray();
+                sendCorsResponse(out, "200 OK", mime, "HEAD".equals(method) ? new byte[0] : full, full.length);
+                return;
+            }
+        }
+
+        long start = 0;
+        long end = fileSize - 1;
+        boolean isRange = false;
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            isRange = true;
+            String spec = rangeHeader.substring(6).trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                String sPart = spec.substring(0, dash).trim();
+                String ePart = spec.substring(dash + 1).trim();
+                if (!sPart.isEmpty()) start = Long.parseLong(sPart);
+                if (!ePart.isEmpty()) end = Math.min(fileSize - 1, Long.parseLong(ePart));
+            }
+        }
+        if (start >= fileSize) start = 0;
+        if (end < start) end = fileSize - 1;
+        long contentLen = end - start + 1;
+
+        StringBuilder hdr = new StringBuilder();
+        hdr.append("HTTP/1.1 ").append(isRange ? "206 Partial Content" : "200 OK").append("\\r\\n");
+        hdr.append("Content-Type: ").append(mime).append("\\r\\n");
+        hdr.append("Accept-Ranges: bytes\\r\\n");
+        hdr.append("Content-Length: ").append(contentLen).append("\\r\\n");
+        if (isRange) {
+            hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(fileSize).append("\\r\\n");
+        }
+        hdr.append("Access-Control-Allow-Origin: *\\r\\n");
+        hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
+        hdr.append("Connection: close\\r\\n\\r\\n");
+        out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+
+        if (!"HEAD".equals(method)) {
+            try (InputStream is = cr.openInputStream(uri)) {
+                if (is != null) {
+                    long toSkip = start;
+                    while (toSkip > 0) {
+                        long skipped = is.skip(toSkip);
+                        if (skipped <= 0) {
+                            if (is.read() == -1) break;
+                            toSkip -= 1;
+                        } else {
+                            toSkip -= skipped;
+                        }
+                    }
+                    byte[] buf = new byte[32768];
+                    long remaining = contentLen;
+                    while (remaining > 0) {
+                        int n = is.read(buf, 0, (int) Math.min(buf.length, remaining));
+                        if (n == -1) break;
+                        out.write(buf, 0, n);
+                        remaining -= n;
                     }
                 }
             }
+        }
+        out.flush();
+    }
 
-            if (!serverToken.equals(query.get("token"))) {
-                sendSimpleResponse(out, 403, "Forbidden", "text/plain", "Forbidden".getBytes("UTF-8"));
-                client.close();
-                return;
-            }
+    private void serveLocalCover(OutputStream out, String method, String id) throws IOException {
+        Uri uri = resolveAuthorizedAudioUri(id);
+        if (uri == null) {
+            sendCorsResponse(out, "404 Not Found", "text/plain", new byte[0]);
+            return;
+        }
+        byte[] art = null;
+        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(getContext(), uri);
+            art = mmr.getEmbeddedPicture();
+        } catch (Exception ignored) {
+        } finally {
+            try { mmr.release(); } catch (Exception ignored) {}
+        }
 
-            boolean isHead = "HEAD".equals(method);
-            String rangeHeader = headers.get("range");
-
-            if ("/local".equals(path)) {
-                serveLocalMedia(out, query, rangeHeader, isHead);
-            } else if ("/b2".equals(path)) {
-                serveRemoteB2Media(out, query, rangeHeader, isHead);
-            } else {
-                sendSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found".getBytes("UTF-8"));
-            }
-
-            out.flush();
-            client.close();
-        } catch (IOException ignored) {
+        if (art == null && Build.VERSION.SDK_INT >= 29) {
             try {
-                client.close();
-            } catch (IOException ignored2) {}
-        }
-    }
-
-    private void sendSimpleResponse(OutputStream out, int code, String reason, String contentType, byte[] body) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        sb.append("HTTP/1.1 ").append(code).append(" ").append(reason).append("\\r\\n");
-        sb.append("Access-Control-Allow-Origin: *\\r\\n");
-        sb.append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\\r\\n");
-        sb.append("Access-Control-Allow-Headers: Range, Authorization, Content-Type\\r\\n");
-        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
-        sb.append("Content-Type: ").append(contentType).append("\\r\\n");
-        sb.append("Content-Length: ").append(body.length).append("\\r\\n");
-        sb.append("Connection: close\\r\\n\\r\\n");
-        out.write(sb.toString().getBytes("UTF-8"));
-        if (body.length > 0) {
-            out.write(body);
-        }
-    }
-
-    private void serveLocalMedia(OutputStream out, Map<String, String> query, String rangeHeader, boolean isHead) throws IOException {
-        String filePath = query.get("path");
-        String contentUriStr = query.get("uri");
-        String rawMime = query.get("mime");
-        String mimeType = normalizeAudioMime(rawMime, filePath != null ? filePath : contentUriStr);
-
-        if (filePath != null && !filePath.isEmpty()) {
-            File file = new File(filePath);
-            if (file.exists() && file.canRead() && file.isFile()) {
-                long totalLen = file.length();
-                serveSeekableFile(out, file, totalLen, mimeType, rangeHeader, isHead);
-                return;
-            }
+                Bitmap bmp = getContext().getContentResolver().loadThumbnail(uri, new Size(512, 512), null);
+                if (bmp != null) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos);
+                    art = baos.toByteArray();
+                    bmp.recycle();
+                }
+            } catch (Exception ignored) {}
         }
 
-        if (contentUriStr != null && !contentUriStr.isEmpty()) {
-            Uri uri = Uri.parse(contentUriStr);
-            ContentResolver resolver = getContext().getContentResolver();
-            try (AssetFileDescriptor afd = resolver.openAssetFileDescriptor(uri, "r")) {
-                if (afd != null) {
-                    long totalLen = afd.getLength();
-                    try (FileInputStream fis = afd.createInputStream()) {
-                        if (totalLen < 0) {
-                            try {
-                                totalLen = fis.getChannel().size();
-                            } catch (Exception ignored) {}
-                        }
-                        if (totalLen > 0) {
-                            serveSeekableChannel(out, fis.getChannel(), totalLen, mimeType, rangeHeader, isHead);
-                            return;
-                        } else {
-                            // Unknown total length: stream 200 OK
-                            StringBuilder sb = new StringBuilder();
-                            sb.append("HTTP/1.1 200 OK\\r\\n");
-                            sb.append("Access-Control-Allow-Origin: *\\r\\n");
-                            sb.append("Content-Type: ").append(mimeType).append("\\r\\n");
-                            sb.append("Connection: close\\r\\n\\r\\n");
-                            out.write(sb.toString().getBytes("UTF-8"));
-                            if (!isHead) {
-                                byte[] buf = new byte[32768];
-                                int n;
-                                while ((n = fis.read(buf)) != -1) {
-                                    out.write(buf, 0, n);
+        if (art == null && id != null && id.startsWith("offline-ms-")) {
+            try {
+                try (Cursor ac = getContext().getContentResolver().query(
+                        uri,
+                        new String[]{ MediaStore.Audio.Media.ALBUM_ID },
+                        null, null, null)) {
+                    if (ac != null && ac.moveToFirst()) {
+                        long albumId = ac.getLong(0);
+                        if (albumId > 0) {
+                            Uri artUri = ContentUris.withAppendedId(
+                                    Uri.parse("content://media/external/audio/albumart"), albumId);
+                            try (InputStream ais = getContext().getContentResolver().openInputStream(artUri)) {
+                                if (ais != null) {
+                                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                    byte[] buf = new byte[16384];
+                                    int n;
+                                    while ((n = ais.read(buf)) != -1) baos.write(buf, 0, n);
+                                    byte[] loaded = baos.toByteArray();
+                                    if (loaded.length > 0) art = loaded;
                                 }
                             }
-                            return;
                         }
                     }
                 }
             } catch (Exception ignored) {}
         }
 
-        sendSimpleResponse(out, 404, "Not Found", "text/plain", "Audio not found".getBytes("UTF-8"));
-    }
-
-    private long[] parseByteRange(String rangeHeader, long totalLen) {
-        if (rangeHeader == null || !rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
-            return null;
-        }
-        String spec = rangeHeader.substring(6).trim();
-        int comma = spec.indexOf(',');
-        if (comma >= 0) spec = spec.substring(0, comma).trim();
-        int dash = spec.indexOf('-');
-        if (dash < 0) return null;
-
-        String startStr = spec.substring(0, dash).trim();
-        String endStr = spec.substring(dash + 1).trim();
-
-        long start;
-        long end;
-        try {
-            if (startStr.isEmpty()) {
-                long suffixLen = Long.parseLong(endStr);
-                start = Math.max(0L, totalLen - suffixLen);
-                end = totalLen - 1;
-            } else {
-                start = Long.parseLong(startStr);
-                end = endStr.isEmpty() ? totalLen - 1 : Math.min(totalLen - 1, Long.parseLong(endStr));
-            }
-        } catch (NumberFormatException e) {
-            return null;
-        }
-
-        if (start < 0 || start >= totalLen || end < start) {
-            return new long[] { -1L, -1L };
-        }
-        return new long[] { start, end };
-    }
-
-    private void serveSeekableFile(OutputStream out, File file, long totalLen, String mimeType, String rangeHeader, boolean isHead) throws IOException {
-        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
-            long[] parsed = parseByteRange(rangeHeader, totalLen);
-            if (parsed != null && parsed[0] == -1L) {
-                String hdr = "HTTP/1.1 416 Range Not Satisfiable\\r\\nAccess-Control-Allow-Origin: *\\r\\nContent-Range: bytes */" + totalLen + "\\r\\nConnection: close\\r\\n\\r\\n";
-                out.write(hdr.getBytes("UTF-8"));
-                return;
-            }
-
-            long start = parsed != null ? parsed[0] : 0L;
-            long end = parsed != null ? parsed[1] : (totalLen - 1L);
-            long contentLen = Math.max(0L, end - start + 1L);
-
-            StringBuilder sb = new StringBuilder();
-            if (parsed != null) {
-                sb.append("HTTP/1.1 206 Partial Content\\r\\n");
-                sb.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\\r\\n");
-            } else {
-                sb.append("HTTP/1.1 200 OK\\r\\n");
-            }
-            sb.append("Access-Control-Allow-Origin: *\\r\\n");
-            sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
-            sb.append("Accept-Ranges: bytes\\r\\n");
-            sb.append("Content-Type: ").append(mimeType).append("\\r\\n");
-            sb.append("Content-Length: ").append(contentLen).append("\\r\\n");
-            sb.append("Connection: close\\r\\n\\r\\n");
-            out.write(sb.toString().getBytes("UTF-8"));
-
-            if (!isHead && contentLen > 0) {
-                raf.seek(start);
-                byte[] buf = new byte[32768];
-                long remaining = contentLen;
-                while (remaining > 0) {
-                    int toRead = (int) Math.min(buf.length, remaining);
-                    int n = raf.read(buf, 0, toRead);
-                    if (n == -1) break;
-                    out.write(buf, 0, n);
-                    remaining -= n;
-                }
-            }
-        }
-    }
-
-    private void serveSeekableChannel(OutputStream out, FileChannel channel, long totalLen, String mimeType, String rangeHeader, boolean isHead) throws IOException {
-        long[] parsed = parseByteRange(rangeHeader, totalLen);
-        if (parsed != null && parsed[0] == -1L) {
-            String hdr = "HTTP/1.1 416 Range Not Satisfiable\\r\\nAccess-Control-Allow-Origin: *\\r\\nContent-Range: bytes */" + totalLen + "\\r\\nConnection: close\\r\\n\\r\\n";
-            out.write(hdr.getBytes("UTF-8"));
+        if (art == null || art.length == 0) {
+            sendCorsResponse(out, "404 Not Found", "text/plain", new byte[0]);
             return;
         }
-
-        long start = parsed != null ? parsed[0] : 0L;
-        long end = parsed != null ? parsed[1] : (totalLen - 1L);
-        long contentLen = Math.max(0L, end - start + 1L);
-
-        StringBuilder sb = new StringBuilder();
-        if (parsed != null) {
-            sb.append("HTTP/1.1 206 Partial Content\\r\\n");
-            sb.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalLen).append("\\r\\n");
-        } else {
-            sb.append("HTTP/1.1 200 OK\\r\\n");
-        }
-        sb.append("Access-Control-Allow-Origin: *\\r\\n");
-        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
-        sb.append("Accept-Ranges: bytes\\r\\n");
-        sb.append("Content-Type: ").append(mimeType).append("\\r\\n");
-        sb.append("Content-Length: ").append(contentLen).append("\\r\\n");
-        sb.append("Connection: close\\r\\n\\r\\n");
-        out.write(sb.toString().getBytes("UTF-8"));
-
-        if (!isHead && contentLen > 0) {
-            channel.position(start);
-            java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(32768);
-            long remaining = contentLen;
-            while (remaining > 0) {
-                bb.clear();
-                if (remaining < bb.capacity()) {
-                    bb.limit((int) remaining);
-                }
-                int n = channel.read(bb);
-                if (n <= 0) break;
-                out.write(bb.array(), 0, n);
-                remaining -= n;
-            }
-        }
+        sendCorsResponse(out, "200 OK", "image/jpeg", "HEAD".equals(method) ? new byte[0] : art, art.length);
     }
 
-    private void serveRemoteB2Media(OutputStream out, Map<String, String> query, String rangeHeader, boolean isHead) throws IOException {
-        String targetUrlStr = query.get("url");
-        String authToken = query.get("auth");
-        String fallbackMime = query.get("mime");
-        if (targetUrlStr == null || targetUrlStr.isEmpty()) {
-            sendSimpleResponse(out, 400, "Bad Request", "text/plain", "Missing url".getBytes("UTF-8"));
-            return;
-        }
-
-        URL url = new URL(targetUrlStr);
-        String host = url.getHost() != null ? url.getHost().toLowerCase(Locale.ROOT) : "";
-        if (!"https".equalsIgnoreCase(url.getProtocol()) || (!host.endsWith(".backblazeb2.com") && !"backblazeb2.com".equals(host))) {
-            sendSimpleResponse(out, 403, "Forbidden", "text/plain", "Host not allowed".getBytes("UTF-8"));
-            return;
-        }
-
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod(isHead ? "HEAD" : "GET");
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        if (authToken != null && !authToken.isEmpty()) {
-            conn.setRequestProperty("Authorization", authToken);
-        }
-        if (rangeHeader != null && !rangeHeader.isEmpty()) {
-            conn.setRequestProperty("Range", rangeHeader);
-        }
-
-        int status = conn.getResponseCode();
-        String statusMsg = conn.getResponseMessage();
-        if (statusMsg == null || statusMsg.isEmpty()) statusMsg = status == 206 ? "Partial Content" : "OK";
-
-        String upstreamMime = conn.getContentType();
-        String lowerMime = upstreamMime != null ? upstreamMime.toLowerCase(Locale.ROOT) : "";
-        String contentType;
-        if (status >= 400 && upstreamMime != null && !upstreamMime.isEmpty()) {
-            contentType = upstreamMime;
-        } else if (lowerMime.startsWith("audio/")) {
-            contentType = upstreamMime;
-        } else {
-            contentType = (fallbackMime != null && !fallbackMime.isEmpty()) ? fallbackMime : "audio/mpeg";
-        }
-
-        String contentLength = conn.getHeaderField("Content-Length");
-        String contentRange = conn.getHeaderField("Content-Range");
-        String acceptRanges = conn.getHeaderField("Accept-Ranges");
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("HTTP/1.1 ").append(status).append(" ").append(statusMsg).append("\\r\\n");
-        sb.append("Access-Control-Allow-Origin: *\\r\\n");
-        sb.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
-        sb.append("Accept-Ranges: ").append(acceptRanges != null ? acceptRanges : "bytes").append("\\r\\n");
-        sb.append("Content-Type: ").append(contentType).append("\\r\\n");
-        if (contentLength != null) sb.append("Content-Length: ").append(contentLength).append("\\r\\n");
-        if (contentRange != null) sb.append("Content-Range: ").append(contentRange).append("\\r\\n");
-        sb.append("Connection: close\\r\\n\\r\\n");
-        out.write(sb.toString().getBytes("UTF-8"));
-
-        if (!isHead) {
-            InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            if (stream != null) {
-                try (InputStream in = stream) {
-                    byte[] buf = new byte[32768];
-                    int n;
-                    while ((n = in.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                    }
-                }
-            }
-        }
-        conn.disconnect();
+    private void sendCorsResponse(OutputStream out, String status, String contentType, byte[] body) throws IOException {
+        sendCorsResponse(out, status, contentType, body, body.length);
     }
 
-    private String normalizeAudioMime(String rawMime, String fileName) {
-        if (rawMime != null) {
-            String clean = rawMime.split(";")[0].trim().toLowerCase(Locale.ROOT);
-            if ("audio/mp3".equals(clean) || "audio/x-mp3".equals(clean) || "audio/x-mpeg".equals(clean) || "audio/mpeg3".equals(clean)) {
-                return "audio/mpeg";
-            }
-            if ("audio/x-wav".equals(clean) || "audio/wave".equals(clean) || "audio/vnd.wave".equals(clean)) {
-                return "audio/wav";
-            }
-            if ("audio/x-m4a".equals(clean) || "audio/m4a".equals(clean) || "audio/mp4a-latm".equals(clean)) {
-                return "audio/mp4";
-            }
-            if ("audio/x-aac".equals(clean)) {
-                return "audio/aac";
-            }
-            if ("audio/x-flac".equals(clean)) {
-                return "audio/flac";
-            }
-            if ("audio/vorbis".equals(clean) || "audio/opus".equals(clean)) {
-                return "audio/ogg";
-            }
-            if (clean.startsWith("audio/") || clean.startsWith("image/")) {
-                return clean;
-            }
+    private void sendCorsResponse(OutputStream out, String status, String contentType, byte[] body, int declaredLength) throws IOException {
+        String hdr = "HTTP/1.1 " + status + "\\r\\n"
+                + "Content-Type: " + contentType + "\\r\\n"
+                + "Content-Length: " + declaredLength + "\\r\\n"
+                + "Accept-Ranges: bytes\\r\\n"
+                + "Access-Control-Allow-Origin: *\\r\\n"
+                + "Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\\r\\n"
+                + "Access-Control-Allow-Headers: Content-Type, Range\\r\\n"
+                + "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n"
+                + "Connection: close\\r\\n\\r\\n";
+        out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        if (body.length > 0) {
+            out.write(body);
         }
-        return guessAudioMime(fileName);
+        out.flush();
     }
 
-    private String guessAudioMime(String fileName) {
-        if (fileName == null) return "audio/mpeg";
-        String lower = fileName.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".mp3")) return "audio/mpeg";
-        if (lower.endsWith(".flac")) return "audio/flac";
-        if (lower.endsWith(".wav")) return "audio/wav";
-        if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
-        if (lower.endsWith(".m4a")) return "audio/mp4";
-        if (lower.endsWith(".aac")) return "audio/aac";
-        if (lower.endsWith(".webm")) return "audio/webm";
-        return "audio/mpeg";
-    }
-
-    private String getRequiredAlias() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return "audioMedia";
+    private static String readAsciiLine(InputStream in) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        int prev = -1;
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\\n') {
+                byte[] raw = baos.toByteArray();
+                int len = raw.length;
+                if (len > 0 && raw[len - 1] == '\\r') len--;
+                return new String(raw, 0, len, StandardCharsets.US_ASCII);
+            }
+            baos.write(b);
+            prev = b;
+            if (baos.size() > 8192) break;
         }
-        return "legacyStorage";
+        if (baos.size() == 0 && prev == -1) return null;
+        return baos.toString(StandardCharsets.US_ASCII.name());
     }
 
-    @PluginMethod
-    public void scanAllAudio(PluginCall call) {
-        ensureLocalServerStarted();
-        String alias = getRequiredAlias();
-        if (getPermissionState(alias) != PermissionState.GRANTED) {
-            requestPermissionForAlias(alias, call, "audioPermissionsCallback");
-            return;
+    private static byte[] readExactBytes(InputStream in, int length) throws IOException {
+        byte[] buf = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int n = in.read(buf, offset, length - offset);
+            if (n == -1) break;
+            offset += n;
         }
-        runScanInBackground(call);
+        if (offset == length) return buf;
+        byte[] trimmed = new byte[offset];
+        System.arraycopy(buf, 0, trimmed, 0, offset);
+        return trimmed;
     }
 
-    @PermissionCallback
-    private void audioPermissionsCallback(PluginCall call) {
-        String alias = getRequiredAlias();
-        if (getPermissionState(alias) != PermissionState.GRANTED) {
-            call.reject("Bạn cần cấp quyền truy cập Âm thanh/Bộ nhớ để quét nhạc trên máy và thư mục Download.");
-            return;
-        }
-        runScanInBackground(call);
-    }
-
-    private void runScanInBackground(PluginCall call) {
-        new Thread(() -> {
+    private static Map<String, String> parseQuery(String query) {
+        Map<String, String> map = new HashMap<>();
+        if (query == null || query.isEmpty()) return map;
+        for (String pair : query.split("&")) {
+            int idx = pair.indexOf('=');
             try {
-                JSObject result = performFullAudioScan();
-                call.resolve(result);
-            } catch (Exception e) {
-                call.reject("Lỗi khi quét nhạc trên thiết bị: " + e.getMessage());
-            }
-        }).start();
-    }
-
-    private boolean isAudioFileName(String name) {
-        if (name == null) return false;
-        int dot = name.lastIndexOf('.');
-        if (dot < 0 || dot == name.length() - 1) return false;
-        String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
-        return AUDIO_EXTS.contains(ext);
-    }
-
-    private String getExtension(String name) {
-        if (name == null) return "AUDIO";
-        int dot = name.lastIndexOf('.');
-        if (dot < 0 || dot == name.length() - 1) return "AUDIO";
-        return name.substring(dot + 1).toUpperCase(Locale.ROOT);
-    }
-
-    private String buildLocalStreamUrl(String filePath, String contentUri, String mime) {
-        if (serverPort <= 0) return "";
-        try {
-            StringBuilder sb = new StringBuilder();
-            sb.append("http://127.0.0.1:").append(serverPort).append("/local?token=")
-                .append(URLEncoder.encode(serverToken, "UTF-8"));
-            if (filePath != null && !filePath.isEmpty()) {
-                sb.append("&path=").append(URLEncoder.encode(filePath, "UTF-8"));
-            }
-            if (contentUri != null && !contentUri.isEmpty()) {
-                sb.append("&uri=").append(URLEncoder.encode(contentUri, "UTF-8"));
-            }
-            if (mime != null && !mime.isEmpty()) {
-                sb.append("&mime=").append(URLEncoder.encode(mime, "UTF-8"));
-            }
-            return sb.toString();
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    private String extractFolderLabel(String fullPath, String relativePath) {
-        if (relativePath != null && !relativePath.trim().isEmpty()) {
-            String trimmed = relativePath.replaceAll("^/+|/+$", "");
-            if (!trimmed.isEmpty()) return trimmed;
-        }
-        if (fullPath != null) {
-            File parent = new File(fullPath).getParentFile();
-            if (parent != null) {
-                String p = parent.getAbsolutePath();
-                int idx = p.indexOf("/0/");
-                if (idx >= 0 && idx + 3 < p.length()) {
-                    return p.substring(idx + 3);
-                }
-                return parent.getName();
-            }
-        }
-        return "Bộ nhớ thiết bị";
-    }
-
-    private boolean isDownloadPath(String pathOrFolder) {
-        if (pathOrFolder == null) return false;
-        String lower = pathOrFolder.toLowerCase(Locale.ROOT);
-        return lower.contains("/download") || lower.startsWith("download");
-    }
-
-    private JSObject performFullAudioScan() {
-        ensureLocalServerStarted();
-        JSArray tracksArray = new JSArray();
-        JSArray[] batchHolder = new JSArray[] { new JSArray() };
-        Set<String> seenPaths = new HashSet<>();
-        Set<String> seenSignatures = new HashSet<>();
-        List<String> unindexedPaths = new ArrayList<>();
-        int downloadsCount = 0;
-
-        ContentResolver resolver = getContext().getContentResolver();
-        Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-
-        List<String> projectionList = new ArrayList<>(Arrays.asList(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.DISPLAY_NAME,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.SIZE,
-            MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.DATE_ADDED,
-            MediaStore.Audio.Media.ALBUM_ID
-        ));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            projectionList.add(MediaStore.Audio.Media.RELATIVE_PATH);
-        }
-
-        String[] projection = projectionList.toArray(new String[0]);
-        String sortOrder = MediaStore.Audio.Media.DATE_ADDED + " DESC";
-
-        try (Cursor cursor = resolver.query(collection, projection, null, null, sortOrder)) {
-            if (cursor != null) {
-                int idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID);
-                int nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
-                int titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
-                int artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
-                int albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
-                int durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
-                int sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
-                int dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
-                int dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED);
-                int albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
-                int relCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                    ? cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-                    : -1;
-
-                while (cursor.moveToNext()) {
-                    long id = idCol >= 0 ? cursor.getLong(idCol) : 0L;
-                    String dataPath = dataCol >= 0 ? cursor.getString(dataCol) : null;
-                    String displayName = nameCol >= 0 ? cursor.getString(nameCol) : null;
-                    if ((displayName == null || displayName.isEmpty()) && dataPath != null) {
-                        displayName = new File(dataPath).getName();
-                    }
-                    if (displayName == null || !isAudioFileName(displayName)) continue;
-
-                    long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
-                    String relPath = relCol >= 0 ? cursor.getString(relCol) : null;
-                    String folderName = extractFolderLabel(dataPath, relPath);
-                    boolean inDownload = isDownloadPath(dataPath) || isDownloadPath(folderName);
-
-                    if (size > 0 && size < 20480 && !inDownload) {
-                        continue;
-                    }
-
-                    if (dataPath != null && !dataPath.isEmpty()) {
-                        try {
-                            String canonical = new File(dataPath).getCanonicalPath();
-                            seenPaths.add(canonical);
-                        } catch (Exception ignored) {
-                            seenPaths.add(dataPath);
-                        }
-                    }
-                    seenSignatures.add(displayName.toLowerCase(Locale.ROOT) + ":" + size);
-
-                    Uri contentUri = ContentUris.withAppendedId(collection, id);
-                    String readablePath = null;
-                    if (dataPath != null && !dataPath.isEmpty()) {
-                        File f = new File(dataPath);
-                        if (f.exists() && f.canRead()) {
-                            readablePath = f.getAbsolutePath();
-                        }
-                    }
-
-                    String mime = guessAudioMime(displayName);
-                    String streamUrl = buildLocalStreamUrl(readablePath, contentUri.toString(), mime);
-
-                    JSObject item = new JSObject();
-                    item.put("id", "offline-ms-" + id);
-                    item.put("fileName", displayName);
-                    item.put("title", titleCol >= 0 ? cursor.getString(titleCol) : "");
-                    item.put("artist", artistCol >= 0 ? cursor.getString(artistCol) : "");
-                    item.put("album", albumCol >= 0 ? cursor.getString(albumCol) : "");
-                    item.put("folderName", folderName);
-                    double durSec = durCol >= 0 ? (cursor.getLong(durCol) / 1000.0) : 0.0;
-                    item.put("duration", durSec);
-                    item.put("format", getExtension(displayName));
-                    item.put("fileSize", size);
-                    if (readablePath != null) {
-                        item.put("filePath", readablePath);
-                    }
-                    item.put("contentUri", contentUri.toString());
-                    if (!streamUrl.isEmpty()) {
-                        item.put("streamUrl", streamUrl);
-                    }
-
-                    if (albumIdCol >= 0) {
-                        long albumId = cursor.getLong(albumIdCol);
-                        if (albumId > 0) {
-                            Uri artUri = ContentUris.withAppendedId(
-                                Uri.parse("content://media/external/audio/albumart"),
-                                albumId
-                            );
-                            String coverStream = buildLocalStreamUrl(null, artUri.toString(), "image/jpeg");
-                            if (!coverStream.isEmpty()) {
-                                item.put("coverUrl", coverStream);
-                            }
-                            item.put("coverUri", artUri.toString());
-                        }
-                    }
-                    long dateSec = dateCol >= 0 ? cursor.getLong(dateCol) : 0L;
-                    item.put("createdAt", dateSec > 0 ? dateSec * 1000L : System.currentTimeMillis());
-
-                    if (inDownload) downloadsCount++;
-                    pushScannedTrack(item, tracksArray, batchHolder);
-                }
-            }
-        }
-
-        // Also walk Download, Music, Documents, and external storage roots directly so freshly downloaded/unindexed files are never missed
-        List<File> scanRoots = new ArrayList<>();
-        addUniqueDir(scanRoots, Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS));
-        addUniqueDir(scanRoots, Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC));
-        addUniqueDir(scanRoots, Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS));
-        addUniqueDir(scanRoots, Environment.getExternalStorageDirectory());
-
-        File[] appExternalDirs = getContext().getExternalFilesDirs(null);
-        if (appExternalDirs != null) {
-            for (File appDir : appExternalDirs) {
-                if (appDir == null) continue;
-                String p = appDir.getAbsolutePath();
-                int idx = p.indexOf("/Android/");
-                if (idx > 0) {
-                    addUniqueDir(scanRoots, new File(p.substring(0, idx)));
-                }
-            }
-        }
-
-        for (File root : scanRoots) {
-            downloadsCount += walkStorageDirectory(
-                root,
-                0,
-                seenPaths,
-                seenSignatures,
-                tracksArray,
-                batchHolder,
-                unindexedPaths
-            );
-        }
-
-        if (batchHolder[0].length() > 0) {
-            emitScanProgressBatch(batchHolder[0], tracksArray.length());
-        }
-
-        if (!unindexedPaths.isEmpty()) {
-            MediaScannerConnection.scanFile(
-                getContext(),
-                unindexedPaths.toArray(new String[0]),
-                null,
-                null
-            );
-        }
-
-        JSObject result = new JSObject();
-        result.put("tracks", tracksArray);
-        result.put("totalCount", tracksArray.length());
-        result.put("downloadsCount", downloadsCount);
-        result.put("port", serverPort);
-        result.put("token", serverToken);
-        return result;
-    }
-
-    private void addUniqueDir(List<File> dirs, File candidate) {
-        if (candidate == null || !candidate.exists() || !candidate.isDirectory()) return;
-        try {
-            String candCanon = candidate.getCanonicalPath();
-            for (File existing : dirs) {
-                if (existing.getCanonicalPath().equals(candCanon)) return;
-            }
-            dirs.add(candidate);
-        } catch (Exception ignored) {
-            if (!dirs.contains(candidate)) dirs.add(candidate);
-        }
-    }
-
-    private int walkStorageDirectory(
-        File dir,
-        int depth,
-        Set<String> seenPaths,
-        Set<String> seenSignatures,
-        JSArray tracksArray,
-        JSArray[] batchHolder,
-        List<String> unindexedPaths
-    ) {
-        if (depth > 10 || dir == null || !dir.exists() || !dir.isDirectory() || !dir.canRead()) {
-            return 0;
-        }
-        File[] children = dir.listFiles();
-        if (children == null) return 0;
-
-        int dlAdded = 0;
-        for (File child : children) {
-            String name = child.getName();
-            if (name == null || name.startsWith(".")) continue;
-
-            if (child.isDirectory()) {
-                if (IGNORED_DIRS.contains(name.toLowerCase(Locale.ROOT))) continue;
-                dlAdded += walkStorageDirectory(
-                    child,
-                    depth + 1,
-                    seenPaths,
-                    seenSignatures,
-                    tracksArray,
-                    batchHolder,
-                    unindexedPaths
-                );
-            } else if (child.isFile() && child.canRead() && isAudioFileName(name)) {
-                String canonical;
-                try {
-                    canonical = child.getCanonicalPath();
-                } catch (Exception e) {
-                    canonical = child.getAbsolutePath();
-                }
-                long size = child.length();
-                String sig = name.toLowerCase(Locale.ROOT) + ":" + size;
-                if (seenPaths.contains(canonical) || seenSignatures.contains(sig)) {
-                    continue;
-                }
-                seenPaths.add(canonical);
-                seenSignatures.add(sig);
-                unindexedPaths.add(canonical);
-
-                String folderName = extractFolderLabel(canonical, null);
-                boolean inDownload = isDownloadPath(canonical) || isDownloadPath(folderName);
-
-                String mime = guessAudioMime(name);
-                String streamUrl = buildLocalStreamUrl(canonical, null, mime);
-
-                JSObject item = new JSObject();
-                item.put("id", "offline-fs-" + Math.abs(canonical.hashCode()));
-                item.put("fileName", name);
-                item.put("title", "");
-                item.put("artist", "");
-                item.put("album", folderName);
-                item.put("folderName", folderName);
-                item.put("duration", 0.0);
-                item.put("format", getExtension(name));
-                item.put("fileSize", size);
-                item.put("filePath", canonical);
-                if (!streamUrl.isEmpty()) {
-                    item.put("streamUrl", streamUrl);
-                }
-                item.put("createdAt", child.lastModified() > 0 ? child.lastModified() : System.currentTimeMillis());
-
-                if (inDownload) dlAdded++;
-                pushScannedTrack(item, tracksArray, batchHolder);
-            }
-        }
-        return dlAdded;
-    }
-
-    // ---------------- Native DLNA / UPnP SSDP Discovery & SOAP Control ----------------
-
-    private boolean isPrivateLanHost(String host) {
-        if (host == null || host.isEmpty()) return false;
-        String[] parts = host.split("\\\\.");
-        if (parts.length != 4) return false;
-        try {
-            int a = Integer.parseInt(parts[0]);
-            int b = Integer.parseInt(parts[1]);
-            if (a == 10) return true;
-            if (a == 172 && b >= 16 && b <= 31) return true;
-            if (a == 192 && b == 168) return true;
-        } catch (NumberFormatException ignored) {}
-        return false;
-    }
-
-    private String readHttpText(String urlStr) throws IOException {
-        URL url = new URL(urlStr);
-        if (!"http".equalsIgnoreCase(url.getProtocol()) || !isPrivateLanHost(url.getHost())) {
-            throw new IOException("Invalid LAN URL");
-        }
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("GET");
-        conn.setConnectTimeout(2500);
-        conn.setReadTimeout(2500);
-        int status = conn.getResponseCode();
-        if (status < 200 || status >= 300) {
-            conn.disconnect();
-            throw new IOException("HTTP " + status);
-        }
-        try (InputStream in = conn.getInputStream();
-             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                bos.write(buf, 0, n);
-            }
-            return bos.toString("UTF-8");
-        } finally {
-            conn.disconnect();
-        }
-    }
-
-    private String extractXmlTagValue(String xml, String tag) {
-        if (xml == null) return "";
-        Pattern p = Pattern.compile("<(?:[a-zA-Z0-9_-]+:)?" + tag + "[^>]*>([\\\\s\\\\S]*?)</(?:[a-zA-Z0-9_-]+:)?" + tag + ">", Pattern.CASE_INSENSITIVE);
-        Matcher m = p.matcher(xml);
-        if (!m.find()) return "";
-        return m.group(1)
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&")
-            .trim();
-    }
-
-    private String extractServiceControlUrl(String xml, String serviceKeyword, String baseUrl) {
-        Pattern p = Pattern.compile("<service[^>]*>([\\\\s\\\\S]*?)</service>", Pattern.CASE_INSENSITIVE);
-        Matcher m = p.matcher(xml);
-        while (m.find()) {
-            String block = m.group(1);
-            String serviceType = extractXmlTagValue(block, "serviceType");
-            if (serviceType.toLowerCase(Locale.ROOT).contains(serviceKeyword.toLowerCase(Locale.ROOT))) {
-                String ctrl = extractXmlTagValue(block, "controlURL");
-                if (!ctrl.isEmpty()) {
-                    try {
-                        return new URL(new URL(baseUrl), ctrl).toString();
-                    } catch (Exception ignored) {}
-                }
-            }
-        }
-        return "";
-    }
-
-    private JSObject fetchAndParseDlnaDevice(String locationUrl) {
-        try {
-            URL loc = new URL(locationUrl);
-            if (!"http".equalsIgnoreCase(loc.getProtocol()) || !isPrivateLanHost(loc.getHost())) {
-                return null;
-            }
-            String xml = readHttpText(locationUrl);
-            String urlBase = extractXmlTagValue(xml, "URLBase");
-            if (urlBase.isEmpty()) {
-                urlBase = loc.getProtocol() + "://" + loc.getAuthority();
-            }
-            String avCtrl = extractServiceControlUrl(xml, "AVTransport", urlBase);
-            if (avCtrl.isEmpty()) return null;
-            URL avUrl = new URL(avCtrl);
-            if (!isPrivateLanHost(avUrl.getHost())) return null;
-
-            String renCtrl = extractServiceControlUrl(xml, "RenderingControl", urlBase);
-            String friendlyName = extractXmlTagValue(xml, "friendlyName");
-            if (friendlyName.isEmpty()) friendlyName = "DLNA Renderer (" + loc.getHost() + ")";
-
-            JSObject dev = new JSObject();
-            dev.put("id", loc.getHost() + ":" + avCtrl);
-            dev.put("friendlyName", friendlyName);
-            dev.put("manufacturer", extractXmlTagValue(xml, "manufacturer"));
-            dev.put("modelName", extractXmlTagValue(xml, "modelName"));
-            dev.put("locationUrl", locationUrl);
-            dev.put("host", loc.getHost());
-            dev.put("avTransportControlUrl", avCtrl);
-            if (!renCtrl.isEmpty()) {
-                dev.put("renderingControlUrl", renCtrl);
-            }
-            return dev;
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    @PluginMethod
-    public void discoverDlnaDevices(PluginCall call) {
-        new Thread(() -> {
-            WifiManager.MulticastLock multicastLock = null;
-            DatagramSocket socket = null;
-            try {
-                WifiManager wifi = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                if (wifi != null) {
-                    multicastLock = wifi.createMulticastLock("tnhac_ssdp");
-                    multicastLock.setReferenceCounted(true);
-                    multicastLock.acquire();
-                }
-
-                socket = new DatagramSocket();
-                socket.setSoTimeout(400);
-                InetAddress group = InetAddress.getByName("239.255.255.250");
-                String[] targets = new String[] {
-                    "urn:schemas-upnp-org:service:AVTransport:1",
-                    "urn:schemas-upnp-org:device:MediaRenderer:1"
-                };
-                for (String st : targets) {
-                    String req = "M-SEARCH * HTTP/1.1\\r\\n"
-                        + "HOST: 239.255.255.250:1900\\r\\n"
-                        + "MAN: \\"ssdp:discover\\"\\r\\n"
-                        + "MX: 2\\r\\n"
-                        + "ST: " + st + "\\r\\n\\r\\n";
-                    byte[] data = req.getBytes("UTF-8");
-                    DatagramPacket packet = new DatagramPacket(data, data.length, group, 1900);
-                    socket.send(packet);
-                }
-
-                Set<String> locations = new LinkedHashSet<>();
-                long deadline = System.currentTimeMillis() + 2200;
-                byte[] buf = new byte[4096];
-                Pattern locPattern = Pattern.compile("^LOCATION:\\\\s*(.+)$", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
-                while (System.currentTimeMillis() < deadline) {
-                    DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                    try {
-                        socket.receive(resp);
-                        String text = new String(resp.getData(), 0, resp.getLength(), "UTF-8");
-                        Matcher m = locPattern.matcher(text);
-                        if (m.find()) {
-                            locations.add(m.group(1).trim());
-                        }
-                    } catch (SocketTimeoutException ignored) {}
-                }
-
-                JSArray devices = new JSArray();
-                Set<String> seenIds = new HashSet<>();
-                for (String loc : locations) {
-                    JSObject dev = fetchAndParseDlnaDevice(loc);
-                    if (dev != null) {
-                        String id = dev.getString("id");
-                        if (id != null && !seenIds.contains(id)) {
-                            seenIds.add(id);
-                            devices.put(dev);
-                        }
-                    }
-                }
-
-                JSObject res = new JSObject();
-                res.put("devices", devices);
-                call.resolve(res);
-            } catch (Exception e) {
-                call.reject("Không thể quét thiết bị DLNA/UPnP: " + e.getMessage());
-            } finally {
-                if (socket != null) {
-                    try { socket.close(); } catch (Exception ignored) {}
-                }
-                if (multicastLock != null && multicastLock.isHeld()) {
-                    try { multicastLock.release(); } catch (Exception ignored) {}
-                }
-            }
-        }).start();
-    }
-
-    @PluginMethod
-    public void probeDlnaDevice(PluginCall call) {
-        String address = call.getString("address", "").trim();
-        if (address.isEmpty()) {
-            call.reject("Vui lòng nhập địa chỉ IP hoặc URL thiết bị DLNA.");
-            return;
-        }
-        new Thread(() -> {
-            List<String> candidates = new ArrayList<>();
-            if (address.startsWith("http://") || address.startsWith("https://")) {
-                candidates.add(address);
-            } else if (address.contains(":")) {
-                candidates.add("http://" + address + "/description.xml");
-                candidates.add("http://" + address + "/dmr/description.xml");
-                candidates.add("http://" + address + "/DeviceDescription.xml");
-                candidates.add("http://" + address + "/");
-            } else {
-                candidates.add("http://" + address + ":49152/description.xml");
-                candidates.add("http://" + address + ":8200/rootDesc.xml");
-                candidates.add("http://" + address + ":1400/xml/device_description.xml");
-                candidates.add("http://" + address + ":9197/dmr");
-                candidates.add("http://" + address + ":38400/description.xml");
-                candidates.add("http://" + address + ":8060/");
-            }
-
-            for (String url : candidates) {
-                JSObject dev = fetchAndParseDlnaDevice(url);
-                if (dev != null) {
-                    call.resolve(new JSObject().put("device", dev));
-                    return;
-                }
-            }
-            call.reject("Không tìm thấy dịch vụ DLNA/UPnP AVTransport tại địa chỉ này.");
-        }).start();
-    }
-
-    private String escapeXmlText(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\\"", "&quot;")
-            .replace("'", "&apos;");
-    }
-
-    private void sendSoapAction(String controlUrl, String serviceUrn, String action, String innerBody) throws IOException {
-        URL url = new URL(controlUrl);
-        if (!"http".equalsIgnoreCase(url.getProtocol()) || !isPrivateLanHost(url.getHost())) {
-            throw new IOException("Control URL must be on LAN");
-        }
-        String envelope = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>"
-            + "<s:Envelope xmlns:s=\\"http://schemas.xmlsoap.org/soap/envelope/\\" s:encodingStyle=\\"http://schemas.xmlsoap.org/soap/encoding/\\">"
-            + "<s:Body><u:" + action + " xmlns:u=\\"" + serviceUrn + "\\">" + innerBody + "</u:" + action + "></s:Body>"
-            + "</s:Envelope>";
-        byte[] payload = envelope.getBytes("UTF-8");
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(4000);
-        conn.setReadTimeout(5000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "text/xml; charset=\\"utf-8\\"");
-        conn.setRequestProperty("SOAPACTION", "\\"" + serviceUrn + "#" + action + "\\"");
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload);
-        }
-        int status = conn.getResponseCode();
-        conn.disconnect();
-        if (status < 200 || status >= 300) {
-            throw new IOException("DLNA SOAP " + action + " HTTP " + status);
-        }
-    }
-
-    @PluginMethod
-    public void dlnaPlayMedia(PluginCall call) {
-        String avUrl = call.getString("avTransportControlUrl", "");
-        String audioUrl = call.getString("audioUrl", "");
-        String title = call.getString("title", "TNhac");
-        String artist = call.getString("artist", "TNhac");
-        String album = call.getString("album", "TNhac");
-        String coverUrl = call.getString("coverUrl", "");
-        String mimeType = call.getString("mimeType", "audio/mpeg");
-
-        if (avUrl.isEmpty() || audioUrl.isEmpty()) {
-            call.reject("Thiếu thông tin thiết bị DLNA hoặc đường dẫn nhạc.");
-            return;
-        }
-
-        new Thread(() -> {
-            try {
-                String didl = "<DIDL-Lite xmlns=\\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\\" xmlns:dc=\\"http://purl.org/dc/elements/1.1/\\" xmlns:upnp=\\"urn:schemas-upnp-org:metadata-1-0/upnp/\\">"
-                    + "<item id=\\"tnhac-0\\" parentID=\\"-1\\" restricted=\\"1\\">"
-                    + "<dc:title>" + escapeXmlText(title) + "</dc:title>"
-                    + "<upnp:artist>" + escapeXmlText(artist) + "</upnp:artist>"
-                    + "<upnp:album>" + escapeXmlText(album) + "</upnp:album>"
-                    + (coverUrl.isEmpty() ? "" : "<upnp:albumArtURI>" + escapeXmlText(coverUrl) + "</upnp:albumArtURI>")
-                    + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
-                    + "<res protocolInfo=\\"http-get:*:" + escapeXmlText(mimeType) + ":*\\">" + escapeXmlText(audioUrl) + "</res>"
-                    + "</item></DIDL-Lite>";
-
-                sendSoapAction(
-                    avUrl,
-                    "urn:schemas-upnp-org:service:AVTransport:1",
-                    "SetAVTransportURI",
-                    "<InstanceID>0</InstanceID><CurrentURI>" + escapeXmlText(audioUrl) + "</CurrentURI><CurrentURIMetaData>" + escapeXmlText(didl) + "</CurrentURIMetaData>"
-                );
-                sendSoapAction(
-                    avUrl,
-                    "urn:schemas-upnp-org:service:AVTransport:1",
-                    "Play",
-                    "<InstanceID>0</InstanceID><Speed>1</Speed>"
-                );
-                call.resolve(new JSObject().put("ok", true));
-            } catch (Exception e) {
-                call.reject("Không thể phát tới thiết bị DLNA: " + e.getMessage());
-            }
-        }).start();
-    }
-
-    @PluginMethod
-    public void dlnaControl(PluginCall call) {
-        String action = call.getString("action", "");
-        String avUrl = call.getString("avTransportControlUrl", "");
-        String renUrl = call.getString("renderingControlUrl", "");
-        int volume = call.getInt("volume", 85);
-
-        new Thread(() -> {
-            try {
-                if ("play".equals(action)) {
-                    sendSoapAction(avUrl, "urn:schemas-upnp-org:service:AVTransport:1", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
-                } else if ("pause".equals(action)) {
-                    sendSoapAction(avUrl, "urn:schemas-upnp-org:service:AVTransport:1", "Pause", "<InstanceID>0</InstanceID>");
-                } else if ("stop".equals(action)) {
-                    sendSoapAction(avUrl, "urn:schemas-upnp-org:service:AVTransport:1", "Stop", "<InstanceID>0</InstanceID>");
-                } else if ("setVolume".equals(action) && !renUrl.isEmpty()) {
-                    int clamped = Math.max(0, Math.min(100, volume));
-                    sendSoapAction(renUrl, "urn:schemas-upnp-org:service:RenderingControl:1", "SetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>" + clamped + "</DesiredVolume>");
+                if (idx >= 0) {
+                    String k = URLDecoder.decode(pair.substring(0, idx), "UTF-8");
+                    String v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8");
+                    map.put(k, v);
                 } else {
-                    call.reject("Thao tác DLNA không hợp lệ.");
-                    return;
+                    map.put(URLDecoder.decode(pair, "UTF-8"), "");
                 }
-                call.resolve(new JSObject().put("ok", true));
-            } catch (Exception e) {
-                call.reject("Điều khiển DLNA thất bại: " + e.getMessage());
-            }
-        }).start();
+            } catch (Exception ignored) {}
+        }
+        return map;
     }
 }
 `;
 
-fs.writeFileSync(path.join(javaPkgDir, 'OfflineMusicPlugin.java'), offlineMusicPluginJava, 'utf8');
-
-const mainActivityJava = `package com.tnhac.player;
+const MAIN_ACTIVITY_JAVA = `package com.tnhac.player;
 
 import android.os.Bundle;
 import android.webkit.WebSettings;
@@ -1530,28 +1636,69 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings settings = this.bridge.getWebView().getSettings();
-            settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            settings.setMediaPlaybackRequiresUserGesture(false);
         }
     }
 }
 `;
 
-fs.writeFileSync(path.join(javaPkgDir, 'MainActivity.java'), mainActivityJava, 'utf8');
+function patchAndroidManifest(manifestPath) {
+  if (!fs.existsSync(manifestPath)) return;
+  let xml = fs.readFileSync(manifestPath, 'utf8');
 
-// Sync versionName and versionCode in android/app/build.gradle
-const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
-if (fs.existsSync(buildGradlePath)) {
-  let gradle = fs.readFileSync(buildGradlePath, 'utf8');
-  const rawVersion = (process.env.VERSION_NAME || pkg.version || '1.0.0').replace(/^v/, '');
-  const cleanVersion = rawVersion.replace(/[^0-9.]/g, '') || '1.0.0';
-  const versionCode = Number(process.env.VERSION_CODE || 1) || 1;
+  const requiredPermissions = [
+    '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+    '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
+    '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+  ];
 
-  gradle = gradle
-    .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
-    .replace(/versionName\s+"[^"]+"/, `versionName "${cleanVersion}"`);
+  for (const perm of requiredPermissions) {
+    const nameMatch = perm.match(/android:name="([^"]+)"/);
+    if (nameMatch && !xml.includes(nameMatch[1])) {
+      xml = xml.replace('<application', `    ${perm}\n\n    <application`);
+    }
+  }
 
-  fs.writeFileSync(buildGradlePath, gradle, 'utf8');
+  if (!xml.includes('android:usesCleartextTraffic')) {
+    xml = xml.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
+  }
+
+  fs.writeFileSync(manifestPath, xml, 'utf8');
 }
 
-console.log('Android project prepared successfully for TNhac (with local HTTP range proxy & OfflineMusicPlugin).');
+function main() {
+  if (!fs.existsSync(androidDir)) {
+    console.log('[prepare-android] Creating Capacitor Android platform...');
+    execSync('npx cap add android', { stdio: 'inherit', cwd: rootDir });
+  }
+
+  console.log('[prepare-android] Syncing Capacitor web assets...');
+  execSync('npx cap sync android', { stdio: 'inherit', cwd: rootDir });
+
+  fs.mkdirSync(javaPackagePath, { recursive: true });
+  fs.writeFileSync(path.join(javaPackagePath, 'OfflineMusicPlugin.java'), OFFLINE_MUSIC_PLUGIN_JAVA, 'utf8');
+  fs.writeFileSync(path.join(javaPackagePath, 'MainActivity.java'), MAIN_ACTIVITY_JAVA, 'utf8');
+
+  const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+  patchAndroidManifest(manifestPath);
+
+  const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+  if (fs.existsSync(appBuildGradlePath)) {
+    let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+    if (!gradle.includes('androidx.documentfile:documentfile')) {
+      gradle = gradle.replace(
+        'dependencies {',
+        'dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"'
+      );
+      fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+    }
+  }
+
+  console.log('[prepare-android] Android project prepared successfully.');
+}
+
+main();

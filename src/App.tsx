@@ -1,18 +1,14 @@
 import {
   AudioLines,
   Cast,
-  CheckCircle2,
-  FolderOpen,
+  Cloud,
   FolderSearch,
   HardDrive,
   Heart,
   ListMusic,
-  Loader2,
-  Minus,
   Music2,
   Pause,
   Play,
-  Plus,
   RefreshCw,
   Repeat,
   Repeat1,
@@ -23,6 +19,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -39,13 +36,11 @@ import { AdminPanel } from './components/AdminPanel';
 import { AppearanceDrawer } from './components/AppearanceDrawer';
 import { CastModal } from './components/CastModal';
 import { LyricsPanel } from './components/LyricsPanel';
+import { MarqueeText } from './components/MarqueeText';
+import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer } from './components/TTPodVisualizer';
 import { useDlnaCast } from './hooks/useDlnaCast';
-import {
-  useMultiDeviceSync,
-  type SyncRoomState,
-  type SyncTrackMeta,
-} from './hooks/useMultiDeviceSync';
+import { useMultiDeviceSync, type RoomPlaybackState } from './hooks/useMultiDeviceSync';
 import { useWifiP2pAudio } from './hooks/useWifiP2pAudio';
 import type {
   AppearanceSettings,
@@ -56,50 +51,51 @@ import type {
   Track,
   VisualizerMode,
 } from './types/music';
-import { getServerBaseUrl, isCapacitorNative, readJsonResponse, resolveApiUrl } from './utils/api';
+import { readJsonResponse, resolveApiUrl } from './utils/api';
 import {
-  directB2SyncCatalog,
-  ensureDirectB2Session,
-  getDirectB2Status,
-  getDirectB2StreamRequestInfo,
-  hasValidDirectB2Session,
-  isDirectB2Configured,
+  directB2FetchAudioBlobUrl,
+  directB2SyncTracks,
   loadCachedDirectB2Tracks,
-  resolveDirectB2TrackCoverUrl,
-  resolveDirectB2TrackStreamUrl,
+  loadDirectB2Credentials,
 } from './utils/directB2';
-import { formatFileSize, formatGb, formatMbAndGb, formatTime } from './utils/format';
 import {
-  buildNativeB2ProxyUrl,
-  clearOfflineCacheDB,
-  ensureNativeAudioProxyInfo,
+  formatBitAndKhz,
+  formatFileSize,
+  formatGb,
+  formatMbAndGb,
+  formatTime,
+  isHiFiTrack,
+  isHiResAudio,
+  isLosslessAudio,
+} from './utils/format';
+import {
+  clearOfflineIdb,
   filesToOfflineTracks,
-  getCachedNativeProxyInfo,
-  getOfflineTrackKey,
+  getOfflineTrackBlob,
+  loadOfflineTracksFromIdb,
   rebindNativeProxyTracks,
-  rebindNativeProxyUrl,
-  rehydrateOfflineTracksFromCache,
-  scanAllOfflineMusicNative,
   scanDirectoryWithPicker,
-  scanFolderNative,
-  scanSavedDirectoryHandle,
-  toLanProxyUrl,
+  type OfflineScanProgress,
 } from './utils/offlineScanner';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
 type QueueFilter = 'all' | 'online' | 'offline' | 'favorites';
+type LibrarySourceTab = 'all' | 'online' | 'offline';
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   wallpaperUrl: '',
   whiteVeilOpacity: 85,
   surfaceOpacity: 92,
   blurAmount: 10,
+  defaultCoverUrl: '',
+  defaultCoverOpacity: 100,
+  defaultCoverScale: 100,
+  defaultCoverOffsetX: 0,
+  defaultCoverOffsetY: 0,
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
 const FAVORITES_STORAGE_KEY = 'ttpod_white_favorites_v1';
-const OFFLINE_TRACKS_STORAGE_KEY = 'tnhac_offline_tracks_v1';
-const DEFAULT_COVER = '/src/assets/images/cover_default_vinyl_1796010501924.jpg';
 
 const EQ_PRESETS: Record<EqPresetId, { label: string; gains: number[] }> = {
   flat: { label: 'Mặc định', gains: [0, 0, 0, 0, 0] },
@@ -112,14 +108,19 @@ const EQ_PRESETS: Record<EqPresetId, { label: string; gains: number[] }> = {
 const EQ_FREQUENCIES = [60, 230, 910, 3600, 14000];
 
 const FORMAT_FILTER_OPTIONS: Array<{ id: FormatFilter; label: string }> = [
-  { id: 'all', label: 'Tất' },
+  { id: 'all', label: 'Tất cả định dạng' },
   { id: 'mp3', label: 'MP3' },
   { id: 'flac', label: 'FLAC' },
   { id: 'wav', label: 'WAV' },
   { id: 'm4a', label: 'M4A / AAC' },
   { id: 'ogg', label: 'OGG' },
-  { id: '320', label: '320' },
-  { id: '128', label: '128' },
+  { id: '320', label: '320 / Lossless' },
+  { id: '128', label: '128k' },
+];
+
+const OFFLINE_FORMAT_FILTER_OPTIONS: Array<{ id: FormatFilter; label: string }> = [
+  { id: 'hifi', label: 'Hi-Fi' },
+  ...FORMAT_FILTER_OPTIONS,
 ];
 
 function loadSavedAppearance(): AppearanceSettings {
@@ -134,6 +135,16 @@ function loadSavedAppearance(): AppearanceSettings {
       surfaceOpacity:
         typeof parsed.surfaceOpacity === 'number' ? parsed.surfaceOpacity : 92,
       blurAmount: typeof parsed.blurAmount === 'number' ? parsed.blurAmount : 10,
+      defaultCoverUrl:
+        typeof parsed.defaultCoverUrl === 'string' ? parsed.defaultCoverUrl : '',
+      defaultCoverOpacity:
+        typeof parsed.defaultCoverOpacity === 'number' ? parsed.defaultCoverOpacity : 100,
+      defaultCoverScale:
+        typeof parsed.defaultCoverScale === 'number' ? parsed.defaultCoverScale : 100,
+      defaultCoverOffsetX:
+        typeof parsed.defaultCoverOffsetX === 'number' ? parsed.defaultCoverOffsetX : 0,
+      defaultCoverOffsetY:
+        typeof parsed.defaultCoverOffsetY === 'number' ? parsed.defaultCoverOffsetY : 0,
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -151,97 +162,32 @@ function loadSavedFavorites(): string[] {
   }
 }
 
-function loadSavedOfflineTracks(): Track[] {
-  try {
-    const raw = localStorage.getItem(OFFLINE_TRACKS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is Track =>
-          Boolean(
-            item &&
-              typeof item === 'object' &&
-              typeof item.id === 'string' &&
-              typeof item.fileName === 'string' &&
-              item.source === 'offline'
-          )
-      )
-      .map((item) => ({
-        ...item,
-        localObjectUrl: item.localObjectUrl?.startsWith('blob:')
-          ? undefined
-          : item.localObjectUrl,
-        coverUrl: item.coverUrl?.startsWith('blob:') ? undefined : item.coverUrl,
-      }));
-  } catch {
-    return [];
+function estimateBitrateKbps(track: Track): number {
+  if (track.bitrateKbps && track.bitrateKbps > 0) return track.bitrateKbps;
+  if (track.duration > 0 && track.fileSize > 0) {
+    return (track.fileSize * 8) / (track.duration * 1000);
   }
-}
-
-function saveOfflineTracksToStorage(list: Track[]): void {
-  try {
-    if (list.length === 0) {
-      localStorage.removeItem(OFFLINE_TRACKS_STORAGE_KEY);
-      return;
-    }
-    const serializable = list.map((t) => ({
-      ...t,
-      localObjectUrl: t.localObjectUrl?.startsWith('blob:') ? undefined : t.localObjectUrl,
-      coverUrl: t.coverUrl?.startsWith('blob:') ? undefined : t.coverUrl,
-    }));
-    localStorage.setItem(OFFLINE_TRACKS_STORAGE_KEY, JSON.stringify(serializable));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
-
-function resolveCoverUrl(track: Track | null): string {
-  if (!track) return DEFAULT_COVER;
-  if (track.source === 'offline') {
-    if (track.coverUrl?.startsWith('/api/')) {
-      return resolveApiUrl(track.coverUrl);
-    }
-    if (track.coverUrl && isCapacitorNative()) {
-      return rebindNativeProxyUrl(track.coverUrl, getCachedNativeProxyInfo()) || track.coverUrl;
-    }
-    return track.coverUrl || DEFAULT_COVER;
-  }
-  if (!getServerBaseUrl() && isDirectB2Configured() && track.source === 'b2') {
-    return resolveDirectB2TrackCoverUrl(track) || DEFAULT_COVER;
-  }
-  if (track.coverUrl) return resolveApiUrl(track.coverUrl);
-  return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/cover`);
+  return 0;
 }
 
 function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
   if (filter === 'all') return true;
+  if (filter === 'hifi') return isHiFiTrack(track);
   const fmt = track.format.toLowerCase();
   if (filter === 'mp3') return fmt === 'mp3';
   if (filter === 'flac') return fmt === 'flac';
   if (filter === 'wav') return fmt === 'wav';
-  if (filter === 'm4a') return fmt === 'm4a' || fmt === 'aac' || fmt === 'mp4';
+  if (filter === 'm4a') return fmt === 'm4a' || fmt === 'aac' || fmt === 'mp4' || fmt === 'alac';
   if (filter === 'ogg') return fmt === 'ogg' || fmt === 'opus';
   if (filter === '320') {
-    if (fmt === 'flac' || fmt === 'wav') return true;
-    if (track.bitrateKbps && track.bitrateKbps >= 300) return true;
+    if (fmt === 'flac' || fmt === 'wav' || fmt === 'alac') return true;
     if (/320/.test(track.fileName) || /320/.test(track.title)) return true;
-    if (track.duration > 0 && track.fileSize > 0) {
-      const estKbps = (track.fileSize * 8) / (track.duration * 1000);
-      return estKbps >= 290;
-    }
-    return false;
+    return estimateBitrateKbps(track) >= 290;
   }
   if (filter === '128') {
-    if (fmt === 'flac' || fmt === 'wav') return false;
-    if (track.bitrateKbps && track.bitrateKbps > 0) return track.bitrateKbps <= 192;
-    if (/\b128\b|128k/i.test(track.fileName) || /\b128\b|128k/i.test(track.title)) return true;
-    if (track.duration > 0 && track.fileSize > 0) {
-      const estKbps = (track.fileSize * 8) / (track.duration * 1000);
-      return estKbps > 0 && estKbps <= 192;
-    }
-    return false;
+    const kbps = estimateBitrateKbps(track);
+    if (kbps > 0) return kbps <= 160;
+    return /128/.test(track.fileName) || /128/.test(track.title);
   }
   return true;
 }
@@ -249,7 +195,8 @@ function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('player');
   const [tracks, setTracks] = useState<Track[]>([]);
-  const [offlineTracks, setOfflineTracks] = useState<Track[]>(loadSavedOfflineTracks);
+  const [offlineTracks, setOfflineTracks] = useState<Track[]>([]);
+  const [remoteTracks, setRemoteTracks] = useState<Track[]>([]);
   const [b2Status, setB2Status] = useState<B2ConfigStatus>({
     configured: false,
     keyIdMasked: '',
@@ -258,18 +205,20 @@ export default function App() {
     source: 'none',
   });
   const [loadingTracks, setLoadingTracks] = useState(true);
-  const [refreshingOnline, setRefreshingOnline] = useState(false);
   const [tracksError, setTracksError] = useState('');
 
   // Offline scanner state
   const [scanningOffline, setScanningOffline] = useState(false);
   const [offlineMessage, setOfflineMessage] = useState('');
-  const [offlineScanLive, setOfflineScanLive] = useState<{
-    addedCount: number;
-    latestTitle: string;
-    recentTitles: string[];
+  const [offlineScanStats, setOfflineScanStats] = useState<{
+    phase: 'discovering' | 'scanning' | 'saving' | 'done';
+    folderName: string;
+    scanned: number;
+    total: number;
+    currentFileName?: string;
+    hiResCount: number;
+    losslessCount: number;
   } | null>(null);
-  const [recentOfflineIds, setRecentOfflineIds] = useState<string[]>([]);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   // Playback state
@@ -279,25 +228,25 @@ export default function App() {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
-  const [volumePopoverOpen, setVolumePopoverOpen] = useState(false);
-  const volumePopoverRef = useRef<HTMLDivElement | null>(null);
+  const [showVolumePopover, setShowVolumePopover] = useState(false);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
   const [audioError, setAudioError] = useState('');
+  const [useCorsFallback, setUseCorsFallback] = useState(false);
 
   // Visualizer & EQ state
   const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars');
   const [eqPreset, setEqPreset] = useState<EqPresetId>('flat');
-  const [showLyrics, setShowLyrics] = useState(true);
+  const [showLyrics, setShowLyrics] = useState(false);
 
   // Search, Filters & Favorites
   const [searchQuery, setSearchQuery] = useState('');
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
-  const [offlineFolderFilter, setOfflineFolderFilter] = useState<string>('all');
+  const [librarySourceTab, setLibrarySourceTab] = useState<LibrarySourceTab>('all');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
   const [favorites, setFavorites] = useState<string[]>(loadSavedFavorites);
 
-  // Settings (Wallpaper + Admin entry) & Chromecast Modal
+  // Settings & Cast Modal
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [castModalOpen, setCastModalOpen] = useState(false);
@@ -306,39 +255,28 @@ export default function App() {
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
 
-  // Audio + Web Audio API refs (audioRef = CORS/WebAudio EQ, plainAudioRef = direct remote streams without CORS)
+  // Audio + Web Audio API refs (dual element for CORS-free fallback)
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const plainAudioRef = useRef<HTMLAudioElement | null>(null);
-  const usePlainAudioRef = useRef(false);
-  const retriedTrackIdsRef = useRef<Set<string>>(new Set());
-  const playbackAttemptRef = useRef(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const eqNodesRef = useRef<BiquadFilterNode[]>([]);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const [analyserState, setAnalyserState] = useState<AnalyserNode | null>(null);
+  const directBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const suppressingSyncBroadcastRef = useRef(false);
 
-  const getActiveAudioEl = useCallback(
-    () => (usePlainAudioRef.current ? plainAudioRef.current : audioRef.current),
-    []
-  );
+  const getActiveAudioEl = useCallback(() => {
+    return useCorsFallback ? plainAudioRef.current : audioRef.current;
+  }, [useCorsFallback]);
 
-  // DLNA/UPnP Cast & Multi-Device WebSocket Sync integrations
-  const dlnaCast = useDlnaCast();
-  const multiSync = useMultiDeviceSync();
-  const [remoteSyncTrack, setRemoteSyncTrack] = useState<Track | null>(null);
-  const [syncStatusNotice, setSyncStatusNotice] = useState('');
-  const isApplyingRemoteSyncRef = useRef(false);
-  const lastAppliedSyncKeyRef = useRef('');
-  const pendingSeekSecRef = useRef<number | null>(null);
-  const latestSyncRoomStateRef = useRef<SyncRoomState | null>(null);
-  const latestEventKeyRef = useRef('');
-  const multiSyncJoinedRef = useRef(false);
-  multiSyncJoinedRef.current = multiSync.joined;
-  latestSyncRoomStateRef.current = multiSync.roomState;
-
-  // Combined catalog (Online/Server + Scanned Offline)
-  const allTracks = useMemo(() => [...tracks, ...offlineTracks], [tracks, offlineTracks]);
+  // Combined catalog (Online/Server + Scanned Offline + Remote synced)
+  const allTracks = useMemo(() => {
+    const base = [...tracks, ...offlineTracks];
+    const ids = new Set(base.map((t) => t.id));
+    const extras = remoteTracks.filter((rt) => !ids.has(rt.id));
+    return [...base, ...extras];
+  }, [tracks, offlineTracks, remoteTracks]);
 
   // Persist appearance preferences
   useEffect(() => {
@@ -358,195 +296,86 @@ export default function App() {
     }
   }, [favorites]);
 
-  const offlineTracksRef = useRef<Track[]>(offlineTracks);
+  // Load persisted offline tracks from IndexedDB on boot
+  useEffect(() => {
+    let active = true;
+    loadOfflineTracksFromIdb().then(async (saved) => {
+      if (!active || saved.length === 0) return;
+      const rebound = await rebindNativeProxyTracks(saved);
+      if (active && rebound.length > 0) {
+        setOfflineTracks(rebound);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const offlineTracksRef = useRef<Track[]>([]);
   useEffect(() => {
     offlineTracksRef.current = offlineTracks;
-    saveOfflineTracksToStorage(offlineTracks);
   }, [offlineTracks]);
 
-  const getLocalOfflineTrack = useCallback(
-    (trackId: string) => offlineTracksRef.current.find((t) => t.id === trackId),
-    []
-  );
-  const wifiP2p = useWifiP2pAudio({
-    joined: multiSync.joined,
-    clientId: multiSync.clientId,
-    getLocalOfflineTrack,
-    sendSignal: multiSync.sendSignal,
-    subscribeSignals: multiSync.subscribeSignals,
-  });
-  const remoteSyncHostMapRef = useRef<
-    Map<string, { hostClientId: string; format?: string; fileName?: string }>
-  >(new Map());
-  const {
-    transferStatus: wifiP2pTransferStatus,
-    p2pError: wifiP2pError,
-    requestTrackP2p,
-    getCachedReceivedUrl,
-    evictCachedTrack,
-    clearCache: clearWifiP2pCache,
-  } = wifiP2p;
-
-  // Revoke offline blob URLs only on unmount
+  // Revoke offline blob URLs ONLY when the app itself unmounts (never when batch-adding tracks)
   useEffect(() => {
     return () => {
       offlineTracksRef.current.forEach((t) => {
         if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
+        if (t.fallbackObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.fallbackObjectUrl);
         if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
       });
     };
   }, []);
 
-  const applyServerTracks = useCallback((nextTracks: Track[], nextB2?: B2ConfigStatus) => {
-    setTracks(nextTracks);
-    if (nextB2) setB2Status(nextB2);
-
-    setCurrentTrackId((prevId) => {
-      const offlineList = offlineTracksRef.current;
-      if (!prevId) {
-        return nextTracks[0]?.id ?? offlineList[0]?.id ?? null;
+  // Fetch initial track catalog
+  const fetchTracks = useCallback(async () => {
+    setLoadingTracks(true);
+    setTracksError('');
+    try {
+      const res = await fetch(resolveApiUrl('/api/tracks'));
+      const data = await readJsonResponse<{ tracks?: Track[]; b2Status?: B2ConfigStatus; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể tải danh sách nhạc.');
       }
-      const stillInOnline = nextTracks.some((t) => t.id === prevId);
-      const stillInOffline = offlineList.some((t) => t.id === prevId);
-      if (stillInOnline || stillInOffline) {
-        return prevId;
+      const list = Array.isArray(data.tracks) ? data.tracks : [];
+      setTracks(list);
+      if (data.b2Status) setB2Status(data.b2Status);
+      if (list.length > 0) {
+        setCurrentTrackId((prev) => (prev && list.some((t) => t.id === prev) ? prev : list[0].id));
       }
-      [audioRef.current, plainAudioRef.current].forEach((el) => {
-        if (!el) return;
-        el.pause();
-        el.removeAttribute('src');
-        el.load();
-      });
-      setIsPlaying(false);
-      setCurrentTime(0);
-      setDuration(0);
-      return nextTracks[0]?.id ?? offlineList[0]?.id ?? null;
-    });
+    } catch (err) {
+      // Fallback to client-side Direct B2 cache if server is offline
+      const directCreds = loadDirectB2Credentials();
+      const cachedDirect = loadCachedDirectB2Tracks();
+      if (cachedDirect.length > 0) {
+        setTracks(cachedDirect);
+        setCurrentTrackId((prev) => prev || cachedDirect[0].id);
+      } else if (directCreds) {
+        try {
+          const synced = await directB2SyncTracks(directCreds);
+          setTracks(synced.tracks);
+          setB2Status(synced.b2Status);
+          if (synced.tracks.length > 0) {
+            setCurrentTrackId((prev) => prev || synced.tracks[0].id);
+          }
+        } catch {
+          setTracksError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ nhạc.');
+        }
+      } else {
+        setTracksError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ nhạc.');
+      }
+    } finally {
+      setLoadingTracks(false);
+    }
   }, []);
 
-  // Fetch track catalog (optionally syncing Backblaze B2)
-  const fetchTracks = useCallback(
-    async (options?: { sync?: boolean; silent?: boolean }) => {
-      const sync = options?.sync ?? false;
-      const silent = options?.silent ?? false;
-
-      if (!getServerBaseUrl() && isDirectB2Configured()) {
-        if (!silent) setLoadingTracks(true);
-        if (sync) setRefreshingOnline(true);
-        setTracksError('');
-        try {
-          const cached = loadCachedDirectB2Tracks();
-          if (cached.length > 0) {
-            applyServerTracks(cached, getDirectB2Status());
-          }
-          if (sync || cached.length === 0) {
-            const result = await directB2SyncCatalog();
-            applyServerTracks(result.tracks, result.b2Status);
-          } else if (!hasValidDirectB2Session()) {
-            await ensureDirectB2Session();
-          }
-        } catch (err) {
-          if (!silent) {
-            setTracksError(
-              err instanceof Error ? err.message : 'Không thể đồng bộ trực tiếp Backblaze B2.'
-            );
-          }
-        } finally {
-          if (!silent) setLoadingTracks(false);
-          if (sync) setRefreshingOnline(false);
-        }
-        return;
-      }
-
-      if (isCapacitorNative() && !getServerBaseUrl()) {
-        if (!silent) {
-          setLoadingTracks(false);
-          setTracksError(
-            'Ứng dụng APK chưa cấu hình máy chủ hoặc Backblaze B2. Vào Quản trị để kết nối trực tiếp Backblaze B2 hoặc nghe nhạc offline.'
-          );
-        }
-        return;
-      }
-
-      if (!silent) setLoadingTracks(true);
-      if (sync) setRefreshingOnline(true);
-      setTracksError('');
-      try {
-        const res = await fetch(resolveApiUrl(`/api/tracks${sync ? '?sync=1' : ''}`), {
-          cache: 'no-store',
-        });
-        const data = await readJsonResponse<{
-          tracks?: Track[];
-          b2Status?: B2ConfigStatus;
-          error?: string;
-        }>(res);
-        if (!res.ok) {
-          if (!silent) setTracksError(data.error || 'Không thể tải danh sách nhạc.');
-          return;
-        }
-        const list = Array.isArray(data.tracks) ? data.tracks : [];
-        applyServerTracks(list, data.b2Status);
-      } catch (err) {
-        if (!silent) {
-          setTracksError(
-            err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
-              ? err.message
-              : 'Không thể kết nối máy chủ nhạc.'
-          );
-        }
-      } finally {
-        if (!silent) setLoadingTracks(false);
-        if (sync) setRefreshingOnline(false);
-      }
-    },
-    [applyServerTracks]
-  );
-
   useEffect(() => {
-    if (isCapacitorNative()) {
-      ensureNativeAudioProxyInfo()
-        .then((info) => {
-          if (info) {
-            setOfflineTracks((prev) => rebindNativeProxyTracks(prev, info));
-          }
-        })
-        .catch(() => null);
-    } else if (offlineTracksRef.current.length > 0) {
-      rehydrateOfflineTracksFromCache(offlineTracksRef.current)
-        .then((restored) => {
-          setOfflineTracks((prev) => {
-            if (prev.length === 0) return prev;
-            const restoredMap = new Map(restored.map((t) => [t.id, t]));
-            let changed = false;
-            const next = prev.map((t) => {
-              const hit = restoredMap.get(t.id);
-              if (hit && hit.localObjectUrl && hit.localObjectUrl !== t.localObjectUrl) {
-                changed = true;
-                return { ...t, localObjectUrl: hit.localObjectUrl };
-              }
-              return t;
-            });
-            return changed ? next : prev;
-          });
-        })
-        .catch(() => {});
-    }
-    fetchTracks({ sync: true });
+    fetchTracks();
   }, [fetchTracks]);
 
-  useEffect(() => {
-    if (activeTab === 'player' || activeTab === 'library') {
-      fetchTracks({ sync: false, silent: true });
-    }
-  }, [activeTab, fetchTracks]);
-
   const currentTrack = useMemo(
-    () =>
-      allTracks.find((t) => t.id === currentTrackId) ||
-      (remoteSyncTrack && remoteSyncTrack.id === currentTrackId ? remoteSyncTrack : null) ||
-      allTracks[0] ||
-      null,
-    [allTracks, currentTrackId, remoteSyncTrack]
+    () => allTracks.find((t) => t.id === currentTrackId) || allTracks[0] || null,
+    [allTracks, currentTrackId]
   );
 
   // Queue filter (Player sidebar)
@@ -566,10 +395,12 @@ export default function App() {
     });
   }, [allTracks, searchQuery, queueFilter, formatFilter, favorites]);
 
-  // Online Library filter (Nhạc Online tab - only online tracks)
-  const filteredOnlineTracks = useMemo(() => {
+  // Library filter (Kho nhạc tab)
+  const filteredLibraryTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return tracks.filter((t) => {
+    return allTracks.filter((t) => {
+      if (librarySourceTab === 'online' && t.source === 'offline') return false;
+      if (librarySourceTab === 'offline' && t.source !== 'offline') return false;
       if (!matchesFormatFilter(t, formatFilter)) return false;
       if (!q) return true;
       return (
@@ -578,59 +409,11 @@ export default function App() {
         t.album.toLowerCase().includes(q)
       );
     });
-  }, [tracks, searchQuery, formatFilter]);
-
-  const onlineStorageStats = useMemo(() => {
-    const fallbackTotal = 10 * 1024 * 1024 * 1024;
-    const tracksUsedBytes = tracks.reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
-    const serverStorage = b2Status.storage;
-    const totalBytes =
-      serverStorage && serverStorage.totalBytes > 0 ? serverStorage.totalBytes : fallbackTotal;
-    const usedBytes =
-      serverStorage && serverStorage.usedBytes >= tracksUsedBytes
-        ? serverStorage.usedBytes
-        : tracksUsedBytes;
-    const remainingBytes = Math.max(0, totalBytes - usedBytes);
-    const usedPercent =
-      totalBytes > 0 ? Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)) : 0;
-    return {
-      totalBytes,
-      usedBytes,
-      remainingBytes,
-      usedPercent,
-    };
-  }, [b2Status.storage, tracks]);
-
-  const offlineFolders = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const t of offlineTracks) {
-      const folder = t.album || 'Bộ nhớ thiết bị';
-      counts.set(folder, (counts.get(folder) || 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count);
-  }, [offlineTracks]);
-
-  const filteredOfflineTracks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return offlineTracks.filter((t) => {
-      if (offlineFolderFilter !== 'all' && (t.album || 'Bộ nhớ thiết bị') !== offlineFolderFilter) {
-        return false;
-      }
-      if (!matchesFormatFilter(t, formatFilter)) return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q)
-      );
-    });
-  }, [offlineTracks, offlineFolderFilter, searchQuery, formatFilter]);
+  }, [allTracks, searchQuery, librarySourceTab, formatFilter]);
 
   const ensureAudioGraph = useCallback(() => {
     const audioEl = audioRef.current;
-    if (!audioEl) return;
+    if (!audioEl || useCorsFallback) return;
 
     if (!audioCtxRef.current) {
       const AudioCtx =
@@ -660,12 +443,6 @@ export default function App() {
       prevNode.connect(analyser);
       analyser.connect(ctx.destination);
 
-      ctx.onstatechange = () => {
-        if (ctx.state === 'suspended' && audioRef.current && !audioRef.current.paused) {
-          ctx.resume().catch(() => {});
-        }
-      };
-
       audioCtxRef.current = ctx;
       sourceNodeRef.current = source;
       eqNodesRef.current = filters;
@@ -676,24 +453,7 @@ export default function App() {
     if (audioCtxRef.current.state === 'suspended') {
       audioCtxRef.current.resume().catch(() => {});
     }
-  }, [eqPreset]);
-
-  // Keep background audio graph alive across tab/screen-lock transitions
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      const activeEl = getActiveAudioEl();
-      if (
-        !usePlainAudioRef.current &&
-        activeEl &&
-        !activeEl.paused &&
-        audioCtxRef.current?.state === 'suspended'
-      ) {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [getActiveAudioEl]);
+  }, [eqPreset, useCorsFallback]);
 
   useEffect(() => {
     const gains = EQ_PRESETS[eqPreset].gains;
@@ -703,724 +463,245 @@ export default function App() {
   }, [eqPreset]);
 
   useEffect(() => {
-    [audioRef.current, plainAudioRef.current].forEach((el) => {
-      if (!el) return;
-      el.volume = volume;
-      el.muted = muted;
-    });
+    if (audioRef.current) {
+      audioRef.current.volume = volume;
+      audioRef.current.muted = muted;
+    }
+    if (plainAudioRef.current) {
+      plainAudioRef.current.volume = volume;
+      plainAudioRef.current.muted = muted;
+    }
   }, [volume, muted]);
 
-  useEffect(() => {
-    if (!volumePopoverOpen) return;
-    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
-      if (volumePopoverRef.current && !volumePopoverRef.current.contains(e.target as Node)) {
-        setVolumePopoverOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setVolumePopoverOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('touchstart', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('touchstart', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [volumePopoverOpen]);
-
-  const applyVolumeLevel = useCallback(
-    (nextLevel: number) => {
-      const clamped = Math.max(0, Math.min(1, Math.round(nextLevel * 100) / 100));
-      setVolume(clamped);
-      setMuted(clamped === 0);
-      if (dlnaCast.castConnected) {
-        dlnaCast.setCastVolumeLevel(clamped);
-      }
-    },
-    [dlnaCast]
-  );
-
-  const stepVolume = useCallback(
-    (delta: number) => {
-      const base = muted ? 0 : volume;
-      applyVolumeLevel(base + delta);
-    },
-    [applyVolumeLevel, muted, volume]
-  );
-
-  const isDirectB2Active = () => !getServerBaseUrl() && isDirectB2Configured();
-
-  const shouldUsePlainAudio = useCallback((track: Track, streamUrl: string): boolean => {
-    if (!streamUrl) return false;
-    if (streamUrl.startsWith('http://127.0.0.1:')) return false;
-    if (track.source === 'offline') return false;
-    if (isDirectB2Active() && track.source === 'b2') return true;
-    if (streamUrl.startsWith('http://') || streamUrl.startsWith('https://')) {
-      if (streamUrl.startsWith(window.location.origin)) return false;
-      const serverBase = getServerBaseUrl();
-      if (serverBase && streamUrl.startsWith(serverBase)) return false;
-      return true;
-    }
-    return false;
-  }, []);
-
   const getTrackAudioUrl = useCallback((track: Track): string => {
-    if (track.remoteStreamUrl) {
-      return track.remoteStreamUrl.startsWith('/')
-        ? resolveApiUrl(track.remoteStreamUrl)
-        : track.remoteStreamUrl;
-    }
+    if (track.remoteStreamUrl) return track.remoteStreamUrl;
     if (track.source === 'offline') {
-      if (track.localObjectUrl) {
-        if (isCapacitorNative()) {
-          return (
-            rebindNativeProxyUrl(track.localObjectUrl, getCachedNativeProxyInfo()) ||
-            track.localObjectUrl
-          );
-        }
-        return track.localObjectUrl;
-      }
-      return track.fallbackObjectUrl || '';
+      return track.localObjectUrl || track.fallbackObjectUrl || track.lanStreamUrl || '';
     }
-    if (isDirectB2Active() && track.source === 'b2') {
-      if (isCapacitorNative()) {
-        const reqInfo = getDirectB2StreamRequestInfo(track);
-        if (reqInfo) {
-          const proxied = buildNativeB2ProxyUrl(reqInfo);
-          if (proxied) return proxied;
-        }
-      }
-      return resolveDirectB2TrackStreamUrl(track);
-    }
+    const cachedDirect = directBlobCacheRef.current.get(track.id);
+    if (cachedDirect) return cachedDirect;
     return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
   }, []);
 
-  const getCastAudioUrl = useCallback(
-    (track: Track): string => {
-      if (track.remoteStreamUrl) {
-        return track.remoteStreamUrl.startsWith('/')
-          ? resolveApiUrl(track.remoteStreamUrl)
-          : track.remoteStreamUrl;
-      }
-      if (isDirectB2Active() && track.source === 'b2') {
-        if (isCapacitorNative()) {
-          const reqInfo = getDirectB2StreamRequestInfo(track);
-          if (reqInfo) {
-            const lanUrl = buildNativeB2ProxyUrl({ ...reqInfo, preferLan: true });
-            if (lanUrl) return lanUrl;
-          }
-        }
-        return resolveDirectB2TrackStreamUrl(track);
-      }
-      if (track.source === 'offline') {
-        return getTrackAudioUrl(track);
-      }
-      if (!getServerBaseUrl()) {
-        return `/api/tracks/${encodeURIComponent(track.id)}/stream`;
-      }
-      return getTrackAudioUrl(track);
-    },
-    [getTrackAudioUrl]
-  );
+  // Multi-Device Sync & Wi-Fi P2P Audio Hooks
+  const signalSenderRef = useRef<(to: string, type: string, data: unknown) => void>(() => {});
+  const tunnelSenderRef = useRef<(to: string, payload: unknown) => boolean>(() => false);
 
-  const toSyncTrackMeta = useCallback(
-    (track: Track): SyncTrackMeta => {
-      const coverUrl = track.source === 'offline' ? undefined : resolveCoverUrl(track);
-      const isLocalOffline = track.source === 'offline' && !track.remoteStreamUrl;
-      const nativeInfo = isCapacitorNative() ? getCachedNativeProxyInfo() : null;
-      const lanStreamUrl =
-        isLocalOffline && nativeInfo ? toLanProxyUrl(track.localObjectUrl, nativeInfo) : undefined;
-      const lanCoverUrl =
-        isLocalOffline && nativeInfo && track.coverUrl?.startsWith('http://127.0.0.1:')
-          ? toLanProxyUrl(track.coverUrl, nativeInfo)
-          : undefined;
-      const preservedHostId =
-        track.source === 'offline'
-          ? isLocalOffline
-            ? multiSync.clientId
-            : multiSync.roomState?.trackMeta?.hostClientId
-          : undefined;
+  const p2p = useWifiP2pAudio({
+    offlineTracks,
+    sendSignal: (to, type, data) => signalSenderRef.current(to, type, data),
+    sendTunnel: (to, payload) => tunnelSenderRef.current(to, payload),
+  });
 
-      return {
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        format: track.format,
-        fileName: track.fileName,
-        fileSize: track.fileSize,
-        duration: track.duration,
-        source: track.source,
-        coverUrl,
-        hostClientId: preservedHostId,
-        lanStreamUrl:
-          lanStreamUrl && !lanStreamUrl.startsWith('http://127.0.0.1:')
-            ? lanStreamUrl
-            : undefined,
-        lanCoverUrl:
-          lanCoverUrl && !lanCoverUrl.startsWith('http://127.0.0.1:') ? lanCoverUrl : undefined,
-      };
-    },
-    [multiSync.clientId, multiSync.roomState?.trackMeta?.hostClientId]
-  );
+  const syncApplyPendingRef = useRef<number>(0);
 
-  const handledFailureAttemptRef = useRef<number>(-1);
+  const handleRemoteSyncState = useCallback(
+    async (state: RoomPlaybackState, action: string, serverTime: number) => {
+      const targetTrack = state.track;
+      const estimatedNow = Date.now();
+      const ageSec = state.isPlaying ? Math.max(0, (estimatedNow - serverTime) / 1000) : 0;
+      const desiredTime = Math.max(0, state.currentTime + (action === 'pause' ? 0 : ageSec));
 
-  const diagnoseAndHandleAudioFailure = useCallback(
-    async (params: {
-      track: Track | undefined;
-      streamUrl: string;
-      usePlain: boolean;
-      mediaCode?: number;
-      errName?: string;
-      startAtSec?: number;
-      attemptId: number;
-      retryFn: (track: Track, url: string, forcePlain: boolean, startAtSec?: number) => void;
-    }) => {
-      const { track, streamUrl, usePlain, mediaCode, errName, startAtSec, attemptId, retryFn } =
-        params;
-
-      if (errName === 'AbortError') return;
-
-      if (errName === 'NotAllowedError') {
-        setIsPlaying(false);
-        setAudioError('Thiết bị tạm chặn phát tự động — hãy bấm nút Phát để bắt đầu.');
-        return;
-      }
-
-      if (handledFailureAttemptRef.current === attemptId) {
-        return;
-      }
-      handledFailureAttemptRef.current = attemptId;
-
-      if (
-        track &&
-        track.source === 'offline' &&
-        track.fallbackObjectUrl &&
-        streamUrl !== track.fallbackObjectUrl &&
-        !retriedTrackIdsRef.current.has(`${track.id}:fb`)
-      ) {
-        retriedTrackIdsRef.current.add(`${track.id}:fb`);
-        retryFn(track, track.fallbackObjectUrl, usePlain, startAtSec);
-        return;
-      }
-
-      if (
-        track &&
-        isDirectB2Active() &&
-        track.source === 'b2' &&
-        !retriedTrackIdsRef.current.has(`${track.id}:b2auth`)
-      ) {
-        retriedTrackIdsRef.current.add(`${track.id}:b2auth`);
-        const nextAttemptId = ++playbackAttemptRef.current;
-        try {
-          await Promise.all([
-            ensureDirectB2Session(true),
-            isCapacitorNative() ? ensureNativeAudioProxyInfo() : Promise.resolve(null),
-          ]);
-          if (playbackAttemptRef.current !== nextAttemptId) return;
-          const freshUrl = getTrackAudioUrl(track);
-          if (freshUrl) {
-            retryFn(track, freshUrl, usePlain, startAtSec);
-            return;
-          }
-        } catch (authErr) {
-          if (playbackAttemptRef.current !== nextAttemptId) return;
-          setIsPlaying(false);
-          setAudioError(
-            authErr instanceof Error
-              ? authErr.message
-              : 'Không thể xác thực lại phiên Backblaze B2.'
-          );
-          return;
-        }
-      }
-
-      if (
-        track &&
-        track.source === 'offline' &&
-        track.remoteStreamUrl &&
-        multiSyncJoinedRef.current
-      ) {
-        const hostInfo = remoteSyncHostMapRef.current.get(track.id);
-        const isLanHttp = !track.remoteStreamUrl.startsWith('blob:');
-
-        if (isLanHttp && hostInfo?.hostClientId && !retriedTrackIdsRef.current.has(`${track.id}:p2p`)) {
-          retriedTrackIdsRef.current.add(`${track.id}:p2p`);
-          const nextAttemptId = ++playbackAttemptRef.current;
-          setSyncStatusNotice(
-            `Đang chuyển sang nhận trực tiếp WebRTC qua Wi-Fi cho bài "${track.title}"...`
-          );
-          try {
-            const p2pResult = await requestTrackP2p({
-              hostClientId: hostInfo.hostClientId,
-              trackId: track.id,
-              format: hostInfo.format || track.format,
-              fileName: hostInfo.fileName || track.fileName,
-              skipLanHttp: true,
-              forceRefresh: true,
-            });
-            if (playbackAttemptRef.current !== nextAttemptId) return;
-            setSyncStatusNotice('');
-            if (p2pResult?.url) {
-              const updatedTrack: Track = { ...track, remoteStreamUrl: p2pResult.url };
-              setRemoteSyncTrack(updatedTrack);
-              retryFn(updatedTrack, p2pResult.url, usePlain, startAtSec);
-              return;
-            }
-          } catch {
-            if (playbackAttemptRef.current !== nextAttemptId) return;
-            setSyncStatusNotice('');
-          }
-        } else if (
-          !isLanHttp &&
-          !usePlain &&
-          !retriedTrackIdsRef.current.has(`${track.id}:plain`)
-        ) {
-          retriedTrackIdsRef.current.add(`${track.id}:plain`);
-          retryFn(track, streamUrl, true, startAtSec);
-          return;
-        } else if (
-          !isLanHttp &&
-          hostInfo?.hostClientId &&
-          !retriedTrackIdsRef.current.has(`${track.id}:p2pblob`)
-        ) {
-          retriedTrackIdsRef.current.add(`${track.id}:p2pblob`);
-          evictCachedTrack(track.id);
-          const nextAttemptId = ++playbackAttemptRef.current;
-          setSyncStatusNotice(`Đang tải lại bài "${track.title}" qua Wi-Fi P2P...`);
-          try {
-            const p2pResult = await requestTrackP2p({
-              hostClientId: hostInfo.hostClientId,
-              trackId: track.id,
-              format: hostInfo.format || track.format,
-              fileName: hostInfo.fileName || track.fileName,
-              skipLanHttp: true,
-              forceRefresh: true,
-            });
-            if (playbackAttemptRef.current !== nextAttemptId) return;
-            setSyncStatusNotice('');
-            if (p2pResult?.url) {
-              const updatedTrack: Track = { ...track, remoteStreamUrl: p2pResult.url };
-              setRemoteSyncTrack(updatedTrack);
-              retryFn(updatedTrack, p2pResult.url, false, startAtSec);
-              return;
-            }
-          } catch {
-            if (playbackAttemptRef.current !== nextAttemptId) return;
-            setSyncStatusNotice('');
-          }
-        }
-      }
-
-      const isHttpStream =
-        streamUrl.startsWith('/api/') ||
-        streamUrl.startsWith('http://') ||
-        streamUrl.startsWith('https://');
-
-      if (isHttpStream) {
-        try {
-          const probeRes = await fetch(streamUrl, {
-            method: 'GET',
-            headers: { Range: 'bytes=0-1' },
-          });
-          if (playbackAttemptRef.current !== attemptId) return;
-
-          if (!probeRes.ok && probeRes.status !== 206) {
-            const rawText = await probeRes.text().catch(() => '');
-            let parsedCode = '';
-            let parsedError = '';
-            let parsedMessage = '';
-            if (rawText) {
-              try {
-                const json = JSON.parse(rawText) as {
-                  code?: unknown;
-                  error?: unknown;
-                  message?: unknown;
-                };
-                parsedCode = typeof json.code === 'string' ? json.code : '';
-                parsedError = typeof json.error === 'string' ? json.error : '';
-                parsedMessage = typeof json.message === 'string' ? json.message : '';
-              } catch {
-                // Non-JSON error body
-              }
-            }
-
-            setIsPlaying(false);
-            if (parsedCode === 'download_cap_exceeded') {
-              setAudioError(
-                parsedError ||
-                  'Backblaze B2 đã hết hạn mức tải xuống hôm nay (gói miễn phí giới hạn 1 GB hoặc 2.500 lượt Class B/ngày). Hãy vào Backblaze.com → Caps & Alerts để tăng hạn mức hoặc thử lại sau.'
-              );
-              return;
-            }
-            if (parsedError) {
-              setAudioError(parsedError);
-              return;
-            }
-            if (probeRes.status === 401) {
-              setAudioError(
-                'Phiên Backblaze B2 hết hạn hoặc thiếu quyền đọc tệp. Hãy kiểm tra lại trong Quản trị.'
-              );
-              return;
-            }
-            if (probeRes.status === 404) {
-              setAudioError(
-                'Không tìm thấy tệp âm thanh trên máy chủ hoặc Backblaze B2. Hãy bấm Cập nhật danh sách.'
-              );
-              return;
-            }
-            setAudioError(
-              parsedMessage
-                ? `Máy chủ trả về lỗi HTTP ${probeRes.status}: ${parsedMessage}`
-                : `Không thể tải luồng nhạc từ máy chủ (HTTP ${probeRes.status}).`
-            );
-            return;
-          }
-
-          const probeMime = (probeRes.headers.get('content-type') || '').split(';')[0].trim();
-          await probeRes.body?.cancel().catch(() => {});
-
+      suppressingSyncBroadcastRef.current = true;
+      try {
+        if (targetTrack) {
+          let resolvedUrl = targetTrack.remoteStreamUrl;
           if (
-            track &&
-            !usePlain &&
-            !retriedTrackIdsRef.current.has(`${track.id}:plain`)
+            targetTrack.source === 'offline' &&
+            !resolvedUrl &&
+            targetTrack.hostClientId
           ) {
-            retriedTrackIdsRef.current.add(`${track.id}:plain`);
-            retryFn(track, streamUrl, true, startAtSec);
-            return;
-          }
-
-          setIsPlaying(false);
-          setAudioError(
-            `Trình duyệt không giải mã được tệp ${track?.format || 'âm thanh'} này${probeMime ? ` (${probeMime})` : ''}${mediaCode ? ` (code=${mediaCode})` : ''}.`
-          );
-          return;
-        } catch {
-          if (playbackAttemptRef.current !== attemptId) return;
-          if (
-            track &&
-            !usePlain &&
-            (streamUrl.startsWith('http://') || streamUrl.startsWith('https://')) &&
-            !streamUrl.startsWith(window.location.origin) &&
-            !retriedTrackIdsRef.current.has(`${track.id}:plain`)
-          ) {
-            retriedTrackIdsRef.current.add(`${track.id}:plain`);
-            retryFn(track, streamUrl, true, startAtSec);
-            return;
-          }
-          setIsPlaying(false);
-          setAudioError(
-            'Không thể kết nối luồng phát nhạc. Hãy kiểm tra lại mạng hoặc địa chỉ máy chủ.'
-          );
-          return;
-        }
-      }
-
-      setIsPlaying(false);
-      const detail = [errName, mediaCode ? `code=${mediaCode}` : ''].filter(Boolean).join(', ');
-      setAudioError(
-        `Không thể phát bài hát này${detail ? ` (${detail})` : ''}. Hãy kiểm tra lại tệp âm thanh.`
-      );
-    },
-    [evictCachedTrack, getTrackAudioUrl, requestTrackP2p]
-  );
-
-  const startPlaybackWithUrl = useCallback(
-    (track: Track, streamUrl: string, forcePlain = false, startAtSec?: number) => {
-      const attemptId = ++playbackAttemptRef.current;
-      handledFailureAttemptRef.current = -1;
-
-      if (!streamUrl) {
-        setIsPlaying(false);
-        setAudioError(
-          track.source === 'b2'
-            ? 'Phiên Backblaze B2 chưa sẵn sàng hoặc đã hết hạn. Hãy thử phát lại.'
-            : 'Không tìm thấy đường dẫn phát nhạc hợp lệ.'
-        );
-        return;
-      }
-
-      const usePlain = forcePlain || shouldUsePlainAudio(track, streamUrl);
-      usePlainAudioRef.current = usePlain;
-
-      const targetEl = usePlain ? plainAudioRef.current : audioRef.current;
-      const inactiveEl = usePlain ? audioRef.current : plainAudioRef.current;
-
-      if (inactiveEl && !inactiveEl.paused) {
-        inactiveEl.pause();
-      }
-      if (inactiveEl?.getAttribute('src')) {
-        inactiveEl.removeAttribute('src');
-        inactiveEl.load();
-      }
-
-      if (!targetEl) return;
-
-      if (!usePlain) {
-        ensureAudioGraph();
-      }
-      targetEl.volume = volume;
-      targetEl.muted = muted;
-
-      const srcChanged = targetEl.getAttribute('src') !== streamUrl;
-      if (srcChanged) {
-        pendingSeekSecRef.current =
-          typeof startAtSec === 'number' && startAtSec > 0 ? startAtSec : null;
-        targetEl.src = streamUrl;
-      } else if (typeof startAtSec === 'number' && startAtSec >= 0) {
-        pendingSeekSecRef.current = null;
-        targetEl.currentTime = startAtSec;
-        setCurrentTime(startAtSec);
-      }
-
-      targetEl
-        .play()
-        .then(() => {
-          if (playbackAttemptRef.current !== attemptId) return;
-          if (pendingSeekSecRef.current !== null && targetEl.readyState >= 1) {
-            targetEl.currentTime = pendingSeekSecRef.current;
-            setCurrentTime(pendingSeekSecRef.current);
-            pendingSeekSecRef.current = null;
-          }
-          setIsPlaying(true);
-          setAudioError('');
-        })
-        .catch((err: unknown) => {
-          if (playbackAttemptRef.current !== attemptId) return;
-          const errName =
-            err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
-          void diagnoseAndHandleAudioFailure({
-            track,
-            streamUrl,
-            usePlain,
-            mediaCode: targetEl.error?.code,
-            errName,
-            startAtSec,
-            attemptId,
-            retryFn: startPlaybackWithUrl,
-          });
-        });
-    },
-    [diagnoseAndHandleAudioFailure, ensureAudioGraph, muted, shouldUsePlainAudio, volume]
-  );
-
-  const playTrack = useCallback(
-    (track: Track, options?: { skipSyncEmit?: boolean; startAtSec?: number }) => {
-      setAudioError('');
-      setCurrentTrackId(track.id);
-      retriedTrackIdsRef.current.delete(track.id);
-      retriedTrackIdsRef.current.delete(`${track.id}:fb`);
-      retriedTrackIdsRef.current.delete(`${track.id}:plain`);
-      retriedTrackIdsRef.current.delete(`${track.id}:b2auth`);
-      retriedTrackIdsRef.current.delete(`${track.id}:p2p`);
-      retriedTrackIdsRef.current.delete(`${track.id}:p2pblob`);
-
-      if (!options?.skipSyncEmit && multiSync.joined && !isApplyingRemoteSyncRef.current) {
-        multiSync.emitCommand({
-          action: 'track',
-          trackId: track.id,
-          trackMeta: toSyncTrackMeta(track),
-          positionSec: options?.startAtSec ?? 0,
-          isPlaying: true,
-        });
-      }
-
-      if (dlnaCast.castConnected) {
-        [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
-        const prepareCast = async () => {
-          if (isDirectB2Active() && track.source === 'b2' && !hasValidDirectB2Session()) {
-            await ensureDirectB2Session();
-          }
-          const streamUrl = getCastAudioUrl(track);
-          const coverUrl = resolveCoverUrl(track);
-          const ok = await dlnaCast.loadTrackToCast(track, streamUrl, coverUrl);
-          if (!ok) {
-            setCastModalOpen(true);
-          }
-        };
-        prepareCast().catch(() => {});
-        return;
-      }
-
-      if (isDirectB2Active() && track.source === 'b2') {
-        const needsSession = !hasValidDirectB2Session();
-        const needsProxy = isCapacitorNative();
-        if (needsSession || needsProxy) {
-          const attemptId = ++playbackAttemptRef.current;
-          Promise.all([
-            needsSession ? ensureDirectB2Session() : Promise.resolve(null),
-            needsProxy ? ensureNativeAudioProxyInfo() : Promise.resolve(null),
-          ])
-            .then(() => {
-              if (playbackAttemptRef.current !== attemptId) return;
-              const freshUrl = getTrackAudioUrl(track);
-              startPlaybackWithUrl(track, freshUrl, false, options?.startAtSec);
-            })
-            .catch((err) => {
-              if (playbackAttemptRef.current !== attemptId) return;
-              setIsPlaying(false);
-              setAudioError(
-                err instanceof Error ? err.message : 'Không thể xác thực lại phiên Backblaze B2.'
+            const applySeq = ++syncApplyPendingRef.current;
+            try {
+              resolvedUrl = await p2p.requestOfflineTrackFromPeer(
+                targetTrack,
+                targetTrack.hostClientId
               );
-            });
-          return;
-        }
-      }
+            } catch (err) {
+              setAudioError(
+                err instanceof Error
+                  ? err.message
+                  : 'Không thể lấy tệp nhạc offline qua Wi-Fi.'
+              );
+              return;
+            }
+            if (applySeq !== syncApplyPendingRef.current) return;
+          }
 
-      const streamUrl = getTrackAudioUrl(track);
-      startPlaybackWithUrl(track, streamUrl, false, options?.startAtSec);
-    },
-    [
-      dlnaCast,
-      getCastAudioUrl,
-      getTrackAudioUrl,
-      multiSync,
-      startPlaybackWithUrl,
-      toSyncTrackMeta,
-    ]
-  );
+          const enrichedTrack: Track = {
+            ...targetTrack,
+            remoteStreamUrl: resolvedUrl,
+          };
 
-  // When a DLNA TV/speaker connects, forward current track to the DLNA renderer
-  const prevCastConnectedRef = useRef(false);
-  useEffect(() => {
-    const justConnected = dlnaCast.castConnected && !prevCastConnectedRef.current;
-    prevCastConnectedRef.current = dlnaCast.castConnected;
+          setRemoteTracks((prev) => {
+            const idx = prev.findIndex((t) => t.id === enrichedTrack.id);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = enrichedTrack;
+              return copy;
+            }
+            return [enrichedTrack, ...prev];
+          });
+          setCurrentTrackId(enrichedTrack.id);
 
-    if (justConnected) {
-      [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
-      setIsPlaying(false);
-    }
-  }, [dlnaCast.castConnected]);
-
-  useEffect(() => {
-    if (!currentTrack) {
-      [audioRef.current, plainAudioRef.current].forEach((el) => {
-        if (!el) return;
-        el.pause();
-        el.removeAttribute('src');
-        el.load();
-      });
-      setIsPlaying(false);
-      setCurrentTime(0);
-      setDuration(0);
-      return;
-    }
-
-    const streamUrl = getTrackAudioUrl(currentTrack);
-    if (!streamUrl) return;
-    const usePlain =
-      shouldUsePlainAudio(currentTrack, streamUrl) ||
-      retriedTrackIdsRef.current.has(`${currentTrack.id}:plain`);
-    usePlainAudioRef.current = usePlain;
-    const targetEl = usePlain ? plainAudioRef.current : audioRef.current;
-    const inactiveEl = usePlain ? audioRef.current : plainAudioRef.current;
-
-    if (inactiveEl && inactiveEl.getAttribute('src')) {
-      inactiveEl.pause();
-      inactiveEl.removeAttribute('src');
-      inactiveEl.load();
-    }
-
-    if (targetEl && targetEl.getAttribute('src') !== streamUrl) {
-      targetEl.src = streamUrl;
-      setCurrentTime(0);
-      setDuration(currentTrack.duration || 0);
-    }
-  }, [currentTrack, getTrackAudioUrl, shouldUsePlainAudio]);
-
-  const togglePlayPause = useCallback(() => {
-    if (dlnaCast.castConnected) {
-      dlnaCast.toggleCastPlayPause();
-      return;
-    }
-
-    if (!currentTrack) return;
-    setAudioError('');
-
-    if (isDirectB2Active() && currentTrack.source === 'b2') {
-      const needsSession = !hasValidDirectB2Session();
-      const needsProxy = isCapacitorNative();
-      if (needsSession || needsProxy) {
-        const attemptId = ++playbackAttemptRef.current;
-        Promise.all([
-          needsSession ? ensureDirectB2Session() : Promise.resolve(null),
-          needsProxy ? ensureNativeAudioProxyInfo() : Promise.resolve(null),
-        ])
-          .then(() => {
-            if (playbackAttemptRef.current !== attemptId) return;
-            const freshUrl = getTrackAudioUrl(currentTrack);
-            const nextUsePlain = shouldUsePlainAudio(currentTrack, freshUrl);
-            const activeEl = nextUsePlain ? plainAudioRef.current : audioRef.current;
-            if (!activeEl || activeEl.paused) {
-              if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
-                multiSync.emitCommand({
-                  action: 'play',
-                  trackId: currentTrack.id,
-                  trackMeta: toSyncTrackMeta(currentTrack),
-                  positionSec: activeEl?.currentTime || currentTime,
-                });
-              }
-              startPlaybackWithUrl(currentTrack, freshUrl, nextUsePlain);
+          const activeEl = getActiveAudioEl();
+          if (activeEl) {
+            const streamUrl = getTrackAudioUrl(enrichedTrack);
+            if (streamUrl && activeEl.src !== streamUrl && !activeEl.src.endsWith(streamUrl)) {
+              activeEl.src = streamUrl;
+            }
+            if (Math.abs(activeEl.currentTime - desiredTime) > 0.65) {
+              activeEl.currentTime = desiredTime;
+              setCurrentTime(desiredTime);
+            }
+            if (state.isPlaying) {
+              activeEl
+                .play()
+                .then(() => {
+                  setAudioError('');
+                  setIsPlaying(true);
+                })
+                .catch(() => setIsPlaying(false));
             } else {
               activeEl.pause();
               setIsPlaying(false);
-              if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
-                multiSync.emitCommand({
-                  action: 'pause',
-                  positionSec: activeEl.currentTime || currentTime,
-                });
-              }
             }
-          })
-          .catch((err) => {
-            if (playbackAttemptRef.current !== attemptId) return;
-            setIsPlaying(false);
-            setAudioError(
-              err instanceof Error ? err.message : 'Không thể xác thực lại Backblaze B2.'
-            );
-          });
-        return;
+          }
+        } else {
+          const activeEl = getActiveAudioEl();
+          if (activeEl) {
+            if (state.isPlaying) {
+              activeEl.play().then(() => setIsPlaying(true)).catch(() => {});
+            } else {
+              activeEl.pause();
+              setIsPlaying(false);
+            }
+          }
+        }
+      } finally {
+        window.setTimeout(() => {
+          suppressingSyncBroadcastRef.current = false;
+        }, 120);
       }
-    }
+    },
+    [getActiveAudioEl, getTrackAudioUrl, p2p]
+  );
 
+  const sync = useMultiDeviceSync({
+    onRemoteState: handleRemoteSyncState,
+    onSignal: (from, type, data) => p2p.handleSignal(from, type, data),
+    onTunnel: (from, payload) => p2p.handleTunnelMessage(from, payload),
+  });
+
+  signalSenderRef.current = sync.sendSignal;
+  tunnelSenderRef.current = sync.sendTunnel;
+
+  const dlna = useDlnaCast();
+
+  // Periodic time_sync broadcast when Host is playing
+  useEffect(() => {
+    if (!sync.connected || sync.role !== 'host' || !isPlaying) return;
+    const timer = window.setInterval(() => {
+      const el = getActiveAudioEl();
+      if (!el || el.paused) return;
+      sync.broadcastCommand('time_sync', {
+        track: currentTrack,
+        currentTime: el.currentTime,
+        isPlaying: true,
+      });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [sync, isPlaying, currentTrack, getActiveAudioEl]);
+
+  const playTrack = useCallback(
+    (track: Track) => {
+      setAudioError('');
+      setUseCorsFallback(false);
+      setCurrentTrackId(track.id);
+      if (plainAudioRef.current) {
+        plainAudioRef.current.pause();
+        plainAudioRef.current.removeAttribute('src');
+      }
+      const audioEl = audioRef.current;
+      if (!audioEl) return;
+
+      ensureAudioGraph();
+      const streamUrl = getTrackAudioUrl(track);
+      if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
+        audioEl.src = streamUrl;
+      }
+      audioEl
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          if (sync.connected && !suppressingSyncBroadcastRef.current) {
+            sync.broadcastCommand('play', {
+              track,
+              currentTime: 0,
+              isPlaying: true,
+            });
+          }
+        })
+        .catch(() => {
+          setIsPlaying(false);
+        });
+    },
+    [ensureAudioGraph, getTrackAudioUrl, sync]
+  );
+
+  useEffect(() => {
+    const activeEl = getActiveAudioEl();
+    if (!activeEl || !currentTrack) return;
     const streamUrl = getTrackAudioUrl(currentTrack);
-    const usePlain = shouldUsePlainAudio(currentTrack, streamUrl);
-    const activeEl = usePlain ? plainAudioRef.current : audioRef.current;
-    if (!activeEl) return;
+    if (
+      streamUrl &&
+      (!activeEl.src || (activeEl.src !== streamUrl && !activeEl.src.endsWith(streamUrl)))
+    ) {
+      activeEl.src = streamUrl;
+      setCurrentTime(0);
+      setDuration(currentTrack.duration || 0);
+    }
+  }, [currentTrack, getActiveAudioEl, getTrackAudioUrl]);
 
-    if (activeEl.paused) {
-      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
-        multiSync.emitCommand({
-          action: 'play',
-          trackId: currentTrack.id,
-          trackMeta: toSyncTrackMeta(currentTrack),
-          positionSec: activeEl.currentTime || currentTime,
-        });
+  const togglePlayPause = useCallback(() => {
+    const audioEl = getActiveAudioEl();
+    if (!audioEl || !currentTrack) return;
+    setAudioError('');
+    if (!useCorsFallback) ensureAudioGraph();
+
+    if (audioEl.paused) {
+      const streamUrl = getTrackAudioUrl(currentTrack);
+      if (streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
+        audioEl.src = streamUrl;
       }
-      startPlaybackWithUrl(currentTrack, streamUrl, usePlain);
+      audioEl
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          if (sync.connected && !suppressingSyncBroadcastRef.current) {
+            sync.broadcastCommand('play', {
+              track: currentTrack,
+              currentTime: audioEl.currentTime,
+              isPlaying: true,
+            });
+          }
+        })
+        .catch(() => {
+          setAudioError('Trình duyệt chặn phát tự động hoặc luồng âm thanh gặp sự cố.');
+          setIsPlaying(false);
+        });
     } else {
-      activeEl.pause();
+      audioEl.pause();
       setIsPlaying(false);
-      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
-        multiSync.emitCommand({
-          action: 'pause',
-          positionSec: activeEl.currentTime || currentTime,
+      if (sync.connected && !suppressingSyncBroadcastRef.current) {
+        sync.broadcastCommand('pause', {
+          track: currentTrack,
+          currentTime: audioEl.currentTime,
+          isPlaying: false,
         });
       }
     }
-  }, [
-    currentTime,
-    currentTrack,
-    dlnaCast,
-    getTrackAudioUrl,
-    multiSync,
-    shouldUsePlainAudio,
-    startPlaybackWithUrl,
-    toSyncTrackMeta,
-  ]);
+  }, [currentTrack, ensureAudioGraph, getActiveAudioEl, getTrackAudioUrl, sync, useCorsFallback]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -1440,15 +721,12 @@ export default function App() {
     const audioEl = getActiveAudioEl();
     if (audioEl && audioEl.currentTime > 3) {
       audioEl.currentTime = 0;
-      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
-        multiSync.emitCommand({ action: 'seek', positionSec: 0 });
-      }
       return;
     }
     const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
     const prevIdx = idx <= 0 ? allTracks.length - 1 : idx - 1;
     playTrack(allTracks[prevIdx]);
-  }, [allTracks, currentTrack, getActiveAudioEl, multiSync, playTrack]);
+  }, [allTracks, currentTrack, getActiveAudioEl, playTrack]);
 
   const handleSeek = useCallback(
     (timeSec: number) => {
@@ -1456,368 +734,185 @@ export default function App() {
       if (!audioEl) return;
       audioEl.currentTime = timeSec;
       setCurrentTime(timeSec);
-      if (multiSync.joined && !isApplyingRemoteSyncRef.current) {
-        multiSync.emitCommand({ action: 'seek', positionSec: timeSec });
-      }
-    },
-    [getActiveAudioEl, multiSync]
-  );
-
-  // Apply authoritative Multi-Device Sync room state (Online catalog + Same-Wi-Fi P2P Offline)
-  useEffect(() => {
-    if (!multiSync.joined) {
-      lastAppliedSyncKeyRef.current = '';
-      latestEventKeyRef.current = '';
-      setSyncStatusNotice('');
-      return;
-    }
-    const roomState = multiSync.roomState;
-    if (!roomState || !roomState.trackId) return;
-
-    const eventKey = `${roomState.roomId}:${roomState.trackId}:${roomState.isPlaying}:${roomState.updatedAtMs}:${roomState.updatedByClientId || ''}`;
-    latestEventKeyRef.current = eventKey;
-    if (lastAppliedSyncKeyRef.current === eventKey) return;
-
-    const ownedLocalMatch = allTracks.find((t) => t.id === roomState.trackId);
-    const sameOriginAlreadyActive =
-      roomState.updatedByClientId === multiSync.clientId &&
-      currentTrack?.id === roomState.trackId &&
-      (lastAppliedSyncKeyRef.current !== '' || Boolean(ownedLocalMatch));
-    if (sameOriginAlreadyActive) {
-      lastAppliedSyncKeyRef.current = eventKey;
-      return;
-    }
-
-    const buildRemoteOfflineTrack = (streamUrl: string): Track => {
-      const meta = roomState.trackMeta!;
-      const allowLanCover = isCapacitorNative() || window.location.protocol === 'http:';
-      return {
-        id: roomState.trackId!,
-        title: meta.title || 'Nhạc offline cùng Wi-Fi',
-        artist: meta.artist || 'Thiết bị trong phòng',
-        album: meta.album || 'Nhạc offline P2P',
-        duration: meta.duration || 0,
-        format: meta.format || 'AUDIO',
-        fileName: meta.fileName || `${roomState.trackId}.mp3`,
-        fileSize: meta.fileSize || 0,
-        source: 'offline',
-        remoteStreamUrl: streamUrl,
-        coverUrl: allowLanCover ? meta.lanCoverUrl || meta.coverUrl : meta.coverUrl,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-    };
-
-    let targetTrack = ownedLocalMatch;
-    if (ownedLocalMatch) {
-      setRemoteSyncTrack(null);
-      setSyncStatusNotice('');
-    } else if (roomState.trackMeta?.source === 'offline') {
-      const hostId = roomState.trackMeta.hostClientId || roomState.updatedByClientId || '';
-      if (hostId && hostId !== multiSync.clientId) {
-        remoteSyncHostMapRef.current.set(roomState.trackId, {
-          hostClientId: hostId,
-          format: roomState.trackMeta.format,
-          fileName: roomState.trackMeta.fileName,
+      if (sync.connected && !suppressingSyncBroadcastRef.current) {
+        sync.broadcastCommand('seek', {
+          track: currentTrack,
+          currentTime: timeSec,
+          isPlaying: !audioEl.paused,
         });
       }
-      if (remoteSyncTrack?.id === roomState.trackId && remoteSyncTrack.remoteStreamUrl) {
-        targetTrack = remoteSyncTrack;
-        setSyncStatusNotice('');
-      } else {
-        const cachedUrl = getCachedReceivedUrl(roomState.trackId, hostId);
-        if (cachedUrl) {
-          const p2pTrack = buildRemoteOfflineTrack(cachedUrl);
-          setRemoteSyncTrack(p2pTrack);
-          setSyncStatusNotice('');
-          targetTrack = p2pTrack;
-        } else {
-          lastAppliedSyncKeyRef.current = eventKey;
-          if (!hostId || hostId === multiSync.clientId) {
-            setSyncStatusNotice('');
-            setAudioError('Không tìm thấy thiết bị đang giữ tệp nhạc offline trong phòng Wi-Fi.');
-            return;
-          }
+    },
+    [currentTrack, getActiveAudioEl, sync]
+  );
 
-          [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
-          setIsPlaying(false);
-          setAudioError('');
-          setSyncStatusNotice(
-            `Đang nhận trực tiếp qua Wi-Fi bài "${roomState.trackMeta.title}"...`
+  // Automatic playback error diagnosis & recovery (CORS fallback, B2 cap JSON error, Direct B2, LAN->WebRTC->WS-tunnel fallback)
+  const diagnoseAndHandleAudioFailure = useCallback(
+    async (failedEl: HTMLAudioElement, isPlainElement: boolean) => {
+      setIsPlaying(false);
+      if (!currentTrack) return;
+
+      // 1. Offline track streamed from Host over LAN HTTP failed -> fallback to WebRTC / WS tunnel
+      if (
+        currentTrack.source === 'offline' &&
+        currentTrack.hostClientId &&
+        currentTrack.remoteStreamUrl &&
+        !currentTrack.remoteStreamUrl.startsWith('blob:')
+      ) {
+        try {
+          const fallbackUrl = await p2p.requestOfflineTrackFromPeer(
+            currentTrack,
+            currentTrack.hostClientId,
+            true
           );
-
-          const requestedTrackId = roomState.trackId;
-          const lanStreamUrl = roomState.trackMeta.lanStreamUrl;
-          remoteSyncHostMapRef.current.set(requestedTrackId, {
-            hostClientId: hostId,
-            format: roomState.trackMeta.format,
-            fileName: roomState.trackMeta.fileName,
-          });
-          void requestTrackP2p({
-            hostClientId: hostId,
-            trackId: requestedTrackId,
-            lanStreamUrl,
-            format: roomState.trackMeta.format,
-            fileName: roomState.trackMeta.fileName,
-          }).then((result) => {
-            if (!multiSyncJoinedRef.current) return;
-            const latestState = latestSyncRoomStateRef.current;
-            if (!latestState || latestState.trackId !== requestedTrackId || !latestState.trackMeta) {
-              return;
-            }
-            if (!result) {
-              setSyncStatusNotice('');
-              return;
-            }
-
-            const allowLanCover = isCapacitorNative() || window.location.protocol === 'http:';
-            const meta = latestState.trackMeta;
-            const p2pTrack: Track = {
-              id: requestedTrackId,
-              title: meta.title || 'Nhạc offline cùng Wi-Fi',
-              artist: meta.artist || 'Thiết bị trong phòng',
-              album: meta.album || 'Nhạc offline P2P',
-              duration: meta.duration || 0,
-              format: meta.format || 'AUDIO',
-              fileName: meta.fileName || `${requestedTrackId}.mp3`,
-              fileSize: meta.fileSize || 0,
-              source: 'offline',
-              remoteStreamUrl: result.url,
-              coverUrl: allowLanCover ? meta.lanCoverUrl || meta.coverUrl : meta.coverUrl,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            };
-
-            lastAppliedSyncKeyRef.current = latestEventKeyRef.current;
-            setRemoteSyncTrack(p2pTrack);
-            setSyncStatusNotice('');
-            setAudioError('');
-
-            const targetPos = multiSync.estimateTargetPositionSec(latestState);
-            isApplyingRemoteSyncRef.current = true;
-            if (latestState.isPlaying) {
-              playTrack(p2pTrack, { skipSyncEmit: true, startAtSec: targetPos });
-            } else {
-              setCurrentTrackId(p2pTrack.id);
-              [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
-              setIsPlaying(false);
-              pendingSeekSecRef.current = targetPos;
-              setCurrentTime(targetPos);
-            }
-            window.setTimeout(() => {
-              isApplyingRemoteSyncRef.current = false;
-            }, 120);
-          });
+          setRemoteTracks((prev) =>
+            prev.map((t) => (t.id === currentTrack.id ? { ...t, remoteStreamUrl: fallbackUrl } : t))
+          );
+          failedEl.src = fallbackUrl;
+          await failedEl.play();
+          setAudioError('');
+          setIsPlaying(true);
+          return;
+        } catch (err) {
+          setAudioError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể giải mã hoặc nhận tệp nhạc offline qua Wi-Fi.'
+          );
           return;
         }
       }
-    }
 
-    if (!targetTrack) {
-      lastAppliedSyncKeyRef.current = eventKey;
-      setSyncStatusNotice('');
+      // 1b. Local offline track recovery: try fallbackObjectUrl, lanStreamUrl, fresh IDB blob, or plain <audio>
+      if (currentTrack.source === 'offline') {
+        const candidates: string[] = [];
+        if (currentTrack.fallbackObjectUrl) candidates.push(currentTrack.fallbackObjectUrl);
+        if (currentTrack.lanStreamUrl) candidates.push(currentTrack.lanStreamUrl);
+        for (const candidateUrl of candidates) {
+          if (failedEl.src === candidateUrl) continue;
+          try {
+            failedEl.src = candidateUrl;
+            await failedEl.play();
+            setAudioError('');
+            setIsPlaying(true);
+            return;
+          } catch {
+            // Try next candidate
+          }
+        }
+
+        // Rehydrate fresh blob URL from IndexedDB if blob/local proxy URL failed
+        try {
+          const blob = await getOfflineTrackBlob(currentTrack);
+          if (blob) {
+            const freshUrl = URL.createObjectURL(blob);
+            setOfflineTracks((prev) =>
+              prev.map((t) =>
+                t.id === currentTrack.id ? { ...t, localObjectUrl: freshUrl } : t
+              )
+            );
+            const targetEl = !isPlainElement && plainAudioRef.current ? plainAudioRef.current : failedEl;
+            if (!isPlainElement && plainAudioRef.current) {
+              setUseCorsFallback(true);
+            }
+            targetEl.src = freshUrl;
+            targetEl.volume = volume;
+            targetEl.muted = muted;
+            await targetEl.play();
+            setAudioError('');
+            setIsPlaying(true);
+            return;
+          }
+        } catch {
+          // Continue to plain audio fallback
+        }
+
+        if (!isPlainElement && plainAudioRef.current) {
+          const streamUrl = getTrackAudioUrl(currentTrack);
+          if (streamUrl) {
+            try {
+              setUseCorsFallback(true);
+              plainAudioRef.current.src = streamUrl;
+              plainAudioRef.current.volume = volume;
+              plainAudioRef.current.muted = muted;
+              await plainAudioRef.current.play();
+              setAudioError('');
+              setIsPlaying(true);
+              return;
+            } catch {
+              // Fall through to offline error message
+            }
+          }
+        }
+
+        const offlineCode = failedEl.error?.code;
+        setAudioError(
+          `Không thể phát tệp nhạc offline "${currentTrack.fileName || currentTrack.title}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét thư mục Download" lại.`
+        );
+        return;
+      }
+
+      // 2. Online B2 / server stream: try Direct B2 blob fallback if configured
+      if (currentTrack.source === 'b2') {
+        const directCreds = loadDirectB2Credentials();
+        if (directCreds && !directBlobCacheRef.current.has(currentTrack.id)) {
+          try {
+            const blobUrl = await directB2FetchAudioBlobUrl(directCreds, currentTrack);
+            directBlobCacheRef.current.set(currentTrack.id, blobUrl);
+            failedEl.src = blobUrl;
+            await failedEl.play();
+            setAudioError('');
+            setIsPlaying(true);
+            return;
+          } catch {
+            // continue to server diagnostics
+          }
+        }
+      }
+
+      // 3. CORS-free plain <audio> fallback when crossOrigin="anonymous" blocks playback
+      if (!isPlainElement && plainAudioRef.current) {
+        try {
+          const streamUrl = getTrackAudioUrl(currentTrack);
+          const checkRes = await fetch(streamUrl, {
+            method: 'HEAD',
+            signal: AbortSignal.timeout(3000),
+          }).catch(() => null);
+          if (checkRes && !checkRes.ok) {
+            const errProbe = await fetch(streamUrl, {
+              headers: { Range: 'bytes=0-0' },
+              signal: AbortSignal.timeout(3000),
+            }).catch(() => null);
+            if (errProbe && !errProbe.ok) {
+              const errData = await readJsonResponse<{ error?: string }>(errProbe).catch(() => ({
+                error: undefined,
+              }));
+              setAudioError(
+                errData.error ||
+                  `Không thể phát bài hát này (mã HTTP ${errProbe.status}). Hãy kiểm tra Backblaze B2.`
+              );
+              return;
+            }
+          }
+          setUseCorsFallback(true);
+          plainAudioRef.current.src = streamUrl;
+          plainAudioRef.current.volume = volume;
+          plainAudioRef.current.muted = muted;
+          await plainAudioRef.current.play();
+          setAudioError('');
+          setIsPlaying(true);
+          return;
+        } catch {
+          // continue to error display
+        }
+      }
+
+      const code = failedEl.error?.code;
       setAudioError(
-        `Thiết bị khác đang phát "${roomState.trackMeta?.title || roomState.trackId}" nhưng máy này chưa có bài đó (hãy cập nhật Online).`
+        `Không thể phát bài hát này${code ? ` (code=${code})` : ''}. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.`
       );
-      return;
-    }
-
-    lastAppliedSyncKeyRef.current = eventKey;
-    const targetPos = multiSync.estimateTargetPositionSec(roomState);
-    isApplyingRemoteSyncRef.current = true;
-
-    const releaseGuard = () => {
-      window.setTimeout(() => {
-        isApplyingRemoteSyncRef.current = false;
-      }, 120);
-    };
-
-    const currentUrl = currentTrack ? getTrackAudioUrl(currentTrack) : '';
-    const nextUrl = getTrackAudioUrl(targetTrack);
-    if (currentTrack?.id !== targetTrack.id || currentUrl !== nextUrl) {
-      if (roomState.isPlaying) {
-        playTrack(targetTrack, { skipSyncEmit: true, startAtSec: targetPos });
-      } else {
-        setCurrentTrackId(targetTrack.id);
-        [audioRef.current, plainAudioRef.current].forEach((el) => el?.pause());
-        setIsPlaying(false);
-        pendingSeekSecRef.current = targetPos;
-        setCurrentTime(targetPos);
-      }
-      releaseGuard();
-      return;
-    }
-
-    if (dlnaCast.castConnected) {
-      if (roomState.isPlaying !== dlnaCast.castPlaying) {
-        dlnaCast.toggleCastPlayPause();
-      }
-      releaseGuard();
-      return;
-    }
-
-    const activeEl = getActiveAudioEl();
-    if (activeEl) {
-      if (Math.abs(activeEl.currentTime - targetPos) > 0.7) {
-        activeEl.currentTime = targetPos;
-        setCurrentTime(targetPos);
-      }
-      if (roomState.isPlaying && activeEl.paused) {
-        startPlaybackWithUrl(targetTrack, nextUrl, undefined, targetPos);
-      } else if (!roomState.isPlaying && !activeEl.paused) {
-        activeEl.pause();
-        setIsPlaying(false);
-      }
-    }
-    releaseGuard();
-  }, [
-    allTracks,
-    currentTrack,
-    dlnaCast,
-    getActiveAudioEl,
-    getCachedReceivedUrl,
-    getTrackAudioUrl,
-    multiSync,
-    playTrack,
-    remoteSyncTrack,
-    requestTrackP2p,
-    startPlaybackWithUrl,
-  ]);
-
-  const effectiveIsPlaying = dlnaCast.castConnected ? dlnaCast.castPlaying : isPlaying;
-
-  // Media Session API for background playback, lock-screen metadata & headset/notification controls
-  const mediaCallbacksRef = useRef({
-    togglePlayPause,
-    handleNext,
-    handlePrev,
-    handleSeek,
-    currentTime: 0,
-    duration: 0,
-    effectiveIsPlaying: false,
-  });
-  mediaCallbacksRef.current = {
-    togglePlayPause,
-    handleNext,
-    handlePrev,
-    handleSeek,
-    currentTime,
-    duration,
-    effectiveIsPlaying,
-  };
-
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    if (!currentTrack) {
-      navigator.mediaSession.metadata = null;
-      navigator.mediaSession.playbackState = 'none';
-      return;
-    }
-
-    let artworkUrl = '';
-    try {
-      artworkUrl = new URL(resolveCoverUrl(currentTrack), window.location.origin).href;
-    } catch {
-      artworkUrl = '';
-    }
-
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: currentTrack.title,
-      artist: currentTrack.artist,
-      album: currentTrack.album || 'TNhac',
-      artwork: artworkUrl
-        ? [
-            { src: artworkUrl, sizes: '96x96' },
-            { src: artworkUrl, sizes: '256x256' },
-            { src: artworkUrl, sizes: '512x512' },
-          ]
-        : [],
-    });
-  }, [currentTrack]);
-
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.playbackState = effectiveIsPlaying
-      ? 'playing'
-      : currentTrack
-        ? 'paused'
-        : 'none';
-  }, [effectiveIsPlaying, currentTrack]);
-
-  useEffect(() => {
-    if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
-    if (duration > 0 && Number.isFinite(duration) && currentTime >= 0 && currentTime <= duration) {
-      try {
-        navigator.mediaSession.setPositionState({
-          duration,
-          playbackRate: 1,
-          position: currentTime,
-        });
-      } catch {
-        // Ignore transient duration sync errors
-      }
-    }
-  }, [currentTime, duration]);
-
-  useEffect(() => {
-    if (!('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
-      try {
-        ms.setActionHandler(action, handler);
-      } catch {
-        // Ignore unsupported actions
-      }
-    };
-
-    safeSet('play', () => {
-      if (!mediaCallbacksRef.current.effectiveIsPlaying) {
-        mediaCallbacksRef.current.togglePlayPause();
-      }
-    });
-    safeSet('pause', () => {
-      if (mediaCallbacksRef.current.effectiveIsPlaying) {
-        mediaCallbacksRef.current.togglePlayPause();
-      }
-    });
-    safeSet('previoustrack', () => mediaCallbacksRef.current.handlePrev());
-    safeSet('nexttrack', () => mediaCallbacksRef.current.handleNext());
-    safeSet('seekto', (details) => {
-      if (typeof details.seekTime === 'number') {
-        mediaCallbacksRef.current.handleSeek(details.seekTime);
-      }
-    });
-    safeSet('seekbackward', (details) => {
-      const offset = details.seekOffset || 10;
-      mediaCallbacksRef.current.handleSeek(
-        Math.max(0, mediaCallbacksRef.current.currentTime - offset)
-      );
-    });
-    safeSet('seekforward', (details) => {
-      const offset = details.seekOffset || 10;
-      const maxD = mediaCallbacksRef.current.duration || mediaCallbacksRef.current.currentTime + offset;
-      mediaCallbacksRef.current.handleSeek(
-        Math.min(maxD, mediaCallbacksRef.current.currentTime + offset)
-      );
-    });
-
-    return () => {
-      safeSet('play', null);
-      safeSet('pause', null);
-      safeSet('previoustrack', null);
-      safeSet('nexttrack', null);
-      safeSet('seekto', null);
-      safeSet('seekbackward', null);
-      safeSet('seekforward', null);
-    };
-  }, []);
-
-  const handleCastButtonClick = () => {
-    setCastModalOpen(true);
-    if (!dlnaCast.castConnected && dlnaCast.devices.length === 0) {
-      dlnaCast.scanDevices();
-    }
-  };
+    },
+    [currentTrack, getTrackAudioUrl, muted, p2p, volume]
+  );
 
   const toggleFavorite = (trackId: string) => {
     setFavorites((prev) =>
@@ -1830,215 +925,95 @@ export default function App() {
   };
 
   // Offline Download / Folder Scanning Handlers
-  const offlineKnownKeysRef = useRef<Set<string>>(
-    new Set(offlineTracks.map((t) => getOfflineTrackKey(t)))
-  );
-  const offlineUpdateOnlyRef = useRef(false);
-
-  const collectUniqueOfflineTracks = useCallback((incoming: Track[]): Track[] => {
-    const unique: Track[] = [];
-    for (const t of incoming) {
-      const key = getOfflineTrackKey(t);
-      if (offlineKnownKeysRef.current.has(key)) continue;
-      offlineKnownKeysRef.current.add(key);
-      unique.push(t);
-    }
-    return unique;
-  }, []);
-
-  const appendOfflineBatch = useCallback(
-    (incomingBatch: Track[]): number => {
-      if (incomingBatch.length === 0) return 0;
-      const unique = collectUniqueOfflineTracks(incomingBatch);
-      if (unique.length === 0) return 0;
-
-      setOfflineTracks((prev) => [...unique, ...prev]);
-      setRecentOfflineIds((ids) => [...unique.map((u) => u.id), ...ids].slice(0, 300));
-      setOfflineScanLive((live) => ({
-        addedCount: (live?.addedCount || 0) + unique.length,
-        latestTitle: unique[unique.length - 1].title,
-        recentTitles: [...unique.map((u) => u.title), ...(live?.recentTitles || [])].slice(0, 4),
-      }));
-      return unique.length;
-    },
-    [collectUniqueOfflineTracks]
-  );
-
-  const mergeOfflineTracks = (
-    incoming: Track[],
-    folderName: string,
-    alreadyAddedCount = 0,
-    updateOnly = false
-  ) => {
-    if (incoming.length === 0 && !updateOnly) {
-      setOfflineScanLive(null);
-      setOfflineMessage(`Không tìm thấy tệp nhạc nào trong "${folderName}".`);
+  const mergeOfflineTracks = useCallback((incoming: Track[], folderName: string, isFinal = true) => {
+    if (incoming.length === 0) {
+      if (isFinal) {
+        setOfflineMessage(`Không tìm thấy tệp nhạc nào trong "${folderName}".`);
+      }
       return;
     }
-    const unique = collectUniqueOfflineTracks(incoming);
-    if (unique.length > 0) {
-      setOfflineTracks((prev) => [...unique, ...prev]);
-      setRecentOfflineIds((ids) => [...unique.map((u) => u.id), ...ids].slice(0, 300));
-      setOfflineScanLive((live) => ({
-        addedCount: (live?.addedCount || 0) + unique.length,
-        latestTitle: unique[unique.length - 1].title,
-        recentTitles: [...unique.map((u) => u.title), ...(live?.recentTitles || [])].slice(0, 4),
-      }));
-    }
-    const totalNew = alreadyAddedCount + unique.length;
-    setOfflineFolderFilter('all');
-    if (updateOnly) {
-      if (totalNew > 0) {
-        setOfflineMessage(`Đã cập nhật thêm ${totalNew} bài hát mới từ "${folderName}".`);
-      } else {
-        setOfflineScanLive(null);
-        setOfflineMessage(
-          `Danh sách đã đầy đủ, chưa có bài hát mới (${offlineTracksRef.current.length} bài hiện có).`
-        );
+    setOfflineTracks((prev) => {
+      const byKey = new Map<string, number>();
+      const next = [...prev];
+      prev.forEach((t, idx) => byKey.set(`${t.fileName}:${t.fileSize}`, idx));
+      for (const item of incoming) {
+        const key = `${item.fileName}:${item.fileSize}`;
+        const existingIdx = byKey.get(key);
+        if (existingIdx !== undefined) {
+          // Update stale proxy/blob URLs on re-scan while keeping list stable
+          next[existingIdx] = {
+            ...next[existingIdx],
+            localObjectUrl: item.localObjectUrl || next[existingIdx].localObjectUrl,
+            lanStreamUrl: item.lanStreamUrl || next[existingIdx].lanStreamUrl,
+            coverUrl: item.coverUrl || next[existingIdx].coverUrl,
+            lanCoverUrl: item.lanCoverUrl || next[existingIdx].lanCoverUrl,
+            sampleRate: item.sampleRate || next[existingIdx].sampleRate,
+            bitDepth: item.bitDepth || next[existingIdx].bitDepth,
+            bitrateKbps: item.bitrateKbps || next[existingIdx].bitrateKbps,
+            isLossless: item.isLossless ?? next[existingIdx].isLossless,
+          };
+        } else {
+          byKey.set(key, next.length);
+          next.push(item);
+        }
       }
-    } else {
-      setOfflineMessage(`Đã quét ${incoming.length} bài hát từ "${folderName}".`);
+      return next;
+    });
+    setCurrentTrackId((prevId) => prevId || incoming[0].id);
+    setLibrarySourceTab('offline');
+    if (isFinal) {
+      setOfflineMessage(`Đã quét nhanh ${incoming.length} bài hát từ "${folderName}".`);
     }
-  };
+  }, []);
 
-  const resetOfflineFiltersForScan = () => {
-    setOfflineFolderFilter('all');
-    setFormatFilter('all');
-    setSearchQuery('');
-    setRecentOfflineIds([]);
-    setOfflineScanLive({ addedCount: 0, latestTitle: '', recentTitles: [] });
-  };
+  const handleOfflineScanProgress = useCallback(
+    (progress: OfflineScanProgress) => {
+      if (progress.addedTracks.length > 0) {
+        mergeOfflineTracks(progress.addedTracks, progress.folderName, false);
+      }
+      const batchHiRes = progress.addedTracks.filter((t) => isHiResAudio(t)).length;
+      const batchLossless = progress.addedTracks.filter(
+        (t) => t.isLossless || ['FLAC', 'WAV', 'ALAC', 'AIFF'].includes(t.format.toUpperCase())
+      ).length;
+
+      setOfflineScanStats((prev) => ({
+        phase: progress.phase,
+        folderName: progress.folderName,
+        scanned: progress.scanned,
+        total: progress.total,
+        currentFileName: progress.currentFileName ?? prev?.currentFileName,
+        hiResCount: (prev?.hiResCount || 0) + batchHiRes,
+        losslessCount: (prev?.losslessCount || 0) + batchLossless,
+      }));
+    },
+    [mergeOfflineTracks]
+  );
 
   const handleScanDownloadsFolder = async () => {
-    offlineUpdateOnlyRef.current = false;
     setOfflineMessage('');
-    resetOfflineFiltersForScan();
     setScanningOffline(true);
-    let added = 0;
+    setOfflineScanStats({
+      phase: 'discovering',
+      folderName: 'Download',
+      scanned: 0,
+      total: 0,
+      hiResCount: 0,
+      losslessCount: 0,
+    });
     try {
-      if (isCapacitorNative()) {
-        const res = await scanAllOfflineMusicNative((batch) => {
-          added += appendOfflineBatch(batch);
-        });
-        const label =
-          res.downloadsCount > 0
-            ? `toàn bộ máy (${res.downloadsCount} bài trong Download)`
-            : 'toàn bộ bộ nhớ thiết bị';
-        mergeOfflineTracks(res.tracks, label, added);
-        return;
-      }
-
-      const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
-        added += appendOfflineBatch(batch);
-      });
-      mergeOfflineTracks(scanned, folderName, added);
+      const { tracks: scanned, folderName } = await scanDirectoryWithPicker(
+        handleOfflineScanProgress
+      );
+      mergeOfflineTracks(scanned, folderName, true);
     } catch (err) {
+      // If user canceled directory picker, do nothing
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setOfflineScanLive(null);
+        setOfflineScanStats(null);
         setScanningOffline(false);
         return;
       }
-      if (isCapacitorNative()) {
-        const msg = err instanceof Error ? err.message : '';
-        setOfflineMessage(
-          msg && !/NATIVE_ONLY|UNIMPLEMENTED/i.test(msg)
-            ? msg
-            : 'Không thể quét tự động bộ nhớ. Hãy cấp quyền Âm thanh/Bộ nhớ cho TNhac hoặc thử "Quét thư mục".'
-        );
-        return;
-      }
-      // Fallback for iframe / Safari / mobile browsers where showDirectoryPicker is restricted
-      folderInputRef.current?.click();
-    } finally {
-      setScanningOffline(false);
-    }
-  };
-
-  const handleUpdateOfflineMusic = async () => {
-    setOfflineMessage('');
-    setOfflineScanLive({ addedCount: 0, latestTitle: '', recentTitles: [] });
-    setScanningOffline(true);
-    let added = 0;
-    try {
-      if (isCapacitorNative()) {
-        const res = await scanAllOfflineMusicNative((batch) => {
-          added += appendOfflineBatch(batch);
-        });
-        mergeOfflineTracks(res.tracks, 'bộ nhớ thiết bị', added, true);
-        return;
-      }
-
-      const savedScan = await scanSavedDirectoryHandle((batch) => {
-        added += appendOfflineBatch(batch);
-      });
-      if (savedScan) {
-        mergeOfflineTracks(savedScan.tracks, savedScan.folderName, added, true);
-        return;
-      }
-
-      const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
-        added += appendOfflineBatch(batch);
-      });
-      mergeOfflineTracks(scanned, folderName, added, true);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setOfflineScanLive(null);
-        setScanningOffline(false);
-        return;
-      }
-      if (isCapacitorNative()) {
-        const msg = err instanceof Error ? err.message : '';
-        setOfflineMessage(
-          msg && !/NATIVE_ONLY|UNIMPLEMENTED/i.test(msg)
-            ? msg
-            : 'Không thể cập nhật tự động. Hãy kiểm tra quyền Âm thanh/Bộ nhớ hoặc thử "Quét thư mục".'
-        );
-        return;
-      }
-      offlineUpdateOnlyRef.current = true;
-      folderInputRef.current?.click();
-    } finally {
-      setScanningOffline(false);
-    }
-  };
-
-  const handleScanSpecificFolder = async () => {
-    offlineUpdateOnlyRef.current = false;
-    setOfflineMessage('');
-    resetOfflineFiltersForScan();
-    setScanningOffline(true);
-    let added = 0;
-    try {
-      if (isCapacitorNative()) {
-        const { tracks: scanned, folderName } = await scanFolderNative((batch) => {
-          added += appendOfflineBatch(batch);
-        });
-        mergeOfflineTracks(scanned, folderName, added);
-        return;
-      }
-
-      const { tracks: scanned, folderName } = await scanDirectoryWithPicker((batch) => {
-        added += appendOfflineBatch(batch);
-      });
-      mergeOfflineTracks(scanned, folderName, added);
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : '';
-      if (
-        (err instanceof DOMException && err.name === 'AbortError') ||
-        errMsg === 'CANCELLED'
-      ) {
-        setOfflineScanLive(null);
-        setScanningOffline(false);
-        return;
-      }
-      if (isCapacitorNative()) {
-        setOfflineMessage(
-          errMsg && !/NATIVE_ONLY|UNIMPLEMENTED/i.test(errMsg)
-            ? errMsg
-            : 'Không thể mở trình chọn thư mục. Hãy thử bấm "Quét nhạc".'
-        );
-        return;
-      }
+      // Fallback for iframe / Safari / mobile where showDirectoryPicker is restricted
+      setOfflineScanStats(null);
       folderInputRef.current?.click();
     } finally {
       setScanningOffline(false);
@@ -2047,28 +1022,23 @@ export default function App() {
 
   const handleFolderInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
-    if (!fileList || fileList.length === 0) {
-      offlineUpdateOnlyRef.current = false;
-      return;
-    }
-    const isUpdateOnly = offlineUpdateOnlyRef.current;
-    offlineUpdateOnlyRef.current = false;
+    if (!fileList || fileList.length === 0) return;
     setScanningOffline(true);
     setOfflineMessage('');
-    if (!isUpdateOnly) {
-      resetOfflineFiltersForScan();
-    } else {
-      setOfflineScanLive({ addedCount: 0, latestTitle: '', recentTitles: [] });
-    }
-    let added = 0;
+    const files = Array.from(fileList);
+    const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+    const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Thư mục trên máy';
+    setOfflineScanStats({
+      phase: 'scanning',
+      folderName,
+      scanned: 0,
+      total: files.length,
+      hiResCount: 0,
+      losslessCount: 0,
+    });
     try {
-      const files = Array.from(fileList);
-      const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || '';
-      const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Thư mục trên máy';
-      const scanned = await filesToOfflineTracks(files, folderName, (batch) => {
-        added += appendOfflineBatch(batch);
-      });
-      mergeOfflineTracks(scanned, folderName, added, isUpdateOnly);
+      const scanned = await filesToOfflineTracks(files, folderName, handleOfflineScanProgress);
+      mergeOfflineTracks(scanned, folderName, true);
     } finally {
       setScanningOffline(false);
       e.target.value = '';
@@ -2078,20 +1048,13 @@ export default function App() {
   const handleClearOffline = () => {
     offlineTracks.forEach((t) => {
       if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
+      if (t.fallbackObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.fallbackObjectUrl);
       if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
     });
-    offlineKnownKeysRef.current.clear();
-    try {
-      localStorage.removeItem(OFFLINE_TRACKS_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-    clearOfflineCacheDB().catch(() => {});
     setOfflineTracks([]);
-    setRecentOfflineIds([]);
-    setOfflineScanLive(null);
-    setOfflineFolderFilter('all');
-    setOfflineMessage('Đã xóa danh sách nhạc Offline đã lưu.');
+    setOfflineScanStats(null);
+    clearOfflineIdb().catch(() => {});
+    setOfflineMessage('Đã xóa danh sách nhạc Offline tạm thời.');
   };
 
   const surfaceStyle: CSSProperties = useMemo(() => {
@@ -2104,12 +1067,23 @@ export default function App() {
     };
   }, [appearance]);
 
-  const handleTracksUpdated = useCallback(
-    (nextTracks: Track[], nextB2?: B2ConfigStatus) => {
-      applyServerTracks(nextTracks, nextB2);
-    },
-    [applyServerTracks]
-  );
+  const handleTracksUpdated = (nextTracks: Track[], nextB2?: B2ConfigStatus) => {
+    setTracks(nextTracks);
+    if (nextB2) setB2Status(nextB2);
+    if (nextTracks.length > 0 && !nextTracks.some((t) => t.id === currentTrackId)) {
+      setCurrentTrackId(nextTracks[0].id);
+    }
+  };
+
+  const onlineUsedBytes = useMemo(() => {
+    if (b2Status.storage) return b2Status.storage.usedBytes;
+    return tracks
+      .filter((t) => t.source === 'b2')
+      .reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
+  }, [b2Status.storage, tracks]);
+
+  const onlineQuotaBytes = b2Status.storage?.quotaBytes || 10 * 1024 * 1024 * 1024;
+  const onlineRemainingBytes = Math.max(0, onlineQuotaBytes - onlineUsedBytes);
 
   return (
     <div className="relative min-h-screen text-slate-900 bg-white">
@@ -2135,37 +1109,22 @@ export default function App() {
         </div>
       )}
 
-      {/* Hidden HTML5 Audio Elements: CORS/WebAudio element + CORS-free Direct B2 element */}
+      {/* Primary HTML5 Audio Element (with WebAudio Spectrum/EQ) */}
       <audio
         ref={audioRef}
-        playsInline
         crossOrigin="anonymous"
-        preload="none"
-        onPlay={() => {
-          if (usePlainAudioRef.current) return;
-          ensureAudioGraph();
-          setIsPlaying(true);
-        }}
-        onPause={() => {
-          if (usePlainAudioRef.current) return;
-          setIsPlaying(false);
-        }}
+        preload="metadata"
         onTimeUpdate={(e) => {
-          if (usePlainAudioRef.current) return;
-          setCurrentTime(e.currentTarget.currentTime);
+          if (!useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
         }}
         onLoadedMetadata={(e) => {
-          if (usePlainAudioRef.current) return;
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-          if (pendingSeekSecRef.current !== null) {
-            e.currentTarget.currentTime = pendingSeekSecRef.current;
-            setCurrentTime(pendingSeekSecRef.current);
-            pendingSeekSecRef.current = null;
+          if (!useCorsFallback) {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDuration(d);
           }
         }}
         onEnded={() => {
-          if (usePlainAudioRef.current) return;
+          if (useCorsFallback) return;
           if (repeatMode === 'one' && audioRef.current) {
             audioRef.current.currentTime = 0;
             audioRef.current.play().catch(() => {});
@@ -2181,76 +1140,42 @@ export default function App() {
           handleNext();
         }}
         onError={(e) => {
-          if (usePlainAudioRef.current || !e.currentTarget.getAttribute('src')) return;
-          const curSrc = e.currentTarget.getAttribute('src') || '';
-          void diagnoseAndHandleAudioFailure({
-            track: currentTrack,
-            streamUrl: curSrc,
-            usePlain: false,
-            mediaCode: e.currentTarget.error?.code,
-            attemptId: playbackAttemptRef.current,
-            retryFn: startPlaybackWithUrl,
-          });
+          if (!useCorsFallback) {
+            diagnoseAndHandleAudioFailure(e.currentTarget, false);
+          }
         }}
       />
 
+      {/* CORS-free Fallback Audio Element */}
       <audio
         ref={plainAudioRef}
-        playsInline
-        preload="none"
-        onPlay={() => {
-          if (!usePlainAudioRef.current) return;
-          setIsPlaying(true);
-        }}
-        onPause={() => {
-          if (!usePlainAudioRef.current) return;
-          setIsPlaying(false);
-        }}
+        preload="metadata"
         onTimeUpdate={(e) => {
-          if (!usePlainAudioRef.current) return;
-          setCurrentTime(e.currentTarget.currentTime);
+          if (useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
         }}
         onLoadedMetadata={(e) => {
-          if (!usePlainAudioRef.current) return;
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
-          if (pendingSeekSecRef.current !== null) {
-            e.currentTarget.currentTime = pendingSeekSecRef.current;
-            setCurrentTime(pendingSeekSecRef.current);
-            pendingSeekSecRef.current = null;
+          if (useCorsFallback) {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDuration(d);
           }
         }}
         onEnded={() => {
-          if (!usePlainAudioRef.current) return;
+          if (!useCorsFallback) return;
           if (repeatMode === 'one' && plainAudioRef.current) {
             plainAudioRef.current.currentTime = 0;
             plainAudioRef.current.play().catch(() => {});
             return;
           }
-          if (repeatMode === 'off') {
-            const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-            if (idx === allTracks.length - 1 && !shuffle) {
-              setIsPlaying(false);
-              return;
-            }
-          }
           handleNext();
         }}
         onError={(e) => {
-          if (!usePlainAudioRef.current || !e.currentTarget.getAttribute('src')) return;
-          const curSrc = e.currentTarget.getAttribute('src') || '';
-          void diagnoseAndHandleAudioFailure({
-            track: currentTrack,
-            streamUrl: curSrc,
-            usePlain: true,
-            mediaCode: e.currentTarget.error?.code,
-            attemptId: playbackAttemptRef.current,
-            retryFn: startPlaybackWithUrl,
-          });
+          if (useCorsFallback) {
+            diagnoseAndHandleAudioFailure(e.currentTarget, true);
+          }
         }}
       />
 
-      {/* Hidden inputs for offline folder / file scanning fallback */}
+      {/* Hidden input for offline folder scanning fallback */}
       <input
         ref={folderInputRef}
         type="file"
@@ -2264,8 +1189,11 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="relative z-10 min-h-screen flex flex-col">
         {/* Centered Top Bar */}
-        <header style={surfaceStyle} className="sticky top-0 z-30 border-b border-slate-200/80">
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_auto_1fr] items-center gap-4">
+        <header
+          style={surfaceStyle}
+          className="sticky top-0 z-30 border-b border-slate-200/80 backdrop-blur-md"
+        >
+          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-4">
             {/* Brand with Music Icon */}
             <button
               type="button"
@@ -2285,9 +1213,12 @@ export default function App() {
             >
               <button
                 type="button"
-                onClick={() => setActiveTab('player')}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setActiveTab('player');
+                }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
-                  activeTab === 'player'
+                  activeTab === 'player' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -2297,9 +1228,12 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('library')}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setActiveTab('library');
+                }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
-                  activeTab === 'library'
+                  activeTab === 'library' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -2311,7 +1245,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab('offline')}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
-                  activeTab === 'offline'
+                  activeTab === 'offline' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -2319,43 +1253,43 @@ export default function App() {
                 <HardDrive className="w-3.5 h-3.5" />
                 <span>Nhạc offline</span>
               </button>
-            </nav>
-
-            {/* Top-right DLNA / UPnP & Multi-Device Sync + Settings Buttons */}
-            <div className="justify-self-end flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleCastButtonClick}
-                aria-label="Phát qua DLNA/UPnP hoặc nhiều thiết bị"
-                title={
-                  dlnaCast.castConnected
-                    ? `Đang phát DLNA tới ${dlnaCast.castDeviceName}`
-                    : multiSync.joined
-                      ? `Đang đồng bộ phòng ${multiSync.roomId} (${multiSync.clients.length} thiết bị)`
-                      : 'Truyền nhạc qua DLNA/UPnP hoặc phát cùng lúc nhiều thiết bị'
-                }
-                className={`relative inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-colors shrink-0 ${
-                  dlnaCast.castConnected || multiSync.joined
-                    ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
-                    : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:text-sky-700'
-                }`}
-              >
-                <Cast className="w-4 h-4 shrink-0" />
-                {multiSync.joined && multiSync.clients.length > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold font-mono flex items-center justify-center">
-                    {multiSync.clients.length}
-                  </span>
-                )}
-              </button>
-
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                aria-label="Cài đặt Ảnh nền và Quản trị"
-                title="Cài đặt Ảnh nền & Quản trị"
-                className="hidden sm:inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:text-sky-700 transition-colors shrink-0"
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                  settingsOpen || activeTab === 'admin'
+                    ? 'bg-white text-sky-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <Settings className="w-4 h-4 shrink-0" />
+                <Settings className="w-3.5 h-3.5" />
+                <span>Cài đặt</span>
+              </button>
+            </nav>
+
+            {/* Right Cast / Multi-device Sync Quick Button */}
+            <div className="justify-self-end flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCastModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                  sync.connected || dlna.activeDevice
+                    ? 'border-sky-600 bg-sky-50 text-sky-700'
+                    : 'border-slate-200 bg-white/90 text-slate-700 hover:bg-slate-50'
+                }`}
+                title="Phát DLNA hoặc đồng bộ nhiều thiết bị"
+              >
+                {sync.connected ? (
+                  <>
+                    <Users className="w-3.5 h-3.5 text-sky-600" />
+                    <span>Phòng {sync.roomCode} ({sync.peers.length})</span>
+                  </>
+                ) : (
+                  <>
+                    <Cast className="w-3.5 h-3.5 text-sky-600" />
+                    <span className="hidden xs:inline">Cast / Nhiều máy</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -2368,24 +1302,24 @@ export default function App() {
               {/* Focal Stage: TTPod Spectrum & Player Controls */}
               <section
                 style={surfaceStyle}
-                className="lg:col-span-7 rounded-2xl border border-slate-200/80 p-5 sm:p-7 flex flex-col justify-between gap-5 shadow-xs"
+                className="lg:col-span-7 rounded-2xl border border-slate-200/80 p-4 sm:p-7 flex flex-col justify-between gap-5 shadow-xs"
               >
                 {/* Top Visualizer Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 overflow-x-auto max-w-full">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 max-w-full">
                     {(
                       [
                         { id: 'bars', label: 'Sóng cột' },
                         { id: 'wave', label: 'Sóng lượn' },
                         { id: 'disc', label: 'Đĩa xoay' },
-                        { id: 'cover', label: 'Ảnh cover' },
+                        { id: 'cover', label: 'Ảnh bìa' },
                       ] as const
                     ).map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => setVisualizerMode(item.id)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                        className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                           visualizerMode === item.id
                             ? 'bg-white text-slate-900 shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
@@ -2414,14 +1348,25 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Real-time Spectrum / Waveform / Cover Stage */}
-                <div className="rounded-xl border border-slate-100 bg-slate-50/40 px-2 py-2">
+                {/* Real-time TTPod Spectrum / Waveform Canvas */}
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/40 px-2 py-2">
                   <TTPodVisualizer
                     analyser={analyserState}
                     isPlaying={isPlaying}
                     mode={visualizerMode}
-                    coverUrl={resolveCoverUrl(currentTrack)}
+                    track={currentTrack}
+                    appearance={appearance}
                     trackTitle={currentTrack?.title || 'TNhac'}
+                    audioBadge={
+                      currentTrack
+                        ? {
+                            isHiRes: isHiResAudio(currentTrack),
+                            isLossless: isLosslessAudio(currentTrack),
+                            format: currentTrack.format,
+                            specText: formatBitAndKhz(currentTrack) || undefined,
+                          }
+                        : null
+                    }
                   />
                 </div>
 
@@ -2448,26 +1393,12 @@ export default function App() {
                   )}
                 </div>
 
-                {(wifiP2pTransferStatus || syncStatusNotice) && (
-                  <p className="text-xs text-sky-700 font-medium bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
-                    {wifiP2pTransferStatus
-                      ? wifiP2pTransferStatus.mode === 'sending'
-                        ? `Đang truyền trực tiếp qua Wi-Fi sang thiết bị khác (${wifiP2pTransferStatus.progressPct}%)...`
-                        : `Đang nhận trực tiếp qua Wi-Fi (${wifiP2pTransferStatus.progressPct}%)...`
-                      : syncStatusNotice}
-                  </p>
-                )}
+                {audioError && <p className="text-xs text-red-600 font-medium">{audioError}</p>}
 
-                {(audioError || wifiP2pError) && (
-                  <p className="text-xs text-red-600 font-medium">
-                    {audioError || wifiP2pError}
-                  </p>
-                )}
-
-                {/* Progress Bar, Track Info Below Progress, and Centered Controls + Bottom-Right Favorite */}
-                <div className="space-y-3 pt-2 border-t border-slate-100">
+                {/* Seekbar + Centered Track Info + Single-Row 7 Transport Controls */}
+                <div className="space-y-4 pt-2 border-t border-slate-100">
                   <div className="flex items-center gap-3">
-                    <span className="text-xs font-mono text-slate-500 w-11 text-right tabular-nums">
+                    <span className="text-xs font-mono text-slate-500 w-11 text-right">
                       {formatTime(currentTime)}
                     </span>
                     <input
@@ -2480,164 +1411,137 @@ export default function App() {
                       onChange={(e) => handleSeek(Number(e.target.value))}
                       className="flex-1 ttpod-range"
                     />
-                    <span className="text-xs font-mono text-slate-500 w-11 tabular-nums">
+                    <span className="text-xs font-mono text-slate-500 w-11">
                       {formatTime(duration)}
                     </span>
                   </div>
 
-                  {/* Active Track Title, Artist & Metadata below progress bar */}
+                  {/* Centered Track Title & Artist Marquee + Metadata */}
                   {currentTrack ? (
-                    <div className="text-center px-2 space-y-0.5">
-                      <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
-                        {currentTrack.title}
-                      </h1>
-                      <p className="text-xs text-slate-500 truncate">
-                        {currentTrack.artist}
-                        <span aria-hidden="true"> · </span>
-                        {currentTrack.format}
-                        <span aria-hidden="true"> · </span>
-                        <span className="font-mono">{formatFileSize(currentTrack.fileSize)}</span>
-                      </p>
+                    <div className="text-center space-y-1 px-2 min-w-0">
+                      <MarqueeText
+                        text={currentTrack.title}
+                        center
+                        className="text-xl sm:text-2xl font-bold text-slate-900"
+                      />
+                      {(() => {
+                        const sourceLabel =
+                          currentTrack.source === 'b2'
+                            ? 'Backblaze B2'
+                            : currentTrack.source === 'offline'
+                              ? 'Nhạc trên máy'
+                              : 'Máy chủ';
+                        const hasKnownArtist =
+                          Boolean(currentTrack.artist) &&
+                          !/^(nghệ sĩ chưa rõ|không rõ|unknown|thư mục download|tệp trên máy)$/i.test(
+                            currentTrack.artist.trim()
+                          ) &&
+                          currentTrack.artist.trim().toLowerCase() !==
+                            currentTrack.title.trim().toLowerCase();
+                        return (
+                          <div className="space-y-0.5 min-w-0">
+                            {hasKnownArtist && (
+                              <MarqueeText
+                                text={currentTrack.artist}
+                                center
+                                className="text-xs sm:text-sm font-medium text-slate-600"
+                              />
+                            )}
+                            <p className="text-xs text-slate-500 truncate">
+                              {sourceLabel}
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-mono">
+                                {formatFileSize(currentTrack.fileSize)}
+                              </span>
+                            </p>
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : (
-                    <div className="py-1 text-center text-xs text-slate-400">
+                    <div className="py-2 text-center text-sm text-slate-500">
                       Chưa có bài hát nào trong thư viện.
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    {/* Left: Shuffle + Repeat */}
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setShuffle((v) => !v)}
-                        aria-label="Phát ngẫu nhiên"
-                        className={`p-2 rounded-lg transition-colors ${
-                          shuffle
-                            ? 'text-sky-700 bg-sky-50'
-                            : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Shuffle className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={cycleRepeatMode}
-                        aria-label="Chế độ lặp lại"
-                        className={`p-2 rounded-lg transition-colors ${
-                          repeatMode !== 'off'
-                            ? 'text-sky-700 bg-sky-50'
-                            : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                        }`}
-                        title={
-                          repeatMode === 'all'
-                            ? 'Lặp tất cả'
-                            : repeatMode === 'one'
-                              ? 'Lặp 1 bài'
-                              : 'Không lặp'
-                        }
-                      >
-                        {repeatMode === 'one' ? (
-                          <Repeat1 className="w-4 h-4" />
-                        ) : (
-                          <Repeat className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-
-                    {/* Center: Main Transport */}
-                    <div className="flex items-center justify-center gap-2 sm:gap-3">
-                      <button
-                        type="button"
-                        onClick={handlePrev}
-                        aria-label="Bài trước"
-                        className="p-2.5 rounded-xl text-slate-700 hover:bg-slate-100 transition-colors"
-                      >
-                        <SkipBack className="w-5 h-5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={togglePlayPause}
-                        aria-label={effectiveIsPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                        disabled={!currentTrack}
-                        className="w-12 h-12 rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm transition-transform active:scale-95"
-                      >
-                        {effectiveIsPlaying ? (
-                          <Pause className="w-5 h-5" />
-                        ) : (
-                          <Play className="w-5 h-5 ml-0.5" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleNext}
-                        aria-label="Bài tiếp theo"
-                        className="p-2.5 rounded-xl text-slate-700 hover:bg-slate-100 transition-colors"
-                      >
-                        <SkipForward className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    {/* Right: Volume + Favorite Heart pinned at bottom-right corner */}
-                    <div
-                      ref={volumePopoverRef}
-                      className="relative flex items-center justify-end gap-1.5 shrink-0"
+                  {/* Centered 7-Button Single Transport Row */}
+                  <div className="relative flex items-center justify-center gap-1 sm:gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShuffle((v) => !v)}
+                      aria-label="Phát ngẫu nhiên"
+                      className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+                        shuffle
+                          ? 'text-sky-700 bg-sky-50'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
                     >
-                      {volumePopoverOpen && (
-                        <div className="absolute bottom-full right-0 mb-2.5 w-64 rounded-2xl border border-slate-200 bg-white shadow-xl p-3.5 space-y-2.5 z-30">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-slate-800">
-                              Âm lượng{' '}
-                              <span className="font-mono text-sky-700">
-                                {Math.round((muted ? 0 : volume) * 100)}%
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setMuted((m) => !m)}
-                              className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                            >
-                              {muted || volume === 0 ? 'Bật tiếng' : 'Tắt tiếng'}
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => stepVolume(-0.1)}
-                              aria-label="Giảm âm lượng"
-                              className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:scale-95 flex items-center justify-center shrink-0 transition-colors"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <input
-                              type="range"
-                              aria-label="Thanh trượt âm lượng"
-                              min={0}
-                              max={1}
-                              step={0.02}
-                              value={muted ? 0 : volume}
-                              onChange={(e) => applyVolumeLevel(Number(e.target.value))}
-                              className="flex-1 ttpod-range"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => stepVolume(0.1)}
-                              aria-label="Tăng âm lượng"
-                              className="w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:scale-95 flex items-center justify-center shrink-0 transition-colors"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <Shuffle className="w-4 h-4" />
+                    </button>
 
+                    <button
+                      type="button"
+                      onClick={cycleRepeatMode}
+                      aria-label="Chế độ lặp lại"
+                      className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+                        repeatMode !== 'off'
+                          ? 'text-sky-700 bg-sky-50'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                      title={
+                        repeatMode === 'all'
+                          ? 'Lặp tất cả'
+                          : repeatMode === 'one'
+                            ? 'Lặp 1 bài'
+                            : 'Không lặp'
+                      }
+                    >
+                      {repeatMode === 'one' ? (
+                        <Repeat1 className="w-4 h-4" />
+                      ) : (
+                        <Repeat className="w-4 h-4" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handlePrev}
+                      aria-label="Bài trước"
+                      className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <SkipBack className="w-5 h-5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={togglePlayPause}
+                      aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
+                      disabled={!currentTrack}
+                      className="w-12 h-12 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm transition-transform active:scale-95 mx-0.5 sm:mx-1"
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-5 h-5 sm:w-6 sm:h-6" />
+                      ) : (
+                        <Play className="w-5 h-5 sm:w-6 sm:h-6 ml-0.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleNext}
+                      aria-label="Bài tiếp theo"
+                      className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <SkipForward className="w-5 h-5" />
+                    </button>
+
+                    <div className="relative shrink-0">
                       <button
                         type="button"
-                        onClick={() => setVolumePopoverOpen((v) => !v)}
-                        aria-label="Điều chỉnh âm lượng"
-                        aria-expanded={volumePopoverOpen}
-                        className={`p-2 rounded-lg transition-colors ${
-                          volumePopoverOpen
+                        onClick={() => setShowVolumePopover((v) => !v)}
+                        aria-label={muted ? 'Bật âm thanh' : 'Âm lượng'}
+                        className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+                          showVolumePopover || muted
                             ? 'text-sky-700 bg-sky-50'
                             : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
                         }`}
@@ -2648,40 +1552,63 @@ export default function App() {
                           <Volume2 className="w-4 h-4" />
                         )}
                       </button>
-                      <input
-                        type="range"
-                        aria-label="Âm lượng"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={muted ? 0 : volume}
-                        onChange={(e) => applyVolumeLevel(Number(e.target.value))}
-                        className="hidden sm:block w-20 md:w-24 ttpod-range"
-                      />
-                      <button
-                        type="button"
-                        disabled={!currentTrack}
-                        onClick={() => currentTrack && toggleFavorite(currentTrack.id)}
-                        aria-label={
-                          currentTrack && favorites.includes(currentTrack.id)
-                            ? 'Bỏ yêu thích'
-                            : 'Thêm vào yêu thích'
-                        }
-                        className={`p-2 rounded-lg transition-colors disabled:opacity-40 ${
-                          currentTrack && favorites.includes(currentTrack.id)
-                            ? 'text-rose-600 bg-rose-50'
-                            : 'text-slate-400 hover:text-rose-600 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Heart
-                          className={`w-4 h-4 ${
-                            currentTrack && favorites.includes(currentTrack.id)
-                              ? 'fill-rose-500'
-                              : ''
-                          }`}
-                        />
-                      </button>
+
+                      {showVolumePopover && (
+                        <div className="absolute bottom-full right-0 mb-2 z-20 flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-md">
+                          <button
+                            type="button"
+                            onClick={() => setMuted((m) => !m)}
+                            aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
+                            className="text-slate-500 hover:text-sky-700"
+                          >
+                            {muted || volume === 0 ? (
+                              <VolumeX className="w-4 h-4" />
+                            ) : (
+                              <Volume2 className="w-4 h-4" />
+                            )}
+                          </button>
+                          <input
+                            type="range"
+                            aria-label="Âm lượng"
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            value={muted ? 0 : volume}
+                            onChange={(e) => {
+                              setMuted(false);
+                              setVolume(Number(e.target.value));
+                            }}
+                            className="w-24 ttpod-range"
+                          />
+                        </div>
+                      )}
                     </div>
+
+                    <button
+                      type="button"
+                      disabled={!currentTrack}
+                      onClick={() => {
+                        if (currentTrack) toggleFavorite(currentTrack.id);
+                      }}
+                      aria-label={
+                        currentTrack && favorites.includes(currentTrack.id)
+                          ? 'Bỏ yêu thích'
+                          : 'Thêm vào yêu thích'
+                      }
+                      className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors disabled:opacity-40 ${
+                        currentTrack && favorites.includes(currentTrack.id)
+                          ? 'text-rose-600 bg-rose-50'
+                          : 'text-slate-500 hover:text-rose-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Heart
+                        className={`w-4 h-4 ${
+                          currentTrack && favorites.includes(currentTrack.id)
+                            ? 'fill-rose-500'
+                            : ''
+                        }`}
+                      />
+                    </button>
                   </div>
                 </div>
               </section>
@@ -2695,19 +1622,27 @@ export default function App() {
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold text-slate-900">Danh sách phát</h2>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono text-slate-500 tabular-nums">
+                      <span className="text-xs font-mono text-slate-500">
                         {filteredQueueTracks.length} bài hát
                       </span>
                       <button
                         type="button"
-                        disabled={refreshingOnline}
-                        onClick={() => fetchTracks({ sync: true, silent: true })}
-                        title="Cập nhật danh sách Online từ Backblaze B2"
-                        aria-label="Cập nhật danh sách Online"
-                        className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-sky-700 hover:border-sky-200 disabled:opacity-50 transition-colors"
+                        onClick={() => {
+                          if (queueFilter === 'offline') {
+                            handleScanDownloadsFolder();
+                          } else {
+                            fetchTracks();
+                          }
+                        }}
+                        disabled={loadingTracks || scanningOffline}
+                        aria-label="Làm mới danh sách phát"
+                        title="Làm mới danh sách phát"
+                        className="w-8 h-8 rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-sky-700 hover:border-slate-300 flex items-center justify-center transition-colors disabled:opacity-50"
                       >
                         <RefreshCw
-                          className={`w-3.5 h-3.5 ${refreshingOnline ? 'animate-spin text-sky-600' : ''}`}
+                          className={`w-3.5 h-3.5 ${
+                            loadingTracks || scanningOffline ? 'animate-spin text-sky-600' : ''
+                          }`}
                         />
                       </button>
                     </div>
@@ -2726,8 +1661,8 @@ export default function App() {
                   </div>
 
                   {/* Format Filter Strip directly under search */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    {FORMAT_FILTER_OPTIONS.map((fmt) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(queueFilter === 'offline' ? OFFLINE_FORMAT_FILTER_OPTIONS : FORMAT_FILTER_OPTIONS).map((fmt) => (
                       <button
                         key={fmt.id}
                         type="button"
@@ -2738,7 +1673,7 @@ export default function App() {
                             : 'border-slate-200 bg-white/80 text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        {fmt.label}
+                        {fmt.id === 'all' ? 'Tất cả' : fmt.label}
                       </button>
                     ))}
                   </div>
@@ -2767,9 +1702,50 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+
+                  {/* Live Visual Offline Scan Banner in Playlist Queue */}
+                  {scanningOffline && offlineScanStats && (
+                    <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-sky-800">
+                        <span>
+                          {offlineScanStats.phase === 'discovering'
+                            ? `Đang tìm nhạc (${offlineScanStats.scanned})...`
+                            : `Đang thêm vào danh sách: ${offlineScanStats.scanned}/${Math.max(
+                                offlineScanStats.total,
+                                offlineScanStats.scanned
+                              )}`}
+                        </span>
+                        <span className="font-mono">
+                          {offlineScanStats.total > 0
+                            ? `${Math.min(
+                                100,
+                                Math.round((offlineScanStats.scanned / offlineScanStats.total) * 100)
+                              )}%`
+                            : '...'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-sky-100 overflow-hidden">
+                        <div
+                          className="h-full bg-sky-600 transition-all duration-150"
+                          style={{
+                            width: `${
+                              offlineScanStats.total > 0
+                                ? Math.min(
+                                    100,
+                                    Math.round(
+                                      (offlineScanStats.scanned / offlineScanStats.total) * 100
+                                    )
+                                  )
+                                : 35
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Queue List (1-line title row + muted 2nd row metadata) */}
+                {/* Queue List */}
                 <div className="flex-1 overflow-y-auto max-h-[520px] divide-y divide-slate-100">
                   {loadingTracks ? (
                     <div className="p-8 text-center text-xs text-slate-400">
@@ -2780,7 +1756,7 @@ export default function App() {
                       <p className="text-xs text-red-600">{tracksError}</p>
                       <button
                         type="button"
-                        onClick={() => fetchTracks({ sync: true })}
+                        onClick={fetchTracks}
                         className="text-xs font-medium text-sky-700 hover:underline"
                       >
                         Thử tải lại
@@ -2806,41 +1782,53 @@ export default function App() {
                     filteredQueueTracks.map((track, idx) => {
                       const isActive = currentTrack?.id === track.id;
                       const isFav = favorites.includes(track.id);
+                      const bitKhz = formatBitAndKhz(track);
                       return (
                         <div
                           key={track.id}
-                          className={`px-4 py-2.5 flex items-center gap-3 transition-colors ${
+                          className={`px-5 py-3 flex items-center gap-3 transition-colors ${
                             isActive ? 'bg-sky-50/80' : 'hover:bg-slate-50/80'
                           }`}
                         >
-                          <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0 tabular-nums">
+                          <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
                             {isActive && isPlaying ? '▶' : String(idx + 1).padStart(2, '0')}
                           </span>
 
                           <button
                             type="button"
                             onClick={() => playTrack(track)}
-                            className="min-w-0 flex-1 text-left"
+                            className="min-w-0 flex-1 overflow-hidden text-left space-y-0.5"
                           >
-                            <p
-                              className={`text-sm truncate leading-snug ${
+                            <MarqueeText
+                              text={track.title}
+                              className={`text-sm ${
                                 isActive
                                   ? 'font-semibold text-sky-700'
                                   : 'font-medium text-slate-900'
                               }`}
-                            >
-                              {track.title}
-                            </p>
-                            <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                              {track.artist} · {track.format} · {formatFileSize(track.fileSize)}
-                            </p>
+                            />
+                            <div className="flex items-center gap-1 min-w-0 text-xs text-slate-500">
+                              <MarqueeText text={track.artist} className="min-w-0 shrink" />
+                              <span className="font-mono shrink-0">· {track.format}</span>
+                              {bitKhz && (
+                                <span className="font-mono text-sky-700 shrink-0">
+                                  · {bitKhz}
+                                </span>
+                              )}
+                              <span className="shrink-0">
+                                ·{' '}
+                                {track.source === 'b2'
+                                  ? 'Backblaze B2'
+                                  : track.source === 'offline'
+                                    ? 'Offline'
+                                    : 'Máy chủ'}
+                              </span>
+                            </div>
                           </button>
 
-                          {track.duration > 0 && (
-                            <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
-                              {formatTime(track.duration)}
-                            </span>
-                          )}
+                          <span className="text-xs font-mono text-slate-400 shrink-0">
+                            {track.duration > 0 ? formatTime(track.duration) : track.format}
+                          </span>
 
                           <button
                             type="button"
@@ -2871,62 +1859,54 @@ export default function App() {
               <div className="px-6 py-5 border-b border-slate-100 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <h1 className="text-xl font-bold text-slate-900">Nhạc Online</h1>
+                    <h1 className="text-xl font-bold text-slate-900">Kho nhạc cá nhân</h1>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {tracks.length} bài hát Online
-                      {b2Status.configured && b2Status.bucketName
-                        ? ` · Backblaze B2 (${b2Status.bucketName})`
-                        : ''}
+                      Nhạc Online: {tracks.length} bài · Nhạc Offline: {offlineTracks.length} bài
+                      {b2Status.configured ? ` · Backblaze B2 (${b2Status.bucketName})` : ''}
                     </p>
-                    <div className="mt-2 space-y-1.5 max-w-md">
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
-                        <span>
-                          Tổng:{' '}
-                          <strong className="font-semibold text-slate-800">
-                            {formatGb(onlineStorageStats.totalBytes)}
-                          </strong>
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300">
-                          ·
-                        </span>
-                        <span>
-                          Đã dùng:{' '}
-                          <strong className="font-semibold text-sky-700">
-                            {formatMbAndGb(onlineStorageStats.usedBytes)}
-                          </strong>
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300">
-                          ·
-                        </span>
-                        <span>
-                          Còn:{' '}
-                          <strong className="font-semibold text-emerald-700">
-                            {formatGb(onlineStorageStats.remainingBytes)}
-                          </strong>
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200/60">
-                        <div
-                          className="h-full bg-sky-600 rounded-full transition-all duration-300"
-                          style={{
-                            width: `${onlineStorageStats.usedBytes > 0 ? Math.max(2, onlineStorageStats.usedPercent) : 0}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
+                    <p className="text-xs font-mono text-sky-700 mt-1">
+                      Lưu trữ Nhạc Online: Đã dùng {formatMbAndGb(onlineUsedBytes)} / {formatGb(onlineQuotaBytes)} · Còn trống {formatGb(onlineRemainingBytes)}
+                    </p>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={refreshingOnline}
-                    onClick={() => fetchTracks({ sync: true, silent: true })}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${refreshingOnline ? 'animate-spin text-sky-600' : ''}`}
-                    />
-                    <span>{refreshingOnline ? 'Đang cập nhật...' : 'Cập nhật Online'}</span>
-                  </button>
+                  {/* Online / Offline Tabs */}
+                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/60">
+                    <button
+                      type="button"
+                      onClick={() => setLibrarySourceTab('all')}
+                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                        librarySourceTab === 'all'
+                          ? 'bg-white text-sky-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Tất cả ({allTracks.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLibrarySourceTab('online')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                        librarySourceTab === 'online'
+                          ? 'bg-white text-sky-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      <span>Online ({tracks.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLibrarySourceTab('offline')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                        librarySourceTab === 'offline'
+                          ? 'bg-white text-sky-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <HardDrive className="w-3.5 h-3.5" />
+                      <span>Offline ({offlineTracks.length})</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Search Input + Format Filter Menu underneath */}
@@ -2937,7 +1917,7 @@ export default function App() {
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Tìm bài hát Online theo tên, ca sĩ..."
+                      placeholder="Tìm kiếm bài hát, ca sĩ, album..."
                       className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
                     />
                   </div>
@@ -2945,7 +1925,7 @@ export default function App() {
                   {/* Format Filter Strip directly under search */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs text-slate-400 mr-1">Định dạng:</span>
-                    {FORMAT_FILTER_OPTIONS.map((fmt) => (
+                    {(librarySourceTab === 'offline' ? OFFLINE_FORMAT_FILTER_OPTIONS : FORMAT_FILTER_OPTIONS).map((fmt) => (
                       <button
                         key={fmt.id}
                         type="button"
@@ -2961,79 +1941,241 @@ export default function App() {
                     ))}
                   </div>
                 </div>
+
+                {/* Offline Scanner Bar (visible in Offline tab or when scanning) */}
+                {(librarySourceTab === 'offline' || offlineTracks.length > 0) && (
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-slate-900">
+                          Quét nhạc Offline trên máy & thư mục Download
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {offlineMessage ||
+                            'Quét nhanh thư mục Download để phát trực tiếp không cần tải lên mạng.'}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={scanningOffline}
+                          onClick={handleScanDownloadsFolder}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <FolderSearch className="w-3.5 h-3.5" />
+                          <span>
+                            {scanningOffline ? 'Đang quét nhanh...' : 'Quét thư mục Download'}
+                          </span>
+                        </button>
+
+                        {offlineTracks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleClearOffline}
+                            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Xóa Offline</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {scanningOffline && offlineScanStats && (
+                      <div className="space-y-1.5 pt-1 border-t border-slate-200/70">
+                        <div className="flex items-center justify-between text-xs text-sky-800 font-medium">
+                          <span className="truncate">
+                            {offlineScanStats.phase === 'discovering'
+                              ? `Đang dò tệp trong ${offlineScanStats.folderName} (${offlineScanStats.scanned})...`
+                              : `Đang thêm trực tiếp vào danh sách: ${offlineScanStats.scanned}/${Math.max(
+                                  offlineScanStats.total,
+                                  offlineScanStats.scanned
+                                )} bài`}
+                          </span>
+                          <span className="font-mono shrink-0 ml-2">
+                            Hi-Res: {offlineScanStats.hiResCount} · Lossless:{' '}
+                            {offlineScanStats.losslessCount}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                          <div
+                            className="h-full bg-sky-600 transition-all duration-150"
+                            style={{
+                              width: `${
+                                offlineScanStats.total > 0
+                                  ? Math.min(
+                                      100,
+                                      Math.round(
+                                        (offlineScanStats.scanned / offlineScanStats.total) * 100
+                                      )
+                                    )
+                                  : 35
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {loadingTracks ? (
-                <div className="p-12 text-center text-sm text-slate-400">
-                  Đang tải danh sách Nhạc Online...
-                </div>
-              ) : filteredOnlineTracks.length === 0 ? (
+              {filteredLibraryTracks.length === 0 ? (
                 <div className="p-12 text-center space-y-3">
                   <Music2 className="w-8 h-8 text-slate-300 mx-auto" />
                   <p className="text-sm text-slate-500">
-                    {tracks.length === 0
-                      ? 'Chưa có bài hát Online nào. Vào Cài đặt → Quản trị để đồng bộ hoặc tải nhạc lên.'
-                      : 'Không có bài hát Online nào khớp với bộ lọc hiện tại.'}
+                    {librarySourceTab === 'offline'
+                      ? 'Chưa có bài hát Offline nào. Bấm "Quét thư mục Download" ở trên để quét nhạc trên máy.'
+                      : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100">
-                  {filteredOnlineTracks.map((track, idx) => {
-                    const isActive = currentTrack?.id === track.id;
-                    const isFav = favorites.includes(track.id);
-                    return (
-                      <div
-                        key={track.id}
-                        className={`px-5 py-3 flex items-center gap-3 transition-colors ${
-                          isActive ? 'bg-sky-50/75' : 'hover:bg-slate-50/80'
-                        }`}
-                      >
-                        <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0 tabular-nums">
-                          {isActive && isPlaying ? '▶' : String(idx + 1).padStart(2, '0')}
-                        </span>
-
+                <>
+                  {/* Mobile 2-line list */}
+                  <div className="sm:hidden divide-y divide-slate-100">
+                    {filteredLibraryTracks.map((track, idx) => {
+                      const isActive = currentTrack?.id === track.id;
+                      const bitKhz = formatBitAndKhz(track);
+                      return (
                         <button
+                          key={track.id}
                           type="button"
                           onClick={() => {
                             playTrack(track);
                             setActiveTab('player');
                           }}
-                          className="min-w-0 flex-1 text-left"
+                          className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
+                            isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
+                          }`}
                         >
-                          <p
-                            className={`text-sm truncate leading-snug ${
-                              isActive ? 'text-sky-700 font-semibold' : 'text-slate-900 font-medium'
-                            }`}
-                          >
-                            {track.title}
-                          </p>
-                          <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                            {track.artist} · {track.format} · {formatFileSize(track.fileSize)}
-                          </p>
-                        </button>
-
-                        {track.duration > 0 && (
-                          <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
-                            {formatTime(track.duration)}
+                          <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
+                            {String(idx + 1).padStart(2, '0')}
                           </span>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => toggleFavorite(track.id)}
-                          aria-label="Yêu thích"
-                          className="p-1.5 text-slate-400 hover:text-rose-600 transition-colors shrink-0"
-                        >
-                          <Heart
-                            className={`w-3.5 h-3.5 ${
-                              isFav ? 'fill-rose-500 text-rose-500' : ''
-                            }`}
-                          />
+                          <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                            <TrackCoverImage
+                              track={track}
+                              appearance={appearance}
+                              alt={track.title}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`text-sm truncate ${
+                                isActive
+                                  ? 'text-sky-700 font-semibold'
+                                  : 'text-slate-900 font-medium'
+                              }`}
+                            >
+                              {track.title}
+                            </p>
+                            <p className="text-xs text-slate-500 truncate">
+                              {track.artist}
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-mono">{track.format}</span>
+                              {bitKhz ? (
+                                <>
+                                  <span aria-hidden="true"> · </span>
+                                  <span className="font-mono text-sky-700">{bitKhz}</span>
+                                </>
+                              ) : null}
+                              <span aria-hidden="true"> · </span>
+                              <span>
+                                {track.source === 'b2'
+                                  ? 'B2'
+                                  : track.source === 'offline'
+                                    ? 'Offline'
+                                    : 'Máy chủ'}
+                              </span>
+                            </p>
+                          </div>
+                          <span className="text-xs font-mono text-slate-400 shrink-0">
+                            {formatFileSize(track.fileSize)}
+                          </span>
                         </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="hidden sm:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
+                          <th className="py-3 pl-6 pr-3 w-12">#</th>
+                          <th className="py-3 px-3">Bài hát</th>
+                          <th className="py-3 px-3">Ca sĩ</th>
+                          <th className="py-3 px-3 hidden md:table-cell">Album</th>
+                          <th className="py-3 px-3 hidden sm:table-cell">Nguồn</th>
+                          <th className="py-3 px-3 text-right">Định dạng</th>
+                          <th className="py-3 pl-3 pr-6 text-right">Dung lượng</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {filteredLibraryTracks.map((track, idx) => {
+                          const isActive = currentTrack?.id === track.id;
+                          return (
+                            <tr
+                              key={track.id}
+                              onClick={() => {
+                                playTrack(track);
+                                setActiveTab('player');
+                              }}
+                              className={`cursor-pointer transition-colors ${
+                                isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
+                              }`}
+                            >
+                              <td className="py-3 pl-6 pr-3 font-mono text-xs text-slate-400">
+                                {String(idx + 1).padStart(2, '0')}
+                              </td>
+                              <td className="py-3 px-3 font-medium text-slate-900">
+                                <div className="flex items-center gap-3">
+                                  <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                                    <TrackCoverImage
+                                      track={track}
+                                      appearance={appearance}
+                                      alt={track.title}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </div>
+                                  <span className={isActive ? 'text-sky-700 font-semibold' : ''}>
+                                    {track.title}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 text-slate-600">{track.artist}</td>
+                              <td className="py-3 px-3 text-slate-500 hidden md:table-cell">
+                                {track.album}
+                              </td>
+                              <td className="py-3 px-3 text-xs text-slate-500 hidden sm:table-cell">
+                                {track.source === 'b2'
+                                  ? 'Online · Backblaze B2'
+                                  : track.source === 'offline'
+                                    ? 'Offline · Trên máy'
+                                    : 'Online · Máy chủ'}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-xs text-slate-500">
+                                {(() => {
+                                  const bitKhz = formatBitAndKhz(track);
+                                  return (
+                                    <>
+                                      {track.format}
+                                      {bitKhz ? ` · ${bitKhz}` : ''}
+                                    </>
+                                  );
+                                })()}
+                              </td>
+                              <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500">
+                                {formatFileSize(track.fileSize)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </section>
           )}
@@ -3049,7 +2191,7 @@ export default function App() {
                     <h1 className="text-xl font-bold text-slate-900">Nhạc offline trên máy</h1>
                     <p className="text-xs text-slate-500 mt-0.5">
                       {offlineMessage ||
-                        `${offlineTracks.length} bài hát · Phát trực tiếp không cần mạng`}
+                        `${offlineTracks.length} bài hát · Quét trực tiếp thư mục Download hoặc tệp nhạc trên thiết bị`}
                     </p>
                   </div>
 
@@ -3061,28 +2203,7 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                     >
                       <FolderSearch className="w-3.5 h-3.5" />
-                      <span>{scanningOffline ? 'Đang quét...' : 'Quét nhạc'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={scanningOffline}
-                      onClick={handleUpdateOfflineMusic}
-                      title="Kiểm tra và chỉ thêm các bài hát mới vào danh sách đã lưu"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${scanningOffline ? 'animate-spin' : ''}`} />
-                      <span>Cập nhật</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={scanningOffline}
-                      onClick={handleScanSpecificFolder}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 text-sky-600" />
-                      <span>Quét thư mục</span>
+                      <span>{scanningOffline ? 'Đang quét nhanh...' : 'Quét thư mục Download'}</span>
                     </button>
 
                     {offlineTracks.length > 0 && (
@@ -3097,6 +2218,90 @@ export default function App() {
                     )}
                   </div>
                 </div>
+
+                {/* Visual Live Scan Progress & Format Breakdown */}
+                {(scanningOffline || offlineScanStats) && (
+                  <div className="rounded-xl border border-sky-200/80 bg-sky-50/70 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-sky-900 truncate">
+                          {scanningOffline
+                            ? offlineScanStats?.phase === 'discovering'
+                              ? `Đang tìm nhạc trong "${offlineScanStats.folderName}" (${offlineScanStats.scanned} tệp)...`
+                              : offlineScanStats?.phase === 'saving'
+                                ? `Đang lưu bộ nhớ đệm ${offlineScanStats.total} bài hát...`
+                                : `Đang quét nhanh "${offlineScanStats?.folderName || 'Download'}": ${
+                                    offlineScanStats?.scanned || 0
+                                  } / ${Math.max(
+                                    offlineScanStats?.total || 0,
+                                    offlineScanStats?.scanned || 0
+                                  )} bài`
+                            : `Hoàn tất quét "${offlineScanStats?.folderName || 'Download'}": ${
+                                offlineTracks.length
+                              } bài hát trong danh sách`}
+                        </p>
+                        {scanningOffline && offlineScanStats?.currentFileName && (
+                          <p className="text-[11px] font-mono text-sky-700/90 truncate mt-0.5">
+                            {offlineScanStats.currentFileName}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-xs font-mono font-bold text-sky-800 shrink-0">
+                        {offlineScanStats && offlineScanStats.total > 0
+                          ? `${Math.min(
+                              100,
+                              Math.round(
+                                (offlineScanStats.scanned / offlineScanStats.total) * 100
+                              )
+                            )}%`
+                          : scanningOffline
+                            ? '...'
+                            : '100%'}
+                      </span>
+                    </div>
+
+                    <div className="h-2 w-full rounded-full bg-sky-100 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-600 transition-all duration-150"
+                        style={{
+                          width: `${
+                            !scanningOffline
+                              ? 100
+                              : offlineScanStats && offlineScanStats.total > 0
+                                ? Math.min(
+                                    100,
+                                    Math.round(
+                                      (offlineScanStats.scanned / offlineScanStats.total) * 100
+                                    )
+                                  )
+                                : 35
+                          }%`,
+                        }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-lg bg-white/85 border border-sky-100 px-2 py-1.5">
+                        <p className="text-[10px] text-slate-500">Tổng trong danh sách</p>
+                        <p className="text-xs font-bold font-mono text-slate-900">
+                          {offlineTracks.length}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-white/85 border border-sky-100 px-2 py-1.5">
+                        <p className="text-[10px] text-blue-800">Hi-Res Audio</p>
+                        <p className="text-xs font-bold font-mono text-blue-900">
+                          {offlineTracks.filter((t) => isHiResAudio(t)).length}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-white/85 border border-sky-100 px-2 py-1.5">
+                        <p className="text-[10px] text-sky-700">Hi-Fi / Lossless</p>
+                        <p className="text-xs font-bold font-mono text-sky-800">
+                          {offlineTracks.filter((t) => isHiFiTrack(t)).length}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Search Input + Format Filter Strip */}
                 <div className="space-y-2.5">
@@ -3113,7 +2318,7 @@ export default function App() {
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs text-slate-400 mr-1">Định dạng:</span>
-                    {FORMAT_FILTER_OPTIONS.map((fmt) => (
+                    {OFFLINE_FORMAT_FILTER_OPTIONS.map((fmt) => (
                       <button
                         key={fmt.id}
                         type="button"
@@ -3128,154 +2333,189 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-
-                  {/* Visual Folder Filter Strip for scanned offline folders */}
-                  {offlineFolders.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5">
-                      <span className="text-xs text-slate-400 mr-1 shrink-0">Thư mục:</span>
-                      <button
-                        type="button"
-                        onClick={() => setOfflineFolderFilter('all')}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                          offlineFolderFilter === 'all'
-                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        Tất cả ({offlineTracks.length})
-                      </button>
-                      {offlineFolders.map((folder) => (
-                        <button
-                          key={folder.name}
-                          type="button"
-                          onClick={() => setOfflineFolderFilter(folder.name)}
-                          className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                            offlineFolderFilter === folder.name
-                              ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                          }`}
-                        >
-                          {folder.name} ({folder.count})
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
               </div>
 
-              {(scanningOffline || (offlineScanLive && offlineScanLive.addedCount > 0)) && (
-                <div
-                  className={`px-6 py-3 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
-                    scanningOffline
-                      ? 'bg-sky-50/80 border-sky-100 text-sky-900'
-                      : 'bg-emerald-50/75 border-emerald-100 text-emerald-800'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {scanningOffline ? (
-                      <Loader2 className="w-4 h-4 text-sky-600 animate-spin shrink-0" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="font-semibold truncate">
-                        {scanningOffline
-                          ? offlineScanLive && offlineScanLive.addedCount > 0
-                            ? `Đang quét nhạc... Đã thêm ${offlineScanLive.addedCount} bài vào danh sách`
-                            : 'Đang tìm kiếm tệp nhạc trên thiết bị...'
-                          : `Đã thêm trực tiếp ${offlineScanLive?.addedCount || 0} bài hát mới vào danh sách`}
-                      </p>
-                      {offlineScanLive && offlineScanLive.recentTitles.length > 0 && (
-                        <p className="text-[11px] opacity-80 truncate">
-                          Vừa thêm: {offlineScanLive.recentTitles.join(' · ')}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <span className="font-mono text-[11px] font-semibold shrink-0">
-                    Tổng: {offlineTracks.length} bài
-                  </span>
-                </div>
-              )}
-
-              {filteredOfflineTracks.length === 0 ? (
+              {offlineTracks.filter((t) => {
+                const q = searchQuery.trim().toLowerCase();
+                if (!matchesFormatFilter(t, formatFilter)) return false;
+                if (!q) return true;
+                return (
+                  t.title.toLowerCase().includes(q) ||
+                  t.artist.toLowerCase().includes(q) ||
+                  t.album.toLowerCase().includes(q)
+                );
+              }).length === 0 ? (
                 <div className="p-12 text-center space-y-3">
                   <HardDrive className="w-8 h-8 text-slate-300 mx-auto" />
                   <p className="text-sm text-slate-500">
                     {offlineTracks.length === 0
-                      ? 'Chưa có bài hát Offline nào. Bấm "Quét nhạc" để quét toàn bộ máy hoặc "Quét thư mục" để chọn thư mục riêng.'
+                      ? 'Chưa có bài hát Offline nào. Bấm "Quét thư mục Download" hoặc "Chọn tệp nhạc" ở trên để nghe nhạc có sẵn trên máy.'
                       : 'Không có bài hát Offline nào khớp với bộ lọc hiện tại.'}
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100">
-                  {filteredOfflineTracks.map((track, idx) => {
-                    const isActive = currentTrack?.id === track.id;
-                    const isFav = favorites.includes(track.id);
-                    const isNewlyAdded = recentOfflineIds.includes(track.id);
-                    return (
-                      <div
-                        key={track.id}
-                        className={`px-5 py-3 flex items-center gap-3 transition-colors ${
-                          isActive
-                            ? 'bg-sky-50/75'
-                            : isNewlyAdded
-                              ? 'bg-emerald-50/40 hover:bg-slate-50/80'
-                              : 'hover:bg-slate-50/80'
-                        }`}
-                      >
-                        <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0 tabular-nums">
-                          {isActive && isPlaying ? '▶' : String(idx + 1).padStart(2, '0')}
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            playTrack(track);
-                            setActiveTab('player');
-                          }}
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <p
-                            className={`text-sm truncate leading-snug ${
-                              isActive ? 'text-sky-700 font-semibold' : 'text-slate-900 font-medium'
+                <>
+                  {/* Mobile 2-line list */}
+                  <div className="sm:hidden divide-y divide-slate-100">
+                    {offlineTracks
+                      .filter((t) => {
+                        const q = searchQuery.trim().toLowerCase();
+                        if (!matchesFormatFilter(t, formatFilter)) return false;
+                        if (!q) return true;
+                        return (
+                          t.title.toLowerCase().includes(q) ||
+                          t.artist.toLowerCase().includes(q) ||
+                          t.album.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((track, idx) => {
+                        const isActive = currentTrack?.id === track.id;
+                        const bitKhz = formatBitAndKhz(track);
+                        return (
+                          <button
+                            key={track.id}
+                            type="button"
+                            onClick={() => {
+                              playTrack(track);
+                              setActiveTab('player');
+                            }}
+                            className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
+                              isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                             }`}
                           >
-                            {track.title}
-                          </p>
-                          <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                            {track.artist} · {track.format} · {formatFileSize(track.fileSize)}
-                          </p>
-                        </button>
+                            <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <div className="relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                              <TrackCoverImage
+                                track={track}
+                                appearance={appearance}
+                                alt={track.title}
+                                className="w-full h-full object-cover"
+                              />
+                              <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/35 backdrop-blur-[1px] px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/90 uppercase leading-none">
+                                {track.format}
+                              </span>
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <MarqueeText
+                                text={track.title}
+                                className={`text-sm ${
+                                  isActive
+                                    ? 'text-sky-700 font-semibold'
+                                    : 'text-slate-900 font-medium'
+                                }`}
+                              />
+                              <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-500">
+                                <MarqueeText text={track.artist} className="min-w-0 shrink" />
+                                {bitKhz ? (
+                                  <span className="font-mono text-[11px] text-sky-700 shrink-0">
+                                    {bitKhz}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <span className="text-xs font-mono text-slate-400 shrink-0">
+                              {formatFileSize(track.fileSize)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
 
-                        {isNewlyAdded && (
-                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded shrink-0">
-                            Mới
-                          </span>
-                        )}
-
-                        {track.duration > 0 && (
-                          <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
-                            {formatTime(track.duration)}
-                          </span>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => toggleFavorite(track.id)}
-                          aria-label="Yêu thích"
-                          className="p-1.5 text-slate-400 hover:text-rose-600 transition-colors shrink-0"
-                        >
-                          <Heart
-                            className={`w-3.5 h-3.5 ${
-                              isFav ? 'fill-rose-500 text-rose-500' : ''
-                            }`}
-                          />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                  {/* Desktop Table */}
+                  <div className="hidden sm:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
+                          <th className="py-3 pl-6 pr-3 w-12">#</th>
+                          <th className="py-3 px-3">Bài hát</th>
+                          <th className="py-3 px-3">Ca sĩ</th>
+                          <th className="py-3 px-3 hidden md:table-cell">Thư mục</th>
+                          <th className="py-3 px-3 text-right">Định dạng</th>
+                          <th className="py-3 pl-3 pr-6 text-right">Dung lượng</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {offlineTracks
+                          .filter((t) => {
+                            const q = searchQuery.trim().toLowerCase();
+                            if (!matchesFormatFilter(t, formatFilter)) return false;
+                            if (!q) return true;
+                            return (
+                              t.title.toLowerCase().includes(q) ||
+                              t.artist.toLowerCase().includes(q) ||
+                              t.album.toLowerCase().includes(q)
+                            );
+                          })
+                          .map((track, idx) => {
+                            const isActive = currentTrack?.id === track.id;
+                            return (
+                              <tr
+                                key={track.id}
+                                onClick={() => {
+                                  playTrack(track);
+                                  setActiveTab('player');
+                                }}
+                                className={`cursor-pointer transition-colors ${
+                                  isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
+                                }`}
+                              >
+                                <td className="py-3 pl-6 pr-3 font-mono text-xs text-slate-400">
+                                  {String(idx + 1).padStart(2, '0')}
+                                </td>
+                                <td className="py-3 px-3 font-medium text-slate-900">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                                      <TrackCoverImage
+                                        track={track}
+                                        appearance={appearance}
+                                        alt={track.title}
+                                        className="w-full h-full object-cover"
+                                      />
+                                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/35 backdrop-blur-[1px] px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/90 uppercase leading-none">
+                                        {track.format}
+                                      </span>
+                                    </div>
+                                    <MarqueeText
+                                      text={track.title}
+                                      className={`max-w-[240px] lg:max-w-[320px] ${
+                                        isActive ? 'text-sky-700 font-semibold' : ''
+                                      }`}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 text-slate-600">
+                                  <MarqueeText
+                                    text={track.artist}
+                                    className="max-w-[160px] lg:max-w-[220px]"
+                                  />
+                                </td>
+                                <td className="py-3 px-3 text-slate-500 hidden md:table-cell">
+                                  {track.album}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono text-xs text-slate-500">
+                                  {(() => {
+                                    const bitKhz = formatBitAndKhz(track);
+                                    return (
+                                      <>
+                                        {track.format}
+                                        {bitKhz ? ` · ${bitKhz}` : ''}
+                                      </>
+                                    );
+                                  })()}
+                                </td>
+                                <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500">
+                                  {formatFileSize(track.fileSize)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </section>
           )}
@@ -3300,12 +2540,12 @@ export default function App() {
                 playTrack(track);
                 setActiveTab('player');
               }}
-              onServerUrlChanged={() => fetchTracks({ sync: true })}
+              onServerUrlUpdated={fetchTracks}
             />
           )}
         </main>
 
-        {/* Muted bottom footer credit */}
+        {/* Muted bottom footer text */}
         <footer className="py-4 pb-20 sm:pb-5 px-4 text-center text-xs text-slate-400/80 flex flex-wrap items-center justify-center gap-2 select-none">
           <span>Deside by Trường</span>
         </footer>
@@ -3322,15 +2562,14 @@ export default function App() {
                 onClick={() => setActiveTab('player')}
                 className="flex items-center gap-3 min-w-0 text-left"
               >
-                <img
-                  src={resolveCoverUrl(currentTrack)}
-                  alt={currentTrack.title}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    e.currentTarget.src = DEFAULT_COVER;
-                  }}
-                  className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
-                />
+                <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                  <TrackCoverImage
+                    track={currentTrack}
+                    appearance={appearance}
+                    alt={currentTrack.title}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900 truncate">
                     {currentTrack.title}
@@ -3354,10 +2593,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={togglePlayPause}
-                  aria-label={effectiveIsPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                  className="w-9 h-9 rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center"
+                  aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
+                  className="w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center"
                 >
-                  {effectiveIsPlaying ? (
+                  {isPlaying ? (
                     <Pause className="w-4 h-4" />
                   ) : (
                     <Play className="w-4 h-4 ml-0.5" />
@@ -3380,7 +2619,7 @@ export default function App() {
         <nav
           style={surfaceStyle}
           aria-label="Thanh tab ứng dụng"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-50 h-14 border-t border-slate-200/80 grid grid-cols-4"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-slate-200/80 grid grid-cols-4"
         >
           <button
             type="button"
@@ -3389,7 +2628,7 @@ export default function App() {
               setActiveTab('player');
             }}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              !settingsOpen && activeTab === 'player' ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              activeTab === 'player' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
             <AudioLines className="w-4 h-4" />
@@ -3402,7 +2641,7 @@ export default function App() {
               setActiveTab('library');
             }}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              !settingsOpen && activeTab === 'library' ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              activeTab === 'library' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
             <ListMusic className="w-4 h-4" />
@@ -3415,7 +2654,7 @@ export default function App() {
               setActiveTab('offline');
             }}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              !settingsOpen && activeTab === 'offline' ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              activeTab === 'offline' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
             <HardDrive className="w-4 h-4" />
@@ -3423,7 +2662,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => setSettingsOpen((prev) => !prev)}
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               settingsOpen || activeTab === 'admin' ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
@@ -3444,67 +2683,41 @@ export default function App() {
         adminUsername={adminUsername}
         b2Status={b2Status}
         onOpenAdmin={() => setActiveTab('admin')}
-        onServerUrlChanged={() => fetchTracks({ sync: true })}
       />
 
-      {/* DLNA / UPnP & Multi-Device Sync Modal */}
+      {/* DLNA/UPnP & Multi-device Wi-Fi Sync Modal */}
       <CastModal
         open={castModalOpen}
         onClose={() => setCastModalOpen(false)}
         currentTrack={currentTrack}
-        dlnaDevices={dlnaCast.devices}
-        dlnaScanning={dlnaCast.scanning}
-        dlnaProbing={dlnaCast.probing}
-        castConnected={dlnaCast.castConnected}
-        castDeviceName={dlnaCast.castDeviceName}
-        connectedDeviceId={dlnaCast.connectedDevice?.id}
-        castPlaying={dlnaCast.castPlaying}
-        castVolume={dlnaCast.castVolume}
-        castStatusText={dlnaCast.castStatusText}
-        hasRenderingVolumeControl={Boolean(dlnaCast.connectedDevice?.renderingControlUrl)}
-        onScanDlna={dlnaCast.scanDevices}
-        onProbeDlna={dlnaCast.probeDevice}
-        onPlayOnDlna={async (device) => {
-          if (!currentTrack) return false;
-          if (isDirectB2Active() && currentTrack.source === 'b2' && !hasValidDirectB2Session()) {
-            await ensureDirectB2Session().catch(() => {});
-          }
-          const audioUrl = getCastAudioUrl(currentTrack);
-          const coverUrl = resolveCoverUrl(currentTrack);
-          return dlnaCast.playOnDlnaDevice(device, currentTrack, audioUrl, coverUrl);
+        dlnaDevices={dlna.devices}
+        dlnaScanning={dlna.scanning}
+        dlnaCasting={dlna.casting}
+        dlnaActiveDevice={dlna.activeDevice}
+        dlnaMessage={dlna.dlnaMessage}
+        dlnaError={dlna.dlnaError}
+        onScanDlna={dlna.scanDevices}
+        onCastDlna={(dev) => {
+          if (currentTrack) dlna.castTrack(dev, currentTrack);
         }}
-        onToggleCastPlayPause={dlnaCast.toggleCastPlayPause}
-        onChangeCastVolume={dlnaCast.setCastVolumeLevel}
-        onStopCasting={() => {
-          dlnaCast.stopCasting();
-        }}
-        syncClientId={multiSync.clientId}
-        syncJoined={multiSync.joined}
-        syncConnecting={multiSync.connecting}
-        syncWsConnected={multiSync.wsConnected}
-        syncRoomId={multiSync.roomId}
-        syncDeviceName={multiSync.deviceName}
-        syncClients={multiSync.clients}
-        syncRoomState={multiSync.roomState}
-        syncError={multiSync.syncError}
-        wifiP2pStatus={wifiP2pTransferStatus}
-        onJoinSyncRoom={(roomIdInput, nameInput) => {
-          const activeEl = getActiveAudioEl();
-          multiSync.joinRoom({
-            roomId: roomIdInput,
-            deviceName: nameInput,
-            initialTrack: currentTrack ? toSyncTrackMeta(currentTrack) : null,
-            initialPositionSec: activeEl?.currentTime ?? currentTime,
-            initialIsPlaying: effectiveIsPlaying,
-          });
-        }}
-        onLeaveSyncRoom={() => {
-          clearWifiP2pCache();
-          remoteSyncHostMapRef.current.clear();
-          setRemoteSyncTrack(null);
-          setSyncStatusNotice('');
-          multiSync.leaveRoom();
-        }}
+        onControlDlna={dlna.controlPlayback}
+        deviceName={sync.deviceName}
+        onChangeDeviceName={sync.setDeviceName}
+        syncConnected={sync.connected}
+        syncConnecting={sync.connecting}
+        syncRoomCode={sync.roomCode}
+        syncRole={sync.role}
+        syncPeers={sync.peers}
+        syncRttMs={sync.rttMs}
+        syncError={sync.syncError}
+        syncModeLabel={sync.syncModeLabel}
+        discoveredLanRooms={sync.discoveredLanRooms}
+        onRefreshLanRooms={sync.refreshLanRooms}
+        onJoinSyncRoom={sync.joinRoom}
+        onLeaveSyncRoom={sync.leaveRoom}
+        p2pStatus={p2p.p2pStatus}
+        p2pProgress={p2p.p2pProgress}
+        p2pMessage={p2p.p2pMessage}
       />
     </div>
   );

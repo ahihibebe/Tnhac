@@ -1,34 +1,29 @@
-const SERVER_URL_STORAGE_KEY = 'tnhac_server_url';
+const SERVER_URL_STORAGE_KEY = 'tnhac_server_base_url_v1';
 
-export function normalizeServerUrl(raw: string): string {
+export function isCapacitorNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      getPlatform?: () => string;
+    };
+  };
+  if (typeof win.Capacitor?.isNativePlatform === 'function') {
+    return win.Capacitor.isNativePlatform();
+  }
+  const proto = window.location?.protocol || '';
+  return proto === 'capacitor:' || proto === 'ionic:';
+}
+
+export function normalizeServerBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
-
-  let candidate = trimmed;
-  if (!/^https?:\/\//i.test(candidate)) {
-    const isLocalHostOrIp =
-      /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?(\/|$)/i.test(
-        candidate
-      );
-    candidate = `${isLocalHostOrIp ? 'http' : 'https'}://${candidate}`;
-  }
-
   try {
-    const parsed = new URL(candidate);
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return '';
     }
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
-}
-
-export function getDefaultBuildServerUrl(): string {
-  try {
-    const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_API_BASE_URL;
-    return envUrl ? normalizeServerUrl(envUrl) : '';
+    return parsed.origin + (parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : '');
   } catch {
     return '';
   }
@@ -36,128 +31,100 @@ export function getDefaultBuildServerUrl(): string {
 
 export function getServerBaseUrl(): string {
   try {
-    const stored = localStorage.getItem(SERVER_URL_STORAGE_KEY);
-    if (stored && stored.trim()) {
-      const normalized = normalizeServerUrl(stored);
-      if (normalized) return normalized;
+    const saved = localStorage.getItem(SERVER_URL_STORAGE_KEY);
+    if (saved) {
+      const clean = normalizeServerBaseUrl(saved);
+      if (clean) return clean;
     }
   } catch {
     // Ignore storage issues
   }
-  return getDefaultBuildServerUrl();
+  const envBase = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL;
+  if (envBase) {
+    const clean = normalizeServerBaseUrl(envBase);
+    if (clean) return clean;
+  }
+  return '';
 }
 
 export function setServerBaseUrl(raw: string): string {
-  const normalized = normalizeServerUrl(raw);
+  const clean = normalizeServerBaseUrl(raw);
   try {
-    if (!normalized) {
-      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    if (clean) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, clean);
     } else {
-      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
     }
   } catch {
     // Ignore storage issues
   }
-  return normalized;
-}
-
-export function isCapacitorNative(): boolean {
-  if (typeof window === 'undefined') return false;
-  const win = window as unknown as {
-    Capacitor?: { isNativePlatform?: () => boolean };
-  };
-  if (win.Capacitor?.isNativePlatform?.()) return true;
-  if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') {
-    return true;
-  }
-  return false;
+  return clean;
 }
 
 export function resolveApiUrl(pathOrUrl: string): string {
   if (!pathOrUrl) return '';
-  if (
-    pathOrUrl.startsWith('http://') ||
-    pathOrUrl.startsWith('https://') ||
-    pathOrUrl.startsWith('blob:') ||
-    pathOrUrl.startsWith('data:')
-  ) {
+  if (/^(https?:|blob:|data:)/i.test(pathOrUrl)) {
     return pathOrUrl;
   }
-
   const base = getServerBaseUrl();
-  if (!base) {
-    return pathOrUrl;
-  }
-
-  const cleanPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
-  return `${base}${cleanPath}`;
+  if (!base) return pathOrUrl;
+  const normalizedPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return `${base}${normalizedPath}`;
 }
 
 export async function readJsonResponse<T = Record<string, unknown>>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
   const text = await res.text();
-  const trimmed = text.trim();
-
-  if (!trimmed) {
+  if (!text) {
     return {} as T;
   }
-
-  if (trimmed.startsWith('<')) {
-    throw new Error(
-      'Máy chủ không phản hồi API JSON (đang trả về trang web). Hãy kiểm tra lại Địa chỉ máy chủ (Server URL).'
-    );
+  if (contentType.includes('application/json') || text.trim().startsWith('{') || text.trim().startsWith('[')) {
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // fall through
+    }
   }
-
-  try {
-    return JSON.parse(trimmed) as T;
-  } catch {
-    throw new Error('Phản hồi từ máy chủ không đúng định dạng JSON hợp lệ.');
-  }
+  const hint = diagnoseServerUrlHint(res.url || getServerBaseUrl());
+  throw new Error(
+    `Máy chủ phản hồi không phải dữ liệu JSON (${res.status}). ${hint || 'Kiểm tra lại Địa chỉ máy chủ.'}`
+  );
 }
 
-export function diagnoseServerUrlHint(rawUrl: string): string | null {
-  const lower = rawUrl.trim().toLowerCase();
-  if (!lower) return null;
-  if (lower.includes('backblazeb2.com')) {
-    return 'Địa chỉ bạn nhập là endpoint của Backblaze B2, không phải máy chủ TNhac. Hãy chuyển sang chế độ "Trực tiếp Backblaze B2" để nhập Key ID & Application Key.';
+export function diagnoseServerUrlHint(url: string): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname.includes('ais-dev-') || parsed.hostname.includes('ais-pre-')) {
+      return 'Liên kết preview tạm thời có thể đã hết hạn hoặc yêu cầu phiên trình duyệt.';
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      !isCapacitorNative()
+    ) {
+      return 'Trình duyệt HTTPS không thể gọi trực tiếp máy chủ HTTP thường (Mixed Content).';
+    }
+  } catch {
+    return 'Định dạng URL máy chủ không hợp lệ.';
   }
-  if (lower.includes('ais-dev-') || lower.includes('ais-pre-')) {
-    return 'URL xem trước AI Studio có lớp bảo vệ / không mở API công khai cho APK. Nếu không có máy chủ riêng, hãy chọn "Trực tiếp Backblaze B2" để APK kết nối thẳng tới kho nhạc B2 của bạn.';
+  return '';
+}
+
+export function parseServerUrlFromTxtContent(content: string): string | null {
+  if (!content || typeof content !== 'string') return null;
+  const lines = content.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+
+    // Match key=https://... or key: https://... or direct URL
+    const match = line.match(/(https?:\/\/[^\s"'<>]+)/i);
+    if (match?.[1]) {
+      const normalized = normalizeServerBaseUrl(match[1]);
+      if (normalized) return normalized;
+    }
   }
   return null;
-}
-
-export function parseServerUrlFromTxtContent(raw: string): string {
-  const clean = raw.replace(/^\uFEFF/, '');
-  const lines = clean.split(/\r?\n/);
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
-    const keyMatch =
-      /^(?:server_?url|api_?(?:base_)?url|dia_chi_may_chu|may_chu|server|host|url)\s*(?:=|:)\s*(.+)$/i.exec(
-        trimmed
-      );
-    if (keyMatch && keyMatch[1]) {
-      const normalized = normalizeServerUrl(keyMatch[1].replace(/^["']|["']$/g, ''));
-      if (normalized) return normalized;
-    }
-  }
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) continue;
-    const urlTokenMatch = /(https?:\/\/[^\s"'<>]+|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:\/[^\s"'<>]*)?)/i.exec(
-      trimmed
-    );
-    if (urlTokenMatch && urlTokenMatch[1]) {
-      const normalized = normalizeServerUrl(urlTokenMatch[1]);
-      if (normalized) return normalized;
-    }
-    if (!/\s/.test(trimmed) && trimmed.includes('.')) {
-      const normalized = normalizeServerUrl(trimmed);
-      if (normalized) return normalized;
-    }
-  }
-
-  return '';
 }

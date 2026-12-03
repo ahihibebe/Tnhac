@@ -1,573 +1,640 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getServerBaseUrl, isCapacitorNative } from '../utils/api';
-import { getNativeDeviceName } from '../utils/offlineScanner';
+import type { Track } from '../types/music';
+import { getServerBaseUrl, isCapacitorNative, readJsonResponse, resolveApiUrl } from '../utils/api';
+import {
+  discoverNativeLanSyncRooms,
+  getNativeDeviceName,
+  getNativeServerInfo,
+  startNativeLanSyncRoom,
+  stopNativeLanSyncRoom,
+  toLanProxyUrl,
+  type NativeLanSyncRoomInfo,
+} from '../utils/offlineScanner';
 
-export interface SyncTrackMeta {
-  id: string;
-  title: string;
-  artist: string;
-  album: string;
-  format: string;
-  fileName?: string;
-  fileSize?: number;
-  duration?: number;
-  source?: 'b2' | 'local' | 'offline';
-  coverUrl?: string;
-  hostClientId?: string;
-  lanStreamUrl?: string;
-  lanCoverUrl?: string;
-}
-
-export interface SyncSignalMessage {
-  fromClientId: string;
-  signalType: string;
-  payload: unknown;
-}
-
-export interface SyncClientInfo {
+export interface SyncPeerInfo {
   clientId: string;
   deviceName: string;
-  joinedAt: number;
+  role: 'host' | 'guest';
+  joinedAt?: number;
 }
 
-export interface SyncRoomState {
-  roomId: string;
-  trackId: string | null;
-  trackMeta: SyncTrackMeta | null;
+export interface RoomPlaybackState {
+  track: Track | null;
+  currentTime: number;
   isPlaying: boolean;
-  positionSec: number;
-  updatedAtMs: number;
-  updatedByClientId: string | null;
-  clients: SyncClientInfo[];
+  updatedAt: number;
+  hostClientId?: string;
 }
 
-export type SyncCommandPayload =
-  | {
-      action: 'track';
-      trackId: string;
-      trackMeta: SyncTrackMeta;
-      positionSec?: number;
-      isPlaying?: boolean;
-    }
-  | {
-      action: 'play';
-      trackId?: string;
-      trackMeta?: SyncTrackMeta;
-      positionSec: number;
-    }
-  | {
-      action: 'pause';
-      positionSec: number;
-    }
-  | {
-      action: 'seek';
-      positionSec: number;
-    };
-
-const CLIENT_ID_SESSION_KEY = 'tnhac_sync_client_id_v1';
-const DEVICE_NAME_STORAGE_KEY = 'tnhac_sync_device_name_v1';
-const DEVICE_NAME_CUSTOM_KEY = 'tnhac_sync_device_name_custom_v1';
-const ROOM_ID_STORAGE_KEY = 'tnhac_sync_room_id_v1';
-
-const LEGACY_GENERIC_DEVICE_NAMES = new Set([
-  'Android TNhac',
-  'Điện thoại Android',
-  'Thiết bị iOS',
-  'Máy tính Mac',
-  'Máy tính Windows',
-  'Trình duyệt TNhac',
-]);
-
-interface NavigatorUaDataLike {
-  platform?: string;
-  mobile?: boolean;
-  getHighEntropyValues?: (hints: string[]) => Promise<{
-    model?: string;
-    platform?: string;
-  }>;
+interface UseMultiDeviceSyncOptions {
+  onRemoteState: (state: RoomPlaybackState, action: string, serverTime: number) => void;
+  onSignal?: (fromClientId: string, signalType: string, data: unknown) => void;
+  onTunnel?: (fromClientId: string, payload: unknown) => void;
 }
+
+const CLIENT_ID_KEY = 'tnhac_sync_client_id_v1';
+const DEVICE_NAME_KEY = 'tnhac_sync_device_name_v1';
 
 function getOrCreateClientId(): string {
   try {
-    const existing = sessionStorage.getItem(CLIENT_ID_SESSION_KEY);
+    const existing = localStorage.getItem(CLIENT_ID_KEY);
     if (existing) return existing;
-    const generated = `dev-${crypto.randomUUID().slice(0, 8)}`;
-    sessionStorage.setItem(CLIENT_ID_SESSION_KEY, generated);
-    return generated;
+    const id = `dev-${crypto.randomUUID().slice(0, 8)}`;
+    localStorage.setItem(CLIENT_ID_KEY, id);
+    return id;
   } catch {
     return `dev-${Math.random().toString(36).slice(2, 10)}`;
   }
 }
 
-function mapPlatformLabel(platform?: string): string {
-  const lower = (platform || '').trim().toLowerCase();
-  if (!lower) return '';
-  if (lower.includes('win')) return 'PC Windows';
-  if (lower.includes('mac')) return 'MacBook / Mac';
-  if (lower.includes('chrome os') || lower.includes('cros')) return 'Chromebook';
-  if (lower.includes('android')) return 'Điện thoại Android';
-  if (lower.includes('ios') || lower.includes('iphone')) return 'iPhone';
-  if (lower.includes('ipad')) return 'iPad';
-  if (lower.includes('linux')) return 'Máy tính Linux';
-  return platform!.trim();
-}
+async function detectRealMachineName(): Promise<string> {
+  // 1. Native Android APK device name (e.g. "Samsung Galaxy S23")
+  if (isCapacitorNative()) {
+    const nativeName = await getNativeDeviceName();
+    if (nativeName) return nativeName;
+  }
 
-function parseSynchronousDeviceName(): string {
-  if (typeof navigator === 'undefined') return 'Thiết bị TNhac';
-  const ua = navigator.userAgent || '';
+  // 2. Chromium High-Entropy UserAgentData (Android Chrome model / platform)
+  if (typeof navigator !== 'undefined') {
+    const navAny = navigator as Navigator & {
+      userAgentData?: {
+        platform?: string;
+        mobile?: boolean;
+        getHighEntropyValues?: (hints: string[]) => Promise<{ model?: string; platform?: string }>;
+      };
+    };
 
-  if (/Android/i.test(ua)) {
-    const match = /Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|[;)])/i.exec(ua);
-    const candidate = match?.[1]?.trim() || '';
-    if (
-      candidate &&
-      candidate.toUpperCase() !== 'K' &&
-      !/^android/i.test(candidate) &&
-      !/^(wv|mobile|linux|u)$/i.test(candidate)
-    ) {
-      return candidate.slice(0, 40);
+    if (navAny.userAgentData?.getHighEntropyValues) {
+      try {
+        const info = await navAny.userAgentData.getHighEntropyValues(['model', 'platform']);
+        const model = info.model?.trim();
+        const platform = info.platform?.trim() || navAny.userAgentData.platform || '';
+        if (model) {
+          return platform ? `${model} (${platform})` : model;
+        }
+        if (platform === 'Windows') return 'Máy tính Windows';
+        if (platform === 'macOS') return 'MacBook / Mac';
+        if (platform === 'Chrome OS') return 'Chromebook';
+        if (platform === 'Linux') return 'Máy tính Linux';
+        if (platform === 'Android') return 'Điện thoại Android';
+      } catch {
+        // Fallback to UA string
+      }
     }
-    const uaData = (navigator as Navigator & { userAgentData?: NavigatorUaDataLike })
-      .userAgentData;
-    if (uaData?.mobile === false) return 'Máy tính bảng Android';
-    return 'Điện thoại Android';
+
+    const ua = navigator.userAgent || '';
+    if (/iPhone/i.test(ua)) return 'iPhone';
+    if (/iPad/i.test(ua)) return 'iPad';
+    if (/Android/i.test(ua)) {
+      const m = /Android[^;]*;\s*([^)]+)\)/i.exec(ua);
+      const rawModel = m?.[1]?.replace(/Build\/.*$/i, '').trim();
+      if (rawModel && rawModel.toLowerCase() !== 'k' && rawModel.length > 2) {
+        return rawModel;
+      }
+      return 'Điện thoại Android';
+    }
+    if (/Windows/i.test(ua)) return 'Máy tính Windows';
+    if (/Macintosh|Mac OS X/i.test(ua)) return 'MacBook / Mac';
+    if (/CrOS/i.test(ua)) return 'Chromebook';
+    if (/Linux/i.test(ua)) return 'Máy tính Linux';
   }
 
-  if (/iPhone/i.test(ua)) return 'iPhone';
-  if (/iPad/i.test(ua)) return 'iPad';
-  if (/iPod/i.test(ua)) return 'iPod';
-
-  const uaData = (navigator as Navigator & { userAgentData?: NavigatorUaDataLike }).userAgentData;
-  if (uaData?.platform) {
-    const mapped = mapPlatformLabel(uaData.platform);
-    if (mapped) return mapped;
-  }
-
-  if (/Macintosh|Mac OS X/i.test(ua)) return 'MacBook / Mac';
-  if (/Windows/i.test(ua)) return 'PC Windows';
-  if (/CrOS/i.test(ua)) return 'Chromebook';
-  if (/Linux/i.test(ua)) return 'Máy tính Linux';
   return 'Thiết bị TNhac';
 }
 
-function getCustomSavedDeviceName(): string | null {
-  try {
-    const saved = localStorage.getItem(DEVICE_NAME_STORAGE_KEY)?.trim() || '';
-    const isCustom = localStorage.getItem(DEVICE_NAME_CUSTOM_KEY) === '1';
-    if (!saved) return null;
-    if (isCustom && !LEGACY_GENERIC_DEVICE_NAMES.has(saved)) {
-      return saved;
-    }
-    if (!LEGACY_GENERIC_DEVICE_NAMES.has(saved) && isCustom) {
-      return saved;
-    }
-  } catch {
-    // Ignore storage error
+export function generateRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += chars[Math.floor(Math.random() * chars.length)];
   }
-  return null;
+  return out;
 }
 
-function getDefaultDeviceName(): string {
-  return getCustomSavedDeviceName() || parseSynchronousDeviceName();
-}
-
-async function detectRealDeviceName(): Promise<string> {
-  if (isCapacitorNative()) {
-    const nativeName = await getNativeDeviceName();
-    if (nativeName) return nativeName.slice(0, 40);
-  }
-
-  if (typeof navigator !== 'undefined') {
-    const uaData = (navigator as Navigator & { userAgentData?: NavigatorUaDataLike })
-      .userAgentData;
-    if (uaData?.getHighEntropyValues) {
-      try {
-        const hints = await uaData.getHighEntropyValues(['model', 'platform']);
-        const model = hints.model?.trim() || '';
-        if (model && model.toUpperCase() !== 'K') {
-          return model.slice(0, 40);
-        }
-        const platformName = mapPlatformLabel(hints.platform);
-        if (platformName) return platformName.slice(0, 40);
-      } catch {
-        // Ignore Client Hints permission/rejection
-      }
-    }
-  }
-
-  return parseSynchronousDeviceName();
-}
-
-function getSavedRoomId(): string {
-  try {
-    const saved = localStorage.getItem(ROOM_ID_STORAGE_KEY);
-    if (saved && saved.trim()) return saved.trim().toUpperCase();
-  } catch {
-    // Ignore
-  }
-  return 'TNHAC';
-}
-
-function resolveSyncWebSocketUrl(): string | null {
-  const configuredServer = getServerBaseUrl();
-  const baseHttp = configuredServer || (typeof window !== 'undefined' ? window.location.origin : '');
-  if (!baseHttp) return null;
-  if (isCapacitorNative() && !configuredServer) {
-    return null;
-  }
-  try {
-    const parsed = new URL(baseHttp);
-    const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${wsProtocol}//${parsed.host}/ws/sync`;
-  } catch {
-    return null;
-  }
-}
-
-export function useMultiDeviceSync() {
+export function useMultiDeviceSync({
+  onRemoteState,
+  onSignal,
+  onTunnel,
+}: UseMultiDeviceSyncOptions) {
   const [clientId] = useState<string>(getOrCreateClientId);
-  const [roomId, setRoomId] = useState<string>(getSavedRoomId);
-  const [deviceName, setDeviceName] = useState<string>(getDefaultDeviceName);
-  const detectedDeviceNameRef = useRef<string>(parseSynchronousDeviceName());
-  const [wsConnected, setWsConnected] = useState(false);
-  const [joined, setJoined] = useState(false);
-  const [connecting, setConnecting] = useState(false);
-  const [roomState, setRoomState] = useState<SyncRoomState | null>(null);
-  const [clockOffsetMs, setClockOffsetMs] = useState(0);
-  const [syncError, setSyncError] = useState('');
+  const [deviceName, setDeviceNameState] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(DEVICE_NAME_KEY);
+      if (saved && saved !== 'Thiết bị của tôi' && !/^Thiết bị [A-Z0-9]{4}$/.test(saved)) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'Đang nhận tên máy...';
+  });
+
+  const [roomCode, setRoomCode] = useState<string>('');
+  const [connected, setConnected] = useState<boolean>(false);
+  const [connecting, setConnecting] = useState<boolean>(false);
+  const [role, setRole] = useState<'host' | 'guest'>('guest');
+  const [peers, setPeers] = useState<SyncPeerInfo[]>([]);
+  const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
+  const [rttMs, setRttMs] = useState<number>(0);
+  const [syncError, setSyncError] = useState<string>('');
+  const [syncModeLabel, setSyncModeLabel] = useState<string>('');
+  const [discoveredLanRooms, setDiscoveredLanRooms] = useState<NativeLanSyncRoomInfo[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
-  const pingIntervalRef = useRef<number | null>(null);
-  const retryDelayRef = useRef(1500);
-  const shouldStayJoinedRef = useRef(false);
-  const signalListenersRef = useRef<Set<(msg: SyncSignalMessage) => void>>(new Set());
-  const joinConfigRef = useRef<{
-    roomId: string;
-    deviceName: string;
-    initialTrack?: SyncTrackMeta | null;
-    initialPositionSec?: number;
-    initialIsPlaying?: boolean;
-  } | null>(null);
+  const lanPollTimerRef = useRef<number | null>(null);
+  const lanRoomBaseUrlRef = useRef<string>('');
+  const lanLastSeqRef = useRef<number>(0);
+  const pingTimerRef = useRef<number | null>(null);
+  const clockOffsetRef = useRef<number>(0);
+  const roleRef = useRef<'host' | 'guest'>('guest');
+  roleRef.current = role;
 
-  const clearTimers = useCallback(() => {
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    if (pingIntervalRef.current !== null) {
-      window.clearInterval(pingIntervalRef.current);
-      pingIntervalRef.current = null;
-    }
-  }, []);
+  const onRemoteStateRef = useRef(onRemoteState);
+  onRemoteStateRef.current = onRemoteState;
+  const onSignalRef = useRef(onSignal);
+  onSignalRef.current = onSignal;
+  const onTunnelRef = useRef(onTunnel);
+  onTunnelRef.current = onTunnel;
 
-  const closeSocketOnly = useCallback(() => {
-    clearTimers();
-    const sock = wsRef.current;
-    wsRef.current = null;
-    if (sock) {
-      sock.onopen = null;
-      sock.onmessage = null;
-      sock.onerror = null;
-      sock.onclose = null;
-      try {
-        sock.close();
-      } catch {
-        // Ignore close failure
-      }
-    }
-  }, [clearTimers]);
-
-  const sendPayload = useCallback((payload: unknown): boolean => {
-    const sock = wsRef.current;
-    if (!sock || sock.readyState !== WebSocket.OPEN) return false;
-    sock.send(JSON.stringify(payload));
-    return true;
-  }, []);
-
-  const connectAndJoin = useCallback(() => {
-    const wsUrl = resolveSyncWebSocketUrl();
-    if (!wsUrl) {
-      setConnecting(false);
-      setJoined(false);
-      shouldStayJoinedRef.current = false;
-      setSyncError(
-        'Vui lòng nhập Địa chỉ máy chủ trong Cài đặt → Quản trị trước khi đồng bộ nhiều thiết bị trên APK.'
-      );
-      return;
-    }
-
-    closeSocketOnly();
-    setConnecting(true);
-    setSyncError('');
-
-    try {
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        if (wsRef.current !== ws) return;
-        retryDelayRef.current = 1500;
-        setWsConnected(true);
-        setConnecting(false);
-        setSyncError('');
-
-        ws.send(JSON.stringify({ type: 'sync:ping', t0: Date.now() }));
-        const cfg = joinConfigRef.current;
-        if (cfg && shouldStayJoinedRef.current) {
-          ws.send(
-            JSON.stringify({
-              type: 'sync:join',
-              roomId: cfg.roomId,
-              clientId,
-              deviceName: cfg.deviceName,
-              initialTrackId: cfg.initialTrack?.id,
-              initialTrackMeta: cfg.initialTrack || undefined,
-              initialPositionSec: cfg.initialPositionSec ?? 0,
-              initialIsPlaying: cfg.initialIsPlaying ?? false,
-            })
-          );
-          setJoined(true);
-        }
-
-        pingIntervalRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'sync:ping', t0: Date.now() }));
-          }
-        }, 15000);
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(String(event.data)) as {
-            type?: string;
-            t0?: number;
-            serverNowMs?: number;
-            state?: SyncRoomState;
-            fromClientId?: string;
-            signalType?: string;
-            payload?: unknown;
-          };
-
-          if (msg.type === 'sync:pong' && typeof msg.serverNowMs === 'number') {
-            const t1 = Date.now();
-            const t0 = typeof msg.t0 === 'number' ? msg.t0 : t1;
-            const midpoint = (t0 + t1) / 2;
-            setClockOffsetMs(msg.serverNowMs - midpoint);
-            return;
-          }
-
-          if (msg.type === 'sync:signal' && msg.fromClientId && msg.signalType) {
-            const signalMsg: SyncSignalMessage = {
-              fromClientId: msg.fromClientId,
-              signalType: msg.signalType,
-              payload: msg.payload ?? null,
-            };
-            signalListenersRef.current.forEach((listener) => {
-              try {
-                listener(signalMsg);
-              } catch {
-                // Ignore listener error
-              }
-            });
-            return;
-          }
-
-          if (msg.type === 'sync:state' && msg.state) {
-            if (typeof msg.serverNowMs === 'number') {
-              setClockOffsetMs(msg.serverNowMs - Date.now());
-            }
-            setRoomState(msg.state);
-            setJoined(true);
-          }
-        } catch {
-          // Ignore malformed WS message
-        }
-      };
-
-      ws.onerror = () => {
-        if (wsRef.current !== ws) return;
-        setSyncError('Không thể kết nối máy chủ đồng bộ phát nhạc.');
-      };
-
-      ws.onclose = () => {
-        if (wsRef.current !== ws) return;
-        clearTimers();
-        wsRef.current = null;
-        setWsConnected(false);
-        setConnecting(false);
-
-        if (shouldStayJoinedRef.current) {
-          const delay = retryDelayRef.current;
-          retryDelayRef.current = Math.min(5000, Math.round(delay * 1.5));
-          reconnectTimerRef.current = window.setTimeout(() => {
-            if (shouldStayJoinedRef.current) {
-              connectAndJoin();
-            }
-          }, delay);
-        } else {
-          setJoined(false);
-        }
-      };
-    } catch {
-      setConnecting(false);
-      setWsConnected(false);
-      setSyncError('Trình duyệt không thể mở kết nối WebSocket đồng bộ.');
-    }
-  }, [clearTimers, clientId, closeSocketOnly]);
-
+  // Detect real hardware/OS device name on mount
   useEffect(() => {
     let active = true;
-    void detectRealDeviceName().then((realName) => {
-      if (!active || !realName) return;
-      detectedDeviceNameRef.current = realName;
-      if (!getCustomSavedDeviceName()) {
-        setDeviceName(realName);
-      }
+    detectRealMachineName().then((detected) => {
+      if (!active) return;
+      setDeviceNameState((prev) => {
+        if (!prev || prev === 'Đang nhận tên máy...') {
+          return detected;
+        }
+        return prev;
+      });
     });
     return () => {
       active = false;
     };
   }, []);
 
-  useEffect(() => {
-    return () => {
-      shouldStayJoinedRef.current = false;
-      closeSocketOnly();
-    };
-  }, [closeSocketOnly]);
+  const setDeviceName = useCallback((name: string) => {
+    setDeviceNameState(name);
+    try {
+      localStorage.setItem(DEVICE_NAME_KEY, name);
+    } catch {
+      // ignore
+    }
+  }, []);
 
-  const joinRoom = useCallback(
-    (params: {
-      roomId: string;
-      deviceName: string;
-      initialTrack?: SyncTrackMeta | null;
-      initialPositionSec?: number;
-      initialIsPlaying?: boolean;
-    }) => {
-      const normalizedRoom =
-        params.roomId
-          .trim()
-          .toUpperCase()
-          .replace(/[^A-Z0-9_-]/g, '')
-          .slice(0, 24) || 'TNHAC';
-      const trimmedName = params.deviceName.trim().slice(0, 40);
-      const cleanName = trimmedName || detectedDeviceNameRef.current || getDefaultDeviceName();
-
-      setRoomId(normalizedRoom);
-      setDeviceName(cleanName);
-      try {
-        localStorage.setItem(ROOM_ID_STORAGE_KEY, normalizedRoom);
-        if (trimmedName && trimmedName !== detectedDeviceNameRef.current) {
-          localStorage.setItem(DEVICE_NAME_STORAGE_KEY, cleanName);
-          localStorage.setItem(DEVICE_NAME_CUSTOM_KEY, '1');
-        } else {
-          localStorage.removeItem(DEVICE_NAME_CUSTOM_KEY);
-          localStorage.removeItem(DEVICE_NAME_STORAGE_KEY);
-        }
-      } catch {
-        // Ignore storage error
-      }
-
-      joinConfigRef.current = {
-        roomId: normalizedRoom,
-        deviceName: cleanName,
-        initialTrack: params.initialTrack,
-        initialPositionSec: params.initialPositionSec,
-        initialIsPlaying: params.initialIsPlaying,
-      };
-      shouldStayJoinedRef.current = true;
-
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        sendPayload({
-          type: 'sync:join',
-          roomId: normalizedRoom,
-          clientId,
-          deviceName: cleanName,
-          initialTrackId: params.initialTrack?.id,
-          initialTrackMeta: params.initialTrack || undefined,
-          initialPositionSec: params.initialPositionSec ?? 0,
-          initialIsPlaying: params.initialIsPlaying ?? false,
-        });
-        setJoined(true);
-      } else {
-        connectAndJoin();
-      }
-    },
-    [clientId, connectAndJoin, sendPayload]
-  );
+  const sendWsPayload = useCallback((payload: Record<string, unknown>): boolean => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(payload));
+      return true;
+    }
+    if (lanRoomBaseUrlRef.current) {
+      fetch(`${lanRoomBaseUrlRef.current}/sync-room/event`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, clientId }),
+      }).catch(() => {});
+      return true;
+    }
+    return false;
+  }, [clientId]);
 
   const leaveRoom = useCallback(() => {
-    shouldStayJoinedRef.current = false;
-    joinConfigRef.current = null;
-    sendPayload({ type: 'sync:leave' });
-    closeSocketOnly();
-    setWsConnected(false);
-    setJoined(false);
+    if (pingTimerRef.current) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (lanPollTimerRef.current) {
+      window.clearInterval(lanPollTimerRef.current);
+      lanPollTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      try {
+        if (wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'sync:leave' }));
+        }
+        wsRef.current.close();
+      } catch {
+        // ignore
+      }
+      wsRef.current = null;
+    }
+    if (lanRoomBaseUrlRef.current) {
+      fetch(`${lanRoomBaseUrlRef.current}/sync-room/leave`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId }),
+      }).catch(() => {});
+      lanRoomBaseUrlRef.current = '';
+      stopNativeLanSyncRoom().catch(() => {});
+    }
+    setConnected(false);
     setConnecting(false);
-    setRoomState(null);
-    setSyncError('');
-  }, [closeSocketOnly, sendPayload]);
+    setRoomCode('');
+    setPeers([]);
+    setSyncModeLabel('');
+  }, [clientId]);
 
-  const emitCommand = useCallback(
-    (cmd: SyncCommandPayload) => {
-      if (!shouldStayJoinedRef.current) return;
-      sendPayload({
-        type: 'sync:command',
-        ...cmd,
-      });
-    },
-    [sendPayload]
-  );
-
-  const sendSignal = useCallback(
-    (toClientId: string, signalType: string, payload: unknown): boolean => {
-      if (!shouldStayJoinedRef.current || !toClientId || !signalType) return false;
-      return sendPayload({
-        type: 'sync:signal',
-        toClientId,
-        signalType,
-        payload,
-      });
-    },
-    [sendPayload]
-  );
-
-  const subscribeSignals = useCallback((listener: (msg: SyncSignalMessage) => void) => {
-    signalListenersRef.current.add(listener);
+  useEffect(() => {
     return () => {
-      signalListenersRef.current.delete(listener);
+      leaveRoom();
+    };
+  }, [leaveRoom]);
+
+  const resolveSyncWsUrl = useCallback(async (): Promise<{
+    wsUrl: string | null;
+    lanHostRoom?: NativeLanSyncRoomInfo;
+    discoveredRooms: NativeLanSyncRoomInfo[];
+  }> => {
+    const manualBase = getServerBaseUrl();
+    if (manualBase) {
+      const parsed = new URL(manualBase);
+      const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      return {
+        wsUrl: `${proto}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}/ws/sync`,
+        discoveredRooms: [],
+      };
+    }
+
+    if (!isCapacitorNative() && typeof window !== 'undefined') {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return {
+        wsUrl: `${proto}//${window.location.host}/ws/sync`,
+        discoveredRooms: [],
+      };
+    }
+
+    // On Native APK without manual Server URL: auto-discover Node server or APK host on same Wi-Fi!
+    const discovery = await discoverNativeLanSyncRooms(1500);
+    setDiscoveredLanRooms(discovery.rooms);
+
+    if (discovery.serverUrls.length > 0) {
+      const parsed = new URL(discovery.serverUrls[0]);
+      return {
+        wsUrl: `ws://${parsed.host}/ws/sync`,
+        discoveredRooms: discovery.rooms,
+      };
+    }
+
+    return {
+      wsUrl: null,
+      discoveredRooms: discovery.rooms,
     };
   }, []);
 
-  const estimateTargetPositionSec = useCallback(
-    (state: SyncRoomState): number => {
-      if (!state.isPlaying) return Math.max(0, state.positionSec);
-      const serverNow = Date.now() + clockOffsetMs;
-      const elapsedSec = Math.max(0, (serverNow - state.updatedAtMs) / 1000);
-      return Math.max(0, state.positionSec + elapsedSec);
+  const refreshLanRooms = useCallback(async () => {
+    if (isCapacitorNative()) {
+      const discovery = await discoverNativeLanSyncRooms(1400);
+      setDiscoveredLanRooms(discovery.rooms);
+      return discovery.rooms;
+    }
+    try {
+      const res = await fetch(resolveApiUrl('/api/sync/info'));
+      if (!res.ok) return [];
+      const data = await readJsonResponse<{
+        activeRooms?: Array<{ code: string; peerCount: number; hostName: string }>;
+      }>(res);
+      const list = (data.activeRooms || []).map((r) => ({
+        roomCode: r.code,
+        hostName: r.hostName,
+        hostUrl: window.location.origin,
+        peerCount: r.peerCount,
+      }));
+      setDiscoveredLanRooms(list);
+      return list;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const startLanHttpRoomPolling = useCallback(
+    (baseUrl: string, cleanCode: string, desiredRole: 'host' | 'guest', cleanName: string) => {
+      lanRoomBaseUrlRef.current = baseUrl.replace(/\/+$/, '');
+      lanLastSeqRef.current = 0;
+
+      const joinPayload = {
+        clientId,
+        deviceName: cleanName,
+        roomCode: cleanCode,
+        role: desiredRole,
+      };
+
+      fetch(`${lanRoomBaseUrlRef.current}/sync-room/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(joinPayload),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          setConnecting(false);
+          setConnected(true);
+          setRoomCode(data.roomCode || cleanCode);
+          setRole(data.role || desiredRole);
+          setPeers(Array.isArray(data.peers) ? data.peers : []);
+          setSyncModeLabel('Wi-Fi LAN trực tiếp (Không cần máy chủ)');
+          if (data.state?.track) {
+            onRemoteStateRef.current(data.state, 'join_sync', Date.now());
+          }
+        })
+        .catch(() => {
+          setConnecting(false);
+          setSyncError('Không thể kết nối phòng Wi-Fi trực tiếp.');
+        });
+
+      lanPollTimerRef.current = window.setInterval(async () => {
+        if (!lanRoomBaseUrlRef.current) return;
+        try {
+          const res = await fetch(
+            `${lanRoomBaseUrlRef.current}/sync-room/poll?clientId=${encodeURIComponent(clientId)}&since=${lanLastSeqRef.current}`
+          );
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            peers?: SyncPeerInfo[];
+            events?: Array<{ seq: number; type: string; fromClientId?: string; payload: Record<string, unknown> }>;
+          };
+          if (Array.isArray(data.peers)) {
+            setPeers(data.peers);
+          }
+          if (Array.isArray(data.events)) {
+            for (const ev of data.events) {
+              lanLastSeqRef.current = Math.max(lanLastSeqRef.current, ev.seq);
+              if (ev.fromClientId === clientId) continue;
+              if (ev.type === 'sync:state' && ev.payload?.state) {
+                onRemoteStateRef.current(
+                  ev.payload.state as RoomPlaybackState,
+                  String(ev.payload.action || 'play'),
+                  Number(ev.payload.serverTime) || Date.now()
+                );
+              } else if (ev.type === 'sync:signal' && ev.payload?.toClientId === clientId) {
+                onSignalRef.current?.(
+                  String(ev.fromClientId || ''),
+                  String(ev.payload.signalType || ''),
+                  ev.payload.data
+                );
+              } else if (ev.type === 'sync:p2p_tunnel' && ev.payload?.toClientId === clientId) {
+                onTunnelRef.current?.(String(ev.fromClientId || ''), ev.payload.payload);
+              }
+            }
+          }
+        } catch {
+          // retry next tick
+        }
+      }, 320);
     },
-    [clockOffsetMs]
+    [clientId]
   );
+
+  const joinRoom = useCallback(
+    async (targetCode: string, desiredRole: 'host' | 'guest' = 'guest') => {
+      const cleanCode = targetCode
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 8);
+      if (!cleanCode) {
+        setSyncError('Vui lòng nhập mã phòng (ví dụ: TNHAC1).');
+        return;
+      }
+
+      leaveRoom();
+      setSyncError('');
+      setConnecting(true);
+
+      const cleanName =
+        deviceName && deviceName !== 'Đang nhận tên máy...'
+          ? deviceName
+          : await detectRealMachineName();
+      if (cleanName !== deviceName) setDeviceName(cleanName);
+
+      const { wsUrl, discoveredRooms } = await resolveSyncWsUrl();
+
+      // If Capacitor APK has no Node server URL, use built-in APK Wi-Fi LAN Sync room!
+      if (!wsUrl) {
+        if (desiredRole === 'host') {
+          const started = await startNativeLanSyncRoom({
+            roomCode: cleanCode,
+            hostName: cleanName,
+            clientId,
+          });
+          if (started?.ok && started.hostUrl) {
+            startLanHttpRoomPolling(started.hostUrl, cleanCode, 'host', cleanName);
+            return;
+          }
+        } else {
+          const matched =
+            discoveredRooms.find((r) => r.roomCode === cleanCode) || discoveredRooms[0];
+          if (matched?.hostUrl) {
+            startLanHttpRoomPolling(matched.hostUrl, matched.roomCode, 'guest', cleanName);
+            return;
+          }
+        }
+
+        setConnecting(false);
+        setSyncError(
+          desiredRole === 'guest'
+            ? `Chưa tìm thấy phòng "${cleanCode}" trên cùng Wi-Fi. Hãy đảm bảo máy phát đã mở phòng này trước.`
+            : 'Không thể khởi tạo phòng Wi-Fi LAN trên thiết bị.'
+        );
+        return;
+      }
+
+      try {
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          ws.send(
+            JSON.stringify({
+              type: 'sync:join',
+              roomCode: cleanCode,
+              clientId,
+              deviceName: cleanName,
+              role: desiredRole,
+            })
+          );
+          ws.send(JSON.stringify({ type: 'sync:ping', clientTime: Date.now() }));
+          pingTimerRef.current = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'sync:ping', clientTime: Date.now() }));
+            }
+          }, 4000);
+        };
+
+        ws.onmessage = (ev) => {
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+
+          const type = String(msg.type || '');
+          if (type === 'sync:pong') {
+            const clientSent = Number(msg.clientTime) || Date.now();
+            const serverTime = Number(msg.serverTime) || Date.now();
+            const now = Date.now();
+            const rtt = Math.max(0, now - clientSent);
+            const offset = serverTime + rtt / 2 - now;
+            setRttMs(Math.round(rtt));
+            setClockOffsetMs(Math.round(offset));
+            clockOffsetRef.current = offset;
+            return;
+          }
+
+          if (type === 'sync:joined') {
+            setConnecting(false);
+            setConnected(true);
+            setRoomCode(String(msg.roomCode || cleanCode));
+            setRole(msg.role === 'host' ? 'host' : 'guest');
+            setPeers(Array.isArray(msg.peers) ? (msg.peers as SyncPeerInfo[]) : []);
+            setSyncModeLabel('Cùng phòng Wi-Fi / WebSocket');
+            const initialState = msg.state as RoomPlaybackState | undefined;
+            if (initialState?.track) {
+              onRemoteStateRef.current(initialState, 'join_sync', Number(msg.serverTime) || Date.now());
+            }
+            return;
+          }
+
+          if (type === 'sync:peers') {
+            setPeers(Array.isArray(msg.peers) ? (msg.peers as SyncPeerInfo[]) : []);
+            return;
+          }
+
+          if (type === 'sync:state' && msg.state) {
+            onRemoteStateRef.current(
+              msg.state as RoomPlaybackState,
+              String(msg.action || 'play'),
+              Number(msg.serverTime) || Date.now()
+            );
+            return;
+          }
+
+          if (type === 'sync:signal') {
+            onSignalRef.current?.(
+              String(msg.fromClientId || ''),
+              String(msg.signalType || ''),
+              msg.data
+            );
+            return;
+          }
+
+          if (type === 'sync:p2p_tunnel') {
+            onTunnelRef.current?.(String(msg.fromClientId || ''), msg.payload);
+          }
+        };
+
+        ws.onerror = () => {
+          setConnecting(false);
+          setSyncError('Không thể kết nối máy chủ đồng bộ phòng nghe chung.');
+        };
+
+        ws.onclose = () => {
+          setConnected(false);
+          setConnecting(false);
+          if (pingTimerRef.current) {
+            window.clearInterval(pingTimerRef.current);
+            pingTimerRef.current = null;
+          }
+        };
+      } catch {
+        setConnecting(false);
+        setSyncError('Lỗi khởi tạo kết nối đồng bộ phòng.');
+      }
+    },
+    [
+      clientId,
+      deviceName,
+      leaveRoom,
+      resolveSyncWsUrl,
+      setDeviceName,
+      startLanHttpRoomPolling,
+    ]
+  );
+
+  const broadcastCommand = useCallback(
+    async (
+      action: 'play' | 'pause' | 'seek' | 'time_sync',
+      params: { track?: Track | null; currentTime: number; isPlaying: boolean }
+    ) => {
+      if (!connected) return;
+      let outgoingTrack = params.track;
+      if (outgoingTrack && outgoingTrack.source === 'offline') {
+        let lanStreamUrl = outgoingTrack.lanStreamUrl;
+        let lanCoverUrl = outgoingTrack.lanCoverUrl;
+        if (!lanStreamUrl && isCapacitorNative()) {
+          const info = await getNativeServerInfo();
+          if (info?.lanBaseUrl) {
+            lanStreamUrl = toLanProxyUrl(outgoingTrack.localObjectUrl, info.lanBaseUrl);
+            lanCoverUrl = toLanProxyUrl(outgoingTrack.coverUrl, info.lanBaseUrl);
+          }
+        }
+        outgoingTrack = {
+          ...outgoingTrack,
+          localObjectUrl: undefined,
+          fallbackObjectUrl: undefined,
+          coverUrl: outgoingTrack.coverUrl?.startsWith('blob:') ? undefined : outgoingTrack.coverUrl,
+          lanStreamUrl,
+          lanCoverUrl,
+          hostClientId: clientId,
+        };
+      }
+
+      sendWsPayload({
+        type: 'sync:command',
+        action,
+        track: outgoingTrack,
+        currentTime: params.currentTime,
+        isPlaying: params.isPlaying,
+      });
+    },
+    [clientId, connected, sendWsPayload]
+  );
+
+  const sendSignal = useCallback(
+    (toClientId: string, signalType: string, data: unknown) => {
+      sendWsPayload({
+        type: 'sync:signal',
+        toClientId,
+        signalType,
+        data,
+      });
+    },
+    [sendWsPayload]
+  );
+
+  const sendTunnel = useCallback(
+    (toClientId: string, payload: unknown): boolean => {
+      return sendWsPayload({
+        type: 'sync:p2p_tunnel',
+        toClientId,
+        payload,
+      });
+    },
+    [sendWsPayload]
+  );
+
+  const getEstimatedServerNow = useCallback(() => {
+    return Date.now() + clockOffsetRef.current;
+  }, []);
 
   return {
     clientId,
-    roomId,
-    setRoomId,
     deviceName,
     setDeviceName,
-    wsConnected,
-    joined,
+    roomCode,
+    connected,
     connecting,
-    clients: roomState?.clients || [],
-    roomState,
+    role,
+    peers,
+    rttMs,
     clockOffsetMs,
     syncError,
+    syncModeLabel,
+    discoveredLanRooms,
+    refreshLanRooms,
     joinRoom,
     leaveRoom,
-    emitCommand,
+    broadcastCommand,
     sendSignal,
-    subscribeSignals,
-    estimateTargetPositionSec,
+    sendTunnel,
+    getEstimatedServerNow,
   };
 }

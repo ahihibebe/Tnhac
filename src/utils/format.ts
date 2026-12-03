@@ -1,70 +1,175 @@
+import type { Track } from '../types/music';
+
 export function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.floor(seconds);
   const mins = Math.floor(total / 60);
   const secs = total % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
 export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (!bytes || bytes <= 0) return '—';
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(0)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
 }
+
+const ONE_GB_BYTES = 1024 * 1024 * 1024;
 
 export function formatGb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 GB';
-  const gb = bytes / (1024 * 1024 * 1024);
-  if (gb < 0.01) return `${Number(gb.toFixed(3))} GB`;
-  return `${Number(gb.toFixed(2))} GB`;
+  const gb = bytes / ONE_GB_BYTES;
+  return `${gb >= 10 ? gb.toFixed(1) : gb.toFixed(2)} GB`;
 }
 
+/**
+ * Hiển thị dạng MB khi dưới 1 GB (vd: 154.8 MB) và chỉ chuyển sang GB khi đạt >= 1 GB (vd: 1.1 GB).
+ */
 export function formatMbAndGb(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
-  const mb = bytes / (1024 * 1024);
-  const mbStr = mb < 1 ? mb.toFixed(2) : mb.toFixed(1);
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${mbStr} MB`;
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+  if (bytes < ONE_GB_BYTES) {
+    const mb = bytes / (1024 * 1024);
+    return `${mb.toFixed(1)} MB`;
   }
-  return `${mbStr} MB, ${formatGb(bytes)}`;
+  const gb = bytes / ONE_GB_BYTES;
+  return `${gb.toFixed(1)} GB`;
+}
+
+export function formatSampleRateKhz(sampleRate?: number): string {
+  if (!sampleRate || !Number.isFinite(sampleRate) || sampleRate <= 0) return '';
+  const khz = sampleRate / 1000;
+  return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
+}
+
+export function formatBitAndKhz(
+  track: Pick<Track, 'bitDepth' | 'sampleRate' | 'bitrateKbps' | 'format' | 'duration' | 'fileSize'>
+): string {
+  const khzLabel = formatSampleRateKhz(track.sampleRate);
+  if (track.bitDepth && track.bitDepth > 0 && khzLabel) {
+    return `${track.bitDepth}-bit / ${khzLabel}`;
+  }
+  if (track.bitDepth && track.bitDepth > 0) {
+    return `${track.bitDepth}-bit`;
+  }
+
+  let kbps = track.bitrateKbps && track.bitrateKbps > 0 ? track.bitrateKbps : 0;
+  if (!kbps && track.duration > 0 && track.fileSize > 0) {
+    kbps = Math.round((track.fileSize * 8) / (track.duration * 1000));
+  }
+
+  if (kbps > 0 && khzLabel) {
+    return `${kbps}k / ${khzLabel}`;
+  }
+  if (khzLabel) return khzLabel;
+  if (kbps > 0) return `${kbps} kbps`;
+  return '';
+}
+
+const LOSSLESS_FORMATS = new Set([
+  'flac',
+  'wav',
+  'alac',
+  'aiff',
+  'aif',
+  'dsd',
+  'dsf',
+  'dff',
+  'wv',
+  'ape',
+]);
+
+export function isHiResAudio(
+  track: Pick<Track, 'format' | 'bitDepth' | 'sampleRate' | 'bitrateKbps' | 'duration' | 'fileSize' | 'isLossless'>
+): boolean {
+  const fmt = (track.format || '').toLowerCase();
+  const isLosslessContainer =
+    track.isLossless === true || LOSSLESS_FORMATS.has(fmt);
+
+  if (!isLosslessContainer) return false;
+
+  if (track.bitDepth && track.bitDepth >= 24) return true;
+  if (track.sampleRate && track.sampleRate > 48000) return true;
+
+  // Fallback for high-bitrate WAV/FLAC when headers weren't cached yet
+  if (fmt === 'wav') {
+    const kbps =
+      track.bitrateKbps && track.bitrateKbps > 0
+        ? track.bitrateKbps
+        : track.duration > 0 && track.fileSize > 0
+          ? (track.fileSize * 8) / (track.duration * 1000)
+          : 0;
+    if (kbps >= 2000) return true;
+  }
+
+  return false;
+}
+
+export function isHiFiTrack(
+  track: Pick<Track, 'format' | 'bitDepth' | 'sampleRate' | 'bitrateKbps' | 'duration' | 'fileSize' | 'isLossless'>
+): boolean {
+  if (isHiResAudio(track)) return true;
+  if (track.isLossless === true) return true;
+  const fmt = (track.format || '').toLowerCase();
+  if (LOSSLESS_FORMATS.has(fmt)) return true;
+  if ((fmt === 'm4a' || fmt === 'mp4') && track.bitDepth && track.bitDepth >= 16) {
+    const kbps =
+      track.bitrateKbps && track.bitrateKbps > 0
+        ? track.bitrateKbps
+        : track.duration > 0 && track.fileSize > 0
+          ? (track.fileSize * 8) / (track.duration * 1000)
+          : 0;
+    if (kbps >= 600) return true;
+  }
+  return false;
+}
+
+export function isLosslessAudio(
+  track: Pick<Track, 'format' | 'bitDepth' | 'sampleRate' | 'bitrateKbps' | 'duration' | 'fileSize' | 'isLossless'>
+): boolean {
+  if (track.isLossless === true) return true;
+  const fmt = (track.format || '').toLowerCase();
+  if (LOSSLESS_FORMATS.has(fmt)) return true;
+  return isHiFiTrack(track);
 }
 
 export interface LyricLine {
-  time: number | null; // seconds if LRC timestamped
+  time: number | null;
   text: string;
 }
 
-const LRC_LINE_REGEX = /^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)$/;
-
 export function parseLyrics(raw?: string): LyricLine[] {
   if (!raw || !raw.trim()) return [];
-  const lines = raw.split(/\r?\n/);
-  const parsed: LyricLine[] = [];
+  const rows = raw.split(/\r?\n/);
+  const out: LyricLine[] = [];
+  const timeRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
+  for (const row of rows) {
+    const trimmed = row.trim();
     if (!trimmed) continue;
-    const match = LRC_LINE_REGEX.exec(trimmed);
-    if (match) {
-      const mins = Number(match[1]);
-      const secs = Number(match[2]);
-      const msRaw = match[3] ? match[3].padEnd(3, '0') : '0';
-      const ms = Number(msRaw) / 1000;
-      const text = match[4].trim();
-      if (text) {
-        parsed.push({
-          time: mins * 60 + secs + ms,
-          text,
-        });
-      }
+    const matches = Array.from(trimmed.matchAll(timeRegex));
+    const cleanText = trimmed.replace(timeRegex, '').trim();
+    if (!cleanText) continue;
+
+    if (matches.length === 0) {
+      out.push({ time: null, text: cleanText });
     } else {
-      parsed.push({
-        time: null,
-        text: trimmed,
-      });
+      for (const m of matches) {
+        const mins = Number(m[1]);
+        const secs = Number(m[2]);
+        const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
+        const ms = Number(msStr);
+        out.push({ time: mins * 60 + secs + ms / 1000, text: cleanText });
+      }
     }
   }
 
-  return parsed;
+  return out.sort((a, b) => {
+    if (a.time === null && b.time === null) return 0;
+    if (a.time === null) return 1;
+    if (b.time === null) return -1;
+    return a.time - b.time;
+  });
 }

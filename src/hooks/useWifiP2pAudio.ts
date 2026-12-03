@@ -1,72 +1,54 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { Track } from '../types/music';
-import { isCapacitorNative } from '../utils/api';
 import { getOfflineTrackBlob } from '../utils/offlineScanner';
-import type { SyncSignalMessage } from './useMultiDeviceSync';
 
-const CHUNK_SIZE_BYTES = 16 * 1024;
-const HIGH_WATER_MARK_BYTES = 256 * 1024;
-const LOW_WATER_MARK_BYTES = 64 * 1024;
-const P2P_CONNECT_TIMEOUT_MS = 14000;
-const LAN_PROBE_TIMEOUT_MS = 1600;
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-  iceCandidatePoolSize: 2,
-};
+const CHUNK_SIZE_WEBRTC = 32768; // 32 KB
+const CHUNK_SIZE_TUNNEL = 49152; // 48 KB raw -> ~64 KB base64
+const HIGH_WATER_MARK = 262144; // 256 KB
+const LOW_WATER_MARK = 65536; // 64 KB
 
-export interface WifiP2pTransferStatus {
-  trackId: string;
-  mode: 'sending' | 'receiving';
-  progressPct: number;
-  via: 'webrtc-p2p' | 'lan-http';
-}
+export type P2pTransferStatus =
+  | 'idle'
+  | 'connecting'
+  | 'transferring'
+  | 'ready'
+  | 'error';
 
-export interface RequestTrackP2pResult {
-  url: string;
-  via: 'lan-http' | 'webrtc-p2p';
+interface TunnelPayload {
+  kind: 'req' | 'meta' | 'chunk' | 'eof' | 'err';
+  transferId: string;
+  trackId?: string;
+  mimeType?: string;
+  fileName?: string;
+  totalBytes?: number;
+  seq?: number;
+  b64?: string;
+  message?: string;
 }
 
 interface UseWifiP2pAudioOptions {
-  joined: boolean;
-  clientId: string;
-  getLocalOfflineTrack: (trackId: string) => Track | undefined;
-  sendSignal: (toClientId: string, signalType: string, payload: unknown) => boolean;
-  subscribeSignals: (listener: (msg: SyncSignalMessage) => void) => () => void;
+  offlineTracks: Track[];
+  sendSignal: (toClientId: string, signalType: string, data: unknown) => void;
+  sendTunnel?: (toClientId: string, payload: TunnelPayload) => boolean;
 }
 
-interface SenderSession {
-  transferId: string;
-  pc: RTCPeerConnection;
-  dc: RTCDataChannel | null;
-  iceQueue: RTCIceCandidateInit[];
-  remoteDescSet: boolean;
-  aborted: boolean;
-}
-
-interface ReceiverSession {
-  transferId: string;
-  trackId: string;
-  hostClientId: string;
-  pc: RTCPeerConnection;
-  dc: RTCDataChannel;
-  iceQueue: RTCIceCandidateInit[];
-  remoteDescSet: boolean;
-  aborted: boolean;
-  timeoutId: number | null;
-  resolve: (res: RequestTrackP2pResult | null) => void;
-}
-
-function createTransferId(): string {
-  try {
-    return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  } catch {
-    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+export function normalizeAudioMimeType(rawMime: string | undefined, fileName: string): string {
+  const clean = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (clean === 'audio/mp3') return 'audio/mpeg';
+  if (clean === 'audio/x-wav' || clean === 'audio/wave') return 'audio/wav';
+  if (clean === 'audio/x-m4a' || clean === 'audio/mp4a-latm') return 'audio/mp4';
+  if (clean === 'audio/x-flac') return 'audio/flac';
+  if (clean && clean.startsWith('audio/') && clean !== 'audio/x-unknown') {
+    return clean;
   }
-}
 
-function guessAudioMimeType(format?: string, fileName?: string): string {
-  const ext = (fileName?.split('.').pop() || format || '').toLowerCase();
+  const ext = fileName.split('.').pop()?.toLowerCase() || '';
   switch (ext) {
     case 'mp3':
       return 'audio/mpeg';
@@ -89,719 +71,654 @@ function guessAudioMimeType(format?: string, fileName?: string): string {
   }
 }
 
-function normalizeAudioMimeType(rawMime: string | undefined, format?: string, fileName?: string): string {
-  const clean = (rawMime || '').split(';')[0].trim().toLowerCase();
-  if (clean === 'audio/mp3' || clean === 'audio/x-mp3' || clean === 'audio/x-mpeg' || clean === 'audio/mpeg3') {
-    return 'audio/mpeg';
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
   }
-  if (clean === 'audio/x-wav' || clean === 'audio/wave' || clean === 'audio/vnd.wave') {
-    return 'audio/wav';
-  }
-  if (clean === 'audio/x-m4a' || clean === 'audio/m4a' || clean === 'audio/mp4a-latm') {
-    return 'audio/mp4';
-  }
-  if (clean === 'audio/x-aac') {
-    return 'audio/aac';
-  }
-  if (clean === 'audio/x-flac') {
-    return 'audio/flac';
-  }
-  if (clean === 'audio/vorbis' || clean === 'audio/opus') {
-    return 'audio/ogg';
-  }
-  if (clean.startsWith('audio/')) {
-    return clean;
-  }
-  return guessAudioMimeType(format, fileName);
+  return btoa(binary);
 }
 
-async function waitForBufferedAmountBelow(
-  dc: RTCDataChannel,
-  thresholdBytes: number,
-  session: { aborted: boolean },
-  maxWaitMs = 15000
-): Promise<void> {
-  const startedAt = Date.now();
-  while (!session.aborted && dc.readyState === 'open' && dc.bufferedAmount > thresholdBytes) {
-    if (Date.now() - startedAt > maxWaitMs) break;
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        dc.removeEventListener('bufferedamountlow', finish);
-        dc.removeEventListener('close', finish);
-        window.clearTimeout(timer);
-        resolve();
-      };
-      const timer = window.setTimeout(finish, 120);
-      dc.addEventListener('bufferedamountlow', finish);
-      dc.addEventListener('close', finish);
-    });
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
   }
+  return out;
 }
 
-async function probeLanHttpStream(lanStreamUrl: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), LAN_PROBE_TIMEOUT_MS);
-  try {
-    const res = await fetch(lanStreamUrl, {
-      method: 'GET',
-      headers: { Range: 'bytes=0-1' },
-      signal: controller.signal,
-    });
-    const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const acceptRanges = (res.headers.get('accept-ranges') || '').toLowerCase();
+function waitForBufferedAmountLow(dc: RTCDataChannel, threshold: number): Promise<void> {
+  if (dc.readyState !== 'open' || dc.bufferedAmount <= threshold) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      dc.removeEventListener('bufferedamountlow', onLow);
+      dc.removeEventListener('close', finish);
+      clearInterval(pollTimer);
+      resolve();
+    };
+    const onLow = () => {
+      if (dc.bufferedAmount <= threshold) finish();
+    };
     try {
-      await res.body?.cancel();
+      dc.bufferedAmountLowThreshold = threshold;
     } catch {
-      // Ignore stream cancel error
+      // ignore
     }
-    const isAudioResp = ct.startsWith('audio/') || ct === 'application/ogg';
-    const supportsSeek = res.status === 206 || acceptRanges === 'bytes';
-    return (res.ok || res.status === 206) && isAudioResp && supportsSeek;
+    dc.addEventListener('bufferedamountlow', onLow);
+    dc.addEventListener('close', finish);
+    const pollTimer = window.setInterval(() => {
+      if (dc.readyState !== 'open' || dc.bufferedAmount <= threshold) {
+        finish();
+      }
+    }, 25);
+  });
+}
+
+async function probeLanHttpAudioUrl(url: string): Promise<boolean> {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      url.startsWith('http://')
+    ) {
+      return false;
+    }
+    const res = await fetch(url, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(1300),
+    });
+    if (!res.ok) return false;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    return ct.startsWith('audio/') || ct.includes('mpeg') || ct.includes('flac') || ct.includes('mp4');
   } catch {
     return false;
-  } finally {
-    window.clearTimeout(timer);
   }
 }
 
-export function useWifiP2pAudio({
-  joined,
-  clientId,
-  getLocalOfflineTrack,
-  sendSignal,
-  subscribeSignals,
-}: UseWifiP2pAudioOptions) {
-  const [transferStatus, setTransferStatus] = useState<WifiP2pTransferStatus | null>(null);
-  const [p2pError, setP2pError] = useState('');
+export function useWifiP2pAudio({ offlineTracks, sendSignal, sendTunnel }: UseWifiP2pAudioOptions) {
+  const [p2pStatus, setP2pStatus] = useState<P2pTransferStatus>('idle');
+  const [p2pProgress, setP2pProgress] = useState<number>(0);
+  const [p2pMessage, setP2pMessage] = useState<string>('');
+  const [p2pTransport, setP2pTransport] = useState<'none' | 'lan-http' | 'webrtc' | 'ws-tunnel'>('none');
 
-  const receivedCacheRef = useRef<Map<string, { blobUrl: string; mimeType: string }>>(new Map());
-  const inFlightRequestsRef = useRef<Map<string, Promise<RequestTrackP2pResult | null>>>(new Map());
-  const senderSessionsRef = useRef<Map<string, SenderSession>>(new Map());
-  const receiverSessionsRef = useRef<Map<string, ReceiverSession>>(new Map());
-
-  const getLocalOfflineTrackRef = useRef(getLocalOfflineTrack);
-  getLocalOfflineTrackRef.current = getLocalOfflineTrack;
+  const offlineTracksRef = useRef<Track[]>(offlineTracks);
+  offlineTracksRef.current = offlineTracks;
 
   const sendSignalRef = useRef(sendSignal);
   sendSignalRef.current = sendSignal;
 
-  const joinedRef = useRef(joined);
-  joinedRef.current = joined;
+  const sendTunnelRef = useRef(sendTunnel);
+  sendTunnelRef.current = sendTunnel;
 
-  const clientIdRef = useRef(clientId);
-  clientIdRef.current = clientId;
+  // Cache received object URLs keyed by `${hostClientId}:${trackId}`
+  const blobCacheRef = useRef<Map<string, string>>(new Map());
+  // Active WebRTC connections keyed by `${peerId}:${trackId}` or peer session
+  const senderSessionsRef = useRef<Map<string, { pc: RTCPeerConnection; aborted: boolean }>>(new Map());
+  const receiverPendingRef = useRef<
+    Map<
+      string,
+      {
+        pc: RTCPeerConnection;
+        resolve: (url: string) => void;
+        reject: (err: Error) => void;
+        settled: boolean;
+      }
+    >
+  >(new Map());
 
-  const closeSenderSession = useCallback((transferId: string) => {
-    const session = senderSessionsRef.current.get(transferId);
-    if (!session) return;
-    session.aborted = true;
-    senderSessionsRef.current.delete(transferId);
-    try {
-      session.dc?.close();
-    } catch {
-      // Ignore
-    }
-    try {
-      session.pc.close();
-    } catch {
-      // Ignore
-    }
+  // Ephemeral in-memory tunnel receivers
+  const tunnelReceiversRef = useRef<
+    Map<
+      string,
+      {
+        mimeType: string;
+        totalBytes: number;
+        receivedBytes: number;
+        chunks: Uint8Array[];
+        resolve: (url: string) => void;
+        reject: (err: Error) => void;
+        timer: number;
+      }
+    >
+  >(new Map());
+
+  const abortTunnelTransfer = useCallback((transferId: string, errMsg: string) => {
+    const rec = tunnelReceiversRef.current.get(transferId);
+    if (!rec) return;
+    window.clearTimeout(rec.timer);
+    tunnelReceiversRef.current.delete(transferId);
+    rec.reject(new Error(errMsg));
   }, []);
 
-  const closeReceiverSession = useCallback((transferId: string, result: RequestTrackP2pResult | null) => {
-    const session = receiverSessionsRef.current.get(transferId);
-    if (!session) return;
-    session.aborted = true;
-    receiverSessionsRef.current.delete(transferId);
-    if (session.timeoutId !== null) {
-      window.clearTimeout(session.timeoutId);
-      session.timeoutId = null;
-    }
-    try {
-      session.dc.close();
-    } catch {
-      // Ignore
-    }
-    try {
-      session.pc.close();
-    } catch {
-      // Ignore
-    }
-    session.resolve(result);
-  }, []);
-
-  const clearCache = useCallback(() => {
-    for (const id of Array.from(senderSessionsRef.current.keys())) {
-      closeSenderSession(id);
-    }
-    for (const id of Array.from(receiverSessionsRef.current.keys())) {
-      closeReceiverSession(id, null);
-    }
-    inFlightRequestsRef.current.clear();
-    for (const entry of receivedCacheRef.current.values()) {
+  // Host side: stream offline blob over WebRTC DataChannel
+  const streamTrackOverDataChannel = useCallback(
+    async (dc: RTCDataChannel, track: Track, session: { aborted: boolean }) => {
       try {
-        URL.revokeObjectURL(entry.blobUrl);
-      } catch {
-        // Ignore
-      }
-    }
-    receivedCacheRef.current.clear();
-    setTransferStatus(null);
-    setP2pError('');
-  }, [closeReceiverSession, closeSenderSession]);
-
-  useEffect(() => {
-    if (!joined) {
-      clearCache();
-    }
-  }, [joined, clearCache]);
-
-  useEffect(() => {
-    return () => {
-      clearCache();
-    };
-  }, [clearCache]);
-
-  const getCachedReceivedUrl = useCallback((trackId: string, hostClientId?: string): string | null => {
-    if (hostClientId) {
-      const exact = receivedCacheRef.current.get(`${hostClientId}:${trackId}`);
-      if (exact) return exact.blobUrl;
-    }
-    for (const [key, value] of receivedCacheRef.current.entries()) {
-      if (key.endsWith(`:${trackId}`)) {
-        return value.blobUrl;
-      }
-    }
-    return null;
-  }, []);
-
-  const evictCachedTrack = useCallback((trackId: string) => {
-    for (const [key, value] of receivedCacheRef.current.entries()) {
-      if (key.endsWith(`:${trackId}`)) {
-        try {
-          URL.revokeObjectURL(value.blobUrl);
-        } catch {
-          // Ignore
-        }
-        receivedCacheRef.current.delete(key);
-      }
-    }
-  }, []);
-
-  // Handle incoming WebRTC signaling (Host receiving offer/ice, Receiver receiving answer/ice/error)
-  useEffect(() => {
-    if (!joined) return;
-
-    const unsubscribe = subscribeSignals((msg) => {
-      const payload =
-        msg.payload && typeof msg.payload === 'object'
-          ? (msg.payload as Record<string, unknown>)
-          : null;
-      if (!payload) return;
-
-      const transferId = typeof payload.transferId === 'string' ? payload.transferId : '';
-      if (!transferId) return;
-
-      if (msg.signalType === 'offer') {
-        const trackId = typeof payload.trackId === 'string' ? payload.trackId : '';
-        const sdp = payload.sdp as RTCSessionDescriptionInit | undefined;
-        if (!trackId || !sdp || !sdp.type) return;
-
-        const track = getLocalOfflineTrackRef.current(trackId);
-        if (!track || track.source !== 'offline') {
-          sendSignalRef.current(msg.fromClientId, 'error', {
-            transferId,
-            trackId,
-            message: 'Thiết bị phát không còn giữ bài nhạc offline này.',
-          });
+        const blob = await getOfflineTrackBlob(track);
+        if (!blob) {
+          dc.send(JSON.stringify({ type: 'error', message: 'Máy phát không tìm thấy tệp nhạc offline.' }));
           return;
         }
+        const mimeType = normalizeAudioMimeType(blob.type, track.fileName);
+        dc.send(
+          JSON.stringify({
+            type: 'meta',
+            trackId: track.id,
+            mimeType,
+            fileName: track.fileName,
+            totalBytes: blob.size,
+          })
+        );
 
-        if (typeof RTCPeerConnection === 'undefined') {
-          sendSignalRef.current(msg.fromClientId, 'error', {
-            transferId,
-            trackId,
-            message: 'Trình duyệt trên máy phát không hỗ trợ WebRTC P2P.',
-          });
-          return;
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        for (let offset = 0; offset < buf.byteLength; offset += CHUNK_SIZE_WEBRTC) {
+          if (session.aborted || dc.readyState !== 'open') return;
+          while (!session.aborted && dc.readyState === 'open' && dc.bufferedAmount > HIGH_WATER_MARK) {
+            await waitForBufferedAmountLow(dc, LOW_WATER_MARK);
+          }
+          if (session.aborted || dc.readyState !== 'open') return;
+          const slice = buf.slice(offset, Math.min(buf.byteLength, offset + CHUNK_SIZE_WEBRTC));
+          dc.send(slice);
         }
 
-        const blobPromise = getOfflineTrackBlob(track);
-        const pc = new RTCPeerConnection(RTC_CONFIG);
-        const session: SenderSession = {
-          transferId,
-          pc,
-          dc: null,
-          iceQueue: [],
-          remoteDescSet: false,
-          aborted: false,
-        };
-        senderSessionsRef.current.set(transferId, session);
-
-        pc.onicecandidate = (ev) => {
-          if (ev.candidate && !session.aborted) {
-            sendSignalRef.current(msg.fromClientId, 'ice', {
-              transferId,
-              trackId,
-              candidate: typeof ev.candidate.toJSON === 'function' ? ev.candidate.toJSON() : ev.candidate,
-            });
-          }
-        };
-
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-            closeSenderSession(transferId);
-            setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-          }
-        };
-
-        pc.ondatachannel = (ev) => {
-          const dc = ev.channel;
-          session.dc = dc;
-          dc.binaryType = 'arraybuffer';
-          try {
-            dc.bufferedAmountLowThreshold = LOW_WATER_MARK_BYTES;
-          } catch {
-            // Some WebViews ignore bufferedAmountLowThreshold assignment
-          }
-
-          dc.onopen = async () => {
-            try {
-              const blob = await blobPromise;
-              if (session.aborted || dc.readyState !== 'open') return;
-              if (!blob || blob.size === 0) {
-                dc.send(
-                  JSON.stringify({
-                    kind: 'error',
-                    trackId,
-                    message: 'Không thể đọc dữ liệu bài hát offline trên thiết bị phát.',
-                  })
-                );
-                window.setTimeout(() => closeSenderSession(transferId), 400);
-                return;
-              }
-
-              const mimeType = normalizeAudioMimeType(blob.type, track.format, track.fileName);
-              dc.send(
-                JSON.stringify({
-                  kind: 'meta',
-                  trackId,
-                  totalBytes: blob.size,
-                  mimeType,
-                })
-              );
-
-              let lastReportedPct = -1;
-              for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE_BYTES) {
-                if (session.aborted || dc.readyState !== 'open') return;
-                if (dc.bufferedAmount > HIGH_WATER_MARK_BYTES) {
-                  await waitForBufferedAmountBelow(dc, HIGH_WATER_MARK_BYTES, session);
-                }
-                if (session.aborted || dc.readyState !== 'open') return;
-                const end = Math.min(offset + CHUNK_SIZE_BYTES, blob.size);
-                const chunkBuf = await blob.slice(offset, end).arrayBuffer();
-                if (session.aborted || dc.readyState !== 'open') return;
-                dc.send(chunkBuf);
-
-                const pct = Math.min(99, Math.round((end / blob.size) * 100));
-                if (pct !== lastReportedPct && (pct - lastReportedPct >= 3 || pct >= 99)) {
-                  lastReportedPct = pct;
-                  setTransferStatus({
-                    trackId,
-                    mode: 'sending',
-                    progressPct: pct,
-                    via: 'webrtc-p2p',
-                  });
-                }
-              }
-
-              if (!session.aborted && dc.readyState === 'open') {
-                dc.send(JSON.stringify({ kind: 'eof', trackId }));
-                await waitForBufferedAmountBelow(dc, 0, session, 12000);
-              }
-              setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-
-              // Let receiver process EOF & close cleanly, with safe fallback cleanup
-              window.setTimeout(() => closeSenderSession(transferId), 4000);
-            } catch {
-              setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-              closeSenderSession(transferId);
-            }
-          };
-
-          dc.onclose = () => {
-            setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-            closeSenderSession(transferId);
-          };
-        };
-
-        (async () => {
-          try {
-            await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-            session.remoteDescSet = true;
-            while (session.iceQueue.length > 0 && !session.aborted) {
-              const cand = session.iceQueue.shift();
-              if (cand) {
-                await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-              }
-            }
-            if (session.aborted) return;
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            sendSignalRef.current(msg.fromClientId, 'answer', {
-              transferId,
-              trackId,
-              sdp: pc.localDescription || answer,
-            });
-          } catch {
-            closeSenderSession(transferId);
-          }
-        })();
-        return;
-      }
-
-      if (msg.signalType === 'answer') {
-        const session = receiverSessionsRef.current.get(transferId);
-        const sdp = payload.sdp as RTCSessionDescriptionInit | undefined;
-        if (!session || session.aborted || !sdp || !sdp.type) return;
-
-        (async () => {
-          try {
-            await session.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-            session.remoteDescSet = true;
-            while (session.iceQueue.length > 0 && !session.aborted) {
-              const cand = session.iceQueue.shift();
-              if (cand) {
-                await session.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-              }
-            }
-          } catch {
-            setP2pError('Không thể thiết lập kết nối WebRTC ngang hàng trên mạng Wi-Fi.');
-            setTransferStatus((prev) => (prev?.trackId === session.trackId ? null : prev));
-            closeReceiverSession(transferId, null);
-          }
-        })();
-        return;
-      }
-
-      if (msg.signalType === 'ice') {
-        const candidate = payload.candidate as RTCIceCandidateInit | undefined;
-        if (!candidate) return;
-
-        const receiverSession = receiverSessionsRef.current.get(transferId);
-        if (receiverSession && !receiverSession.aborted) {
-          if (receiverSession.remoteDescSet) {
-            void receiverSession.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
-          } else {
-            receiverSession.iceQueue.push(candidate);
-          }
-          return;
+        if (!session.aborted && dc.readyState === 'open') {
+          await waitForBufferedAmountLow(dc, 0);
+          dc.send(JSON.stringify({ type: 'eof', trackId: track.id }));
         }
-
-        const senderSession = senderSessionsRef.current.get(transferId);
-        if (senderSession && !senderSession.aborted) {
-          if (senderSession.remoteDescSet) {
-            void senderSession.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
-          } else {
-            senderSession.iceQueue.push(candidate);
-          }
-        }
-        return;
-      }
-
-      if (msg.signalType === 'error') {
-        const session = receiverSessionsRef.current.get(transferId);
-        if (!session) return;
-        const message =
-          typeof payload.message === 'string' && payload.message
-            ? payload.message
-            : 'Thiết bị phát từ chối chia sẻ tệp nhạc offline.';
-        setP2pError(message);
-        setTransferStatus((prev) => (prev?.trackId === session.trackId ? null : prev));
-        closeReceiverSession(transferId, null);
-      }
-    });
-
-    return unsubscribe;
-  }, [closeReceiverSession, closeSenderSession, joined, subscribeSignals]);
-
-  const requestTrackP2p = useCallback(
-    async (params: {
-      hostClientId: string;
-      trackId: string;
-      lanStreamUrl?: string;
-      format?: string;
-      fileName?: string;
-      skipLanHttp?: boolean;
-      forceRefresh?: boolean;
-    }): Promise<RequestTrackP2pResult | null> => {
-      const { hostClientId, trackId, lanStreamUrl, format, fileName, skipLanHttp, forceRefresh } =
-        params;
-      if (!joinedRef.current || !trackId) return null;
-
-      setP2pError('');
-      const cacheKey = `${hostClientId || 'lan'}:${trackId}`;
-      if (forceRefresh) {
-        evictCachedTrack(trackId);
-      } else {
-        const existingCached = receivedCacheRef.current.get(cacheKey);
-        if (existingCached) {
-          return { url: existingCached.blobUrl, via: 'webrtc-p2p' };
+      } catch (err) {
+        if (dc.readyState === 'open') {
+          dc.send(
+            JSON.stringify({
+              type: 'error',
+              message: err instanceof Error ? err.message : 'Lỗi truyền P2P.',
+            })
+          );
         }
       }
-
-      const existingPromise = inFlightRequestsRef.current.get(cacheKey);
-      if (existingPromise) {
-        return existingPromise;
-      }
-
-      const task = (async (): Promise<RequestTrackP2pResult | null> => {
-        // Fast Path A: Direct Android APK LAN HTTP stream on same Wi-Fi (only when not skipped and not HTTPS mixed-content blocked)
-        const canUseHttpLan =
-          !skipLanHttp &&
-          Boolean(lanStreamUrl) &&
-          (isCapacitorNative() ||
-            (typeof window !== 'undefined' && window.location.protocol === 'http:'));
-        if (canUseHttpLan && lanStreamUrl) {
-          const ok = await probeLanHttpStream(lanStreamUrl);
-          if (ok && joinedRef.current) {
-            return { url: lanStreamUrl, via: 'lan-http' };
-          }
-        }
-
-        if (!hostClientId || hostClientId === clientIdRef.current) {
-          setP2pError('Không xác định được thiết bị đang giữ tệp nhạc offline trong phòng.');
-          return null;
-        }
-
-        if (typeof RTCPeerConnection === 'undefined') {
-          setP2pError('Trình duyệt này không hỗ trợ WebRTC P2P để nhận nhạc cùng Wi-Fi.');
-          return null;
-        }
-
-        // Universal Path B: Direct WebRTC DataChannel P2P over same Wi-Fi (zero server upload)
-        const transferId = createTransferId();
-        const pc = new RTCPeerConnection(RTC_CONFIG);
-        const dc = pc.createDataChannel('tnhac-audio', { ordered: true });
-        dc.binaryType = 'arraybuffer';
-
-        setTransferStatus({
-          trackId,
-          mode: 'receiving',
-          progressPct: 0,
-          via: 'webrtc-p2p',
-        });
-
-        return await new Promise<RequestTrackP2pResult | null>((resolve) => {
-          const chunks: BlobPart[] = [];
-          let totalBytes = 0;
-          let receivedBytes = 0;
-          let mimeType = guessAudioMimeType(format, fileName);
-          let lastPct = -1;
-          let channelOpened = false;
-
-          const timeoutId = window.setTimeout(() => {
-            if (!channelOpened) {
-              setP2pError(
-                'Không thể kết nối trực tiếp P2P qua Wi-Fi. Hãy đảm bảo các thiết bị dùng cùng mạng Wi-Fi (không bật cách ly AP Isolation).'
-              );
-              setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-              closeReceiverSession(transferId, null);
-            }
-          }, P2P_CONNECT_TIMEOUT_MS);
-
-          const session: ReceiverSession = {
-            transferId,
-            trackId,
-            hostClientId,
-            pc,
-            dc,
-            iceQueue: [],
-            remoteDescSet: false,
-            aborted: false,
-            timeoutId,
-            resolve,
-          };
-          receiverSessionsRef.current.set(transferId, session);
-
-          pc.onicecandidate = (ev) => {
-            if (ev.candidate && !session.aborted) {
-              sendSignalRef.current(hostClientId, 'ice', {
-                transferId,
-                trackId,
-                candidate:
-                  typeof ev.candidate.toJSON === 'function' ? ev.candidate.toJSON() : ev.candidate,
-              });
-            }
-          };
-
-          pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'failed') {
-              setP2pError(
-                'Kết nối Wi-Fi ngang hàng (WebRTC) bị gián đoạn. Vui lòng thử lại hoặc kiểm tra mạng Wi-Fi.'
-              );
-              setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-              closeReceiverSession(transferId, null);
-            }
-          };
-
-          dc.onopen = () => {
-            channelOpened = true;
-            if (session.timeoutId !== null) {
-              window.clearTimeout(session.timeoutId);
-              session.timeoutId = null;
-            }
-          };
-
-          // Strictly synchronous message handler preserves exact SCTP chunk ordering vs EOF
-          dc.onmessage = (ev) => {
-            if (session.aborted) return;
-
-            if (typeof ev.data === 'string') {
-              try {
-                const ctrl = JSON.parse(ev.data) as {
-                  kind?: string;
-                  totalBytes?: number;
-                  mimeType?: string;
-                  message?: string;
-                };
-                if (ctrl.kind === 'meta') {
-                  totalBytes = typeof ctrl.totalBytes === 'number' ? ctrl.totalBytes : 0;
-                  mimeType = normalizeAudioMimeType(ctrl.mimeType, format, fileName);
-                  setTransferStatus({
-                    trackId,
-                    mode: 'receiving',
-                    progressPct: 0,
-                    via: 'webrtc-p2p',
-                  });
-                } else if (ctrl.kind === 'error') {
-                  setP2pError(ctrl.message || 'Không thể nhận tệp nhạc offline từ thiết bị phát.');
-                  setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-                  closeReceiverSession(transferId, null);
-                } else if (ctrl.kind === 'eof') {
-                  if (totalBytes > 0 && receivedBytes !== totalBytes) {
-                    setP2pError('Tệp nhạc nhận qua Wi-Fi bị thiếu dữ liệu. Vui lòng thử phát lại.');
-                    setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-                    closeReceiverSession(transferId, null);
-                    return;
-                  }
-                  const blob = new Blob(chunks, { type: mimeType });
-                  if (blob.size === 0) {
-                    setP2pError('Dữ liệu nhạc nhận qua Wi-Fi bị trống.');
-                    setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-                    closeReceiverSession(transferId, null);
-                    return;
-                  }
-                  for (const [oldKey, oldVal] of receivedCacheRef.current.entries()) {
-                    if (oldKey !== cacheKey) {
-                      try {
-                        URL.revokeObjectURL(oldVal.blobUrl);
-                      } catch {
-                        // Ignore
-                      }
-                      receivedCacheRef.current.delete(oldKey);
-                    }
-                  }
-                  const blobUrl = URL.createObjectURL(blob);
-                  receivedCacheRef.current.set(cacheKey, { blobUrl, mimeType });
-                  setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-                  closeReceiverSession(transferId, { url: blobUrl, via: 'webrtc-p2p' });
-                }
-              } catch {
-                // Ignore malformed JSON control frame
-              }
-              return;
-            }
-
-            let partLen = 0;
-            let partData: BlobPart | null = null;
-            if (ev.data instanceof ArrayBuffer) {
-              partLen = ev.data.byteLength;
-              partData = ev.data;
-            } else if (ev.data instanceof Blob) {
-              partLen = ev.data.size;
-              partData = ev.data;
-            } else if (ArrayBuffer.isView(ev.data)) {
-              partLen = ev.data.byteLength;
-              partData = new Uint8Array(
-                ev.data.buffer,
-                ev.data.byteOffset,
-                ev.data.byteLength
-              ).slice();
-            }
-
-            if (partData && partLen > 0) {
-              chunks.push(partData);
-              receivedBytes += partLen;
-              if (totalBytes > 0) {
-                const pct = Math.min(99, Math.round((receivedBytes / totalBytes) * 100));
-                if (pct !== lastPct && (pct - lastPct >= 2 || pct >= 99)) {
-                  lastPct = pct;
-                  setTransferStatus({
-                    trackId,
-                    mode: 'receiving',
-                    progressPct: pct,
-                    via: 'webrtc-p2p',
-                  });
-                }
-              }
-            }
-          };
-
-          dc.onerror = () => {
-            setP2pError('Lỗi kênh truyền âm thanh trực tiếp qua Wi-Fi.');
-            setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-            closeReceiverSession(transferId, null);
-          };
-
-          dc.onclose = () => {
-            if (!session.aborted) {
-              setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-              closeReceiverSession(transferId, null);
-            }
-          };
-
-          (async () => {
-            try {
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              const sent = sendSignalRef.current(hostClientId, 'offer', {
-                transferId,
-                trackId,
-                sdp: pc.localDescription || offer,
-              });
-              if (!sent) {
-                setP2pError('Chưa kết nối tới phòng đồng bộ để gửi yêu cầu nhận nhạc Wi-Fi.');
-                setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-                closeReceiverSession(transferId, null);
-              }
-            } catch {
-              setP2pError('Không thể khởi tạo phiên truyền nhạc P2P qua Wi-Fi.');
-              setTransferStatus((prev) => (prev?.trackId === trackId ? null : prev));
-              closeReceiverSession(transferId, null);
-            }
-          })();
-        });
-      })().finally(() => {
-        inFlightRequestsRef.current.delete(cacheKey);
-      });
-
-      inFlightRequestsRef.current.set(cacheKey, task);
-      return task;
     },
-    [closeReceiverSession, evictCachedTrack]
+    []
   );
 
+  // Host side: stream offline blob via ephemeral in-memory WS tunnel (fallback when WebRTC .local is blocked)
+  const streamTrackOverTunnel = useCallback(async (fromClientId: string, transferId: string, trackId: string) => {
+    const send = sendTunnelRef.current;
+    if (!send) return;
+    const track = offlineTracksRef.current.find((t) => t.id === trackId);
+    if (!track) {
+      send(fromClientId, {
+        kind: 'err',
+        transferId,
+        message: 'Máy chủ phòng không có bài hát offline này.',
+      });
+      return;
+    }
+
+    const blob = await getOfflineTrackBlob(track);
+    if (!blob) {
+      send(fromClientId, {
+        kind: 'err',
+        transferId,
+        message: 'Không thể đọc tệp nhạc offline trên máy phát.',
+      });
+      return;
+    }
+
+    const mimeType = normalizeAudioMimeType(blob.type, track.fileName);
+    send(fromClientId, {
+      kind: 'meta',
+      transferId,
+      trackId: track.id,
+      mimeType,
+      fileName: track.fileName,
+      totalBytes: blob.size,
+    });
+
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let seq = 0;
+    for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_SIZE_TUNNEL) {
+      const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + CHUNK_SIZE_TUNNEL));
+      const ok = send(fromClientId, {
+        kind: 'chunk',
+        transferId,
+        seq,
+        b64: uint8ToBase64(slice),
+      });
+      if (!ok) return;
+      seq += 1;
+      if (seq % 6 === 0) {
+        await new Promise((r) => setTimeout(r, 8));
+      }
+    }
+
+    send(fromClientId, {
+      kind: 'eof',
+      transferId,
+      trackId: track.id,
+    });
+  }, []);
+
+  const handleTunnelMessage = useCallback(
+    (fromClientId: string, rawPayload: unknown) => {
+      if (!rawPayload || typeof rawPayload !== 'object') return;
+      const msg = rawPayload as TunnelPayload;
+      if (msg.kind === 'req' && msg.trackId && msg.transferId) {
+        streamTrackOverTunnel(fromClientId, msg.transferId, msg.trackId);
+        return;
+      }
+
+      const rec = tunnelReceiversRef.current.get(msg.transferId);
+      if (!rec) return;
+
+      if (msg.kind === 'meta') {
+        rec.mimeType = normalizeAudioMimeType(msg.mimeType, msg.fileName || 'track.mp3');
+        rec.totalBytes = Number(msg.totalBytes) || 0;
+        setP2pStatus('transferring');
+        setP2pTransport('ws-tunnel');
+        setP2pMessage('Đang nhận nhạc offline qua cầu nối Wi-Fi nội bộ...');
+        return;
+      }
+
+      if (msg.kind === 'chunk' && msg.b64) {
+        const chunkBytes = base64ToUint8(msg.b64);
+        rec.chunks.push(chunkBytes);
+        rec.receivedBytes += chunkBytes.byteLength;
+        if (rec.totalBytes > 0) {
+          setP2pProgress(Math.min(99, Math.round((rec.receivedBytes / rec.totalBytes) * 100)));
+        }
+        return;
+      }
+
+      if (msg.kind === 'eof') {
+        window.clearTimeout(rec.timer);
+        tunnelReceiversRef.current.delete(msg.transferId);
+        const total = rec.chunks.reduce((acc, c) => acc + c.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let pos = 0;
+        for (const c of rec.chunks) {
+          merged.set(c, pos);
+          pos += c.byteLength;
+        }
+        const audioBlob = new Blob([merged], { type: rec.mimeType });
+        const url = URL.createObjectURL(audioBlob);
+        setP2pStatus('ready');
+        setP2pProgress(100);
+        setP2pMessage('Đã sẵn sàng phát nhạc offline qua Wi-Fi');
+        rec.resolve(url);
+        return;
+      }
+
+      if (msg.kind === 'err') {
+        abortTunnelTransfer(msg.transferId, msg.message || 'Lỗi nhận luồng nhạc qua Wi-Fi.');
+      }
+    },
+    [abortTunnelTransfer, streamTrackOverTunnel]
+  );
+
+  // Signaling handler for both Host & Guest WebRTC P2P
+  const handleSignal = useCallback(
+    async (fromClientId: string, signalType: string, data: unknown) => {
+      const payload = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+      const sessionKey = `${fromClientId}:${String(payload.sessionId || 'default')}`;
+
+      if (signalType === 'request_stream') {
+        const trackId = String(payload.trackId || '');
+        const track = offlineTracksRef.current.find((t) => t.id === trackId);
+        if (!track) return;
+
+        // Clean up older session for this key
+        const prev = senderSessionsRef.current.get(sessionKey);
+        if (prev) {
+          prev.aborted = true;
+          try {
+            prev.pc.close();
+          } catch {
+            // ignore
+          }
+        }
+
+        const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        const session = { pc, aborted: false };
+        senderSessionsRef.current.set(sessionKey, session);
+
+        const dc = pc.createDataChannel('tnhac-audio', { ordered: true });
+        dc.binaryType = 'arraybuffer';
+        dc.onopen = () => {
+          streamTrackOverDataChannel(dc, track, session);
+        };
+
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            sendSignalRef.current(fromClientId, 'candidate', {
+              sessionId: payload.sessionId,
+              candidate: ev.candidate.toJSON(),
+            });
+          }
+        };
+
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'failed') {
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore
+            }
+          }
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        // Give ICE gathering brief time (up to 600ms) to embed host-local candidates
+        await new Promise<void>((resolve) => {
+          if (pc.iceGatheringState === 'complete') {
+            resolve();
+            return;
+          }
+          const t = window.setTimeout(resolve, 600);
+          pc.addEventListener('icegatheringstatechange', () => {
+            if (pc.iceGatheringState === 'complete') {
+              window.clearTimeout(t);
+              resolve();
+            }
+          });
+        });
+
+        sendSignalRef.current(fromClientId, 'offer', {
+          sessionId: payload.sessionId,
+          trackId,
+          sdp: pc.localDescription,
+        });
+        return;
+      }
+
+      if (signalType === 'offer') {
+        const pending = receiverPendingRef.current.get(sessionKey);
+        if (!pending) return;
+        const { pc } = pending;
+
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp as RTCSessionDescriptionInit));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendSignalRef.current(fromClientId, 'answer', {
+          sessionId: payload.sessionId,
+          sdp: pc.localDescription,
+        });
+        return;
+      }
+
+      if (signalType === 'answer') {
+        const sender = senderSessionsRef.current.get(sessionKey);
+        if (!sender) return;
+        await sender.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp as RTCSessionDescriptionInit));
+        return;
+      }
+
+      if (signalType === 'candidate') {
+        const candInit = payload.candidate as RTCIceCandidateInit | undefined;
+        if (!candInit) return;
+        const sender = senderSessionsRef.current.get(sessionKey);
+        if (sender && sender.pc.remoteDescription) {
+          await sender.pc.addIceCandidate(new RTCIceCandidate(candInit)).catch(() => {});
+        }
+        const receiver = receiverPendingRef.current.get(sessionKey);
+        if (receiver && receiver.pc.remoteDescription) {
+          await receiver.pc.addIceCandidate(new RTCIceCandidate(candInit)).catch(() => {});
+        }
+      }
+    },
+    [streamTrackOverDataChannel]
+  );
+
+  const requestViaTunnel = useCallback(
+    (hostClientId: string, track: Track): Promise<string> => {
+      return new Promise((resolve, reject) => {
+        const send = sendTunnelRef.current;
+        if (!send) {
+          reject(new Error('Không thể thiết lập cầu nối phát nhạc Wi-Fi với máy chủ phòng.'));
+          return;
+        }
+        const transferId = `tun-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const timer = window.setTimeout(() => {
+          abortTunnelTransfer(transferId, 'Quá thời gian nhận nhạc offline qua Wi-Fi.');
+        }, 25000);
+
+        tunnelReceiversRef.current.set(transferId, {
+          mimeType: normalizeAudioMimeType(undefined, track.fileName),
+          totalBytes: track.fileSize || 0,
+          receivedBytes: 0,
+          chunks: [],
+          resolve,
+          reject,
+          timer,
+        });
+
+        const sent = send(hostClientId, {
+          kind: 'req',
+          transferId,
+          trackId: track.id,
+        });
+        if (!sent) {
+          abortTunnelTransfer(transferId, 'Mất kết nối tới phòng đồng bộ trên Wi-Fi.');
+        }
+      });
+    },
+    [abortTunnelTransfer]
+  );
+
+  const requestViaWebRtc = useCallback((hostClientId: string, track: Track): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const sessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const sessionKey = `${hostClientId}:${sessionId}`;
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+
+      const chunks: BlobPart[] = [];
+      let expectedBytes = track.fileSize || 0;
+      let receivedBytes = 0;
+      let mimeType = normalizeAudioMimeType(undefined, track.fileName);
+      let channelOpened = false;
+
+      const state = {
+        pc,
+        resolve,
+        reject,
+        settled: false,
+      };
+      receiverPendingRef.current.set(sessionKey, state);
+
+      const cleanup = () => {
+        window.clearTimeout(openTimer);
+        window.clearTimeout(iceStallTimer);
+        receiverPendingRef.current.delete(sessionKey);
+        try {
+          pc.close();
+        } catch {
+          // ignore
+        }
+      };
+
+      const fail = (errMsg: string) => {
+        if (state.settled) return;
+        state.settled = true;
+        cleanup();
+        reject(new Error(errMsg));
+      };
+
+      // If DataChannel does not open within 3.6s (e.g. .local mDNS blocked on Wi-Fi), bail fast to WS tunnel
+      const openTimer = window.setTimeout(() => {
+        if (!channelOpened) {
+          fail('WEBRTC_TIMEOUT');
+        }
+      }, 3600);
+
+      const iceStallTimer = window.setTimeout(() => {
+        if (!channelOpened && (pc.iceConnectionState === 'checking' || pc.iceConnectionState === 'new')) {
+          try {
+            pc.restartIce();
+          } catch {
+            // ignore
+          }
+        }
+      }, 1800);
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          sendSignalRef.current(hostClientId, 'candidate', {
+            sessionId,
+            candidate: ev.candidate.toJSON(),
+          });
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (!channelOpened && pc.iceConnectionState === 'failed') {
+          fail('WEBRTC_ICE_FAILED');
+        }
+      };
+
+      pc.ondatachannel = (ev) => {
+        const dc = ev.channel;
+        dc.binaryType = 'arraybuffer';
+        dc.onopen = () => {
+          channelOpened = true;
+          window.clearTimeout(openTimer);
+          window.clearTimeout(iceStallTimer);
+          setP2pStatus('transferring');
+          setP2pTransport('webrtc');
+          setP2pMessage('Đang truyền trực tiếp P2P qua Wi-Fi...');
+        };
+
+        // Strictly synchronous handler: push ArrayBuffer/Blob without async race before eof
+        dc.onmessage = (msgEv) => {
+          const payload = msgEv.data;
+          if (typeof payload === 'string') {
+            try {
+              const ctrl = JSON.parse(payload) as {
+                type: string;
+                mimeType?: string;
+                fileName?: string;
+                totalBytes?: number;
+                message?: string;
+              };
+              if (ctrl.type === 'meta') {
+                mimeType = normalizeAudioMimeType(ctrl.mimeType, ctrl.fileName || track.fileName);
+                expectedBytes = Number(ctrl.totalBytes) || expectedBytes;
+              } else if (ctrl.type === 'eof') {
+                if (state.settled) return;
+                state.settled = true;
+                const finalBlob = new Blob(chunks, { type: mimeType });
+                const blobUrl = URL.createObjectURL(finalBlob);
+                setP2pStatus('ready');
+                setP2pProgress(100);
+                setP2pMessage('Đang phát nhạc offline P2P trực tiếp');
+                cleanup();
+                resolve(blobUrl);
+              } else if (ctrl.type === 'error') {
+                fail(ctrl.message || 'Lỗi từ thiết bị phát.');
+              }
+            } catch {
+              // ignore malformed control string
+            }
+            return;
+          }
+
+          if (payload instanceof ArrayBuffer) {
+            chunks.push(payload);
+            receivedBytes += payload.byteLength;
+          } else if (payload instanceof Blob) {
+            chunks.push(payload);
+            receivedBytes += payload.size;
+          }
+          if (expectedBytes > 0) {
+            setP2pProgress(Math.min(99, Math.round((receivedBytes / expectedBytes) * 100)));
+          }
+        };
+
+        dc.onerror = () => {
+          if (!state.settled) fail('WEBRTC_DC_ERROR');
+        };
+      };
+
+      sendSignalRef.current(hostClientId, 'request_stream', {
+        sessionId,
+        trackId: track.id,
+      });
+    });
+  }, []);
+
+  const requestOfflineTrackFromPeer = useCallback(
+    async (track: Track, hostClientId: string, skipLanHttp = false): Promise<string> => {
+      const cacheKey = `${hostClientId}:${track.id}`;
+      const cached = blobCacheRef.current.get(cacheKey);
+      if (cached && !skipLanHttp) {
+        setP2pStatus('ready');
+        setP2pProgress(100);
+        return cached;
+      }
+
+      setP2pStatus('connecting');
+      setP2pProgress(0);
+      setP2pMessage('Đang kết nối phát nhạc offline cùng Wi-Fi...');
+
+      // Tier 1: Direct APK LAN HTTP stream (zero-latency seeking)
+      if (!skipLanHttp && track.lanStreamUrl) {
+        const ok = await probeLanHttpAudioUrl(track.lanStreamUrl);
+        if (ok) {
+          setP2pStatus('ready');
+          setP2pProgress(100);
+          setP2pTransport('lan-http');
+          setP2pMessage('Đang phát trực tiếp qua Wi-Fi LAN');
+          return track.lanStreamUrl;
+        }
+      }
+
+      // Tier 2: Hardened WebRTC P2P DataChannel
+      try {
+        const webrtcUrl = await requestViaWebRtc(hostClientId, track);
+        blobCacheRef.current.set(cacheKey, webrtcUrl);
+        return webrtcUrl;
+      } catch {
+        // Tier 3: Seamless ephemeral in-memory Wi-Fi room bridge fallback (no disk upload)
+        try {
+          setP2pMessage('Đang chuyển sang luồng Wi-Fi ổn định...');
+          const tunnelUrl = await requestViaTunnel(hostClientId, track);
+          blobCacheRef.current.set(cacheKey, tunnelUrl);
+          return tunnelUrl;
+        } catch (tunnelErr) {
+          const msg =
+            tunnelErr instanceof Error
+              ? tunnelErr.message
+              : 'Không thể kết nối lấy tệp nhạc offline qua Wi-Fi.';
+          setP2pStatus('error');
+          setP2pMessage(msg);
+          throw new Error(msg);
+        }
+      }
+    },
+    [requestViaTunnel, requestViaWebRtc]
+  );
+
+  const resetP2pStatus = useCallback(() => {
+    setP2pStatus('idle');
+    setP2pProgress(0);
+    setP2pMessage('');
+    setP2pTransport('none');
+  }, []);
+
   return {
-    transferStatus,
-    p2pError,
-    setP2pError,
-    requestTrackP2p,
-    getCachedReceivedUrl,
-    evictCachedTrack,
-    clearCache,
+    p2pStatus,
+    p2pProgress,
+    p2pMessage,
+    p2pTransport,
+    handleSignal,
+    handleTunnelMessage,
+    requestOfflineTrackFromPeer,
+    resetP2pStatus,
   };
 }

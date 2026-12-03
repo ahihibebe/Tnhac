@@ -1,58 +1,59 @@
 import {
-  Cast,
   Check,
-  Loader2,
+  Copy,
   Pause,
   Play,
   Radio,
   RefreshCw,
-  Speaker,
+  Square,
   Tv,
   Users,
   Volume2,
   Wifi,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DlnaDevice } from '../hooks/useDlnaCast';
-import type { SyncClientInfo, SyncRoomState } from '../hooks/useMultiDeviceSync';
-import type { WifiP2pTransferStatus } from '../hooks/useWifiP2pAudio';
+import { generateRoomCode, type SyncPeerInfo } from '../hooks/useMultiDeviceSync';
+import type { P2pTransferStatus } from '../hooks/useWifiP2pAudio';
 import type { Track } from '../types/music';
+import type { NativeLanSyncRoomInfo } from '../utils/offlineScanner';
 
 interface CastModalProps {
   open: boolean;
   onClose: () => void;
   currentTrack: Track | null;
-  // DLNA / UPnP props
+  // DLNA props
   dlnaDevices: DlnaDevice[];
   dlnaScanning: boolean;
-  dlnaProbing: boolean;
-  castConnected: boolean;
-  castDeviceName: string;
-  connectedDeviceId?: string;
-  castPlaying: boolean;
-  castVolume: number;
-  castStatusText: string;
-  hasRenderingVolumeControl: boolean;
+  dlnaCasting: boolean;
+  dlnaActiveDevice: DlnaDevice | null;
+  dlnaMessage: string;
+  dlnaError: string;
   onScanDlna: () => void;
-  onProbeDlna: (address: string) => Promise<DlnaDevice | null>;
-  onPlayOnDlna: (device: DlnaDevice) => Promise<boolean>;
-  onToggleCastPlayPause: () => void;
-  onChangeCastVolume: (vol: number) => void;
-  onStopCasting: () => void;
+  onCastDlna: (device: DlnaDevice) => void;
+  onControlDlna: (
+    action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume',
+    opts?: { seekSec?: number; volume?: number }
+  ) => void;
   // Multi-device sync props
-  syncClientId: string;
-  syncJoined: boolean;
+  deviceName: string;
+  onChangeDeviceName: (name: string) => void;
+  syncConnected: boolean;
   syncConnecting: boolean;
-  syncWsConnected: boolean;
-  syncRoomId: string;
-  syncDeviceName: string;
-  syncClients: SyncClientInfo[];
-  syncRoomState: SyncRoomState | null;
+  syncRoomCode: string;
+  syncRole: 'host' | 'guest';
+  syncPeers: SyncPeerInfo[];
+  syncRttMs: number;
   syncError: string;
-  wifiP2pStatus?: WifiP2pTransferStatus | null;
-  onJoinSyncRoom: (roomId: string, deviceName: string) => void;
+  syncModeLabel: string;
+  discoveredLanRooms: NativeLanSyncRoomInfo[];
+  onRefreshLanRooms: () => void;
+  onJoinSyncRoom: (code: string, role?: 'host' | 'guest') => void;
   onLeaveSyncRoom: () => void;
+  p2pStatus: P2pTransferStatus;
+  p2pProgress: number;
+  p2pMessage: string;
 }
 
 export function CastModal({
@@ -61,282 +62,180 @@ export function CastModal({
   currentTrack,
   dlnaDevices,
   dlnaScanning,
-  dlnaProbing,
-  castConnected,
-  castDeviceName,
-  connectedDeviceId,
-  castPlaying,
-  castVolume,
-  castStatusText,
-  hasRenderingVolumeControl,
+  dlnaCasting,
+  dlnaActiveDevice,
+  dlnaMessage,
+  dlnaError,
   onScanDlna,
-  onProbeDlna,
-  onPlayOnDlna,
-  onToggleCastPlayPause,
-  onChangeCastVolume,
-  onStopCasting,
-  syncClientId,
-  syncJoined,
+  onCastDlna,
+  onControlDlna,
+  deviceName,
+  onChangeDeviceName,
+  syncConnected,
   syncConnecting,
-  syncWsConnected,
-  syncRoomId,
-  syncDeviceName,
-  syncClients,
-  syncRoomState,
+  syncRoomCode,
+  syncRole,
+  syncPeers,
+  syncRttMs,
   syncError,
-  wifiP2pStatus,
+  syncModeLabel,
+  discoveredLanRooms,
+  onRefreshLanRooms,
   onJoinSyncRoom,
   onLeaveSyncRoom,
+  p2pStatus,
+  p2pProgress,
+  p2pMessage,
 }: CastModalProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'dlna' | 'sync'>('dlna');
-  const [manualAddress, setManualAddress] = useState('');
-  const [connectingDeviceId, setConnectingDeviceId] = useState<string | null>(null);
-  const [roomInput, setRoomInput] = useState(syncRoomId);
-  const [nameInput, setNameInput] = useState(syncDeviceName);
-  const nameEditedRef = useRef(false);
+  const [tab, setTab] = useState<'dlna' | 'sync'>('dlna');
+  const [roomInput, setRoomInput] = useState(syncRoomCode || 'TNHAC1');
+  const [dlnaVol, setDlnaVol] = useState(70);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
-    if (!syncJoined && !nameEditedRef.current && syncDeviceName) {
-      setNameInput(syncDeviceName);
+    if (syncRoomCode) {
+      setRoomInput(syncRoomCode);
     }
-  }, [syncDeviceName, syncJoined]);
+  }, [syncRoomCode]);
 
   useEffect(() => {
-    if (!open) {
-      nameEditedRef.current = false;
+    if (open && tab === 'sync') {
+      onRefreshLanRooms();
     }
-  }, [open]);
+  }, [open, tab, onRefreshLanRooms]);
 
   if (!open) return null;
 
-  const handleManualConnect = async () => {
-    const dev = await onProbeDlna(manualAddress);
-    if (dev) {
-      setConnectingDeviceId(dev.id);
-      await onPlayOnDlna(dev);
-      setConnectingDeviceId(null);
-    }
-  };
-
-  const handlePlayDevice = async (dev: DlnaDevice) => {
-    setConnectingDeviceId(dev.id);
-    await onPlayOnDlna(dev);
-    setConnectingDeviceId(null);
+  const handleCopyCode = () => {
+    const code = syncRoomCode || roomInput;
+    if (!code) return;
+    navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="Phát DLNA và Đồng bộ nhiều thiết bị"
       >
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                castConnected || syncJoined
-                  ? 'bg-sky-600 text-white'
-                  : 'bg-sky-50 text-sky-600 border border-sky-200/70'
-              }`}
-            >
-              <Cast className="w-4 h-4" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 truncate">
-                {castConnected
-                  ? `Đang phát DLNA tới ${castDeviceName}`
-                  : syncJoined
-                    ? `Đang đồng bộ phòng ${syncRoomState?.roomId || roomInput}`
-                    : 'Phát qua DLNA / UPnP & Nhiều thiết bị'}
-              </h2>
-              <p className="text-xs text-slate-500 truncate">
-                Truyền TV/loa qua DLNA/UPnP hoặc nghe cùng lúc trên nhiều máy
-              </p>
-            </div>
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Phát ra thiết bị & Nhiều máy</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {currentTrack ? `Bài đang chọn: ${currentTrack.title}` : 'Chọn bài hát để phát'}
+            </p>
           </div>
-
           <button
             type="button"
             onClick={onClose}
-            aria-label="Đóng cửa sổ kết nối"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            aria-label="Đóng"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Sub-tabs */}
-        <div className="px-5 pt-3 shrink-0">
+        {/* Mode Switcher */}
+        <div className="px-6 pt-4">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
             <button
               type="button"
-              onClick={() => setActiveSubTab('dlna')}
+              onClick={() => setTab('dlna')}
               className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                activeSubTab === 'dlna'
-                  ? 'bg-white text-sky-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                tab === 'dlna' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Tv className="w-3.5 h-3.5" />
-              <span>DLNA / UPnP</span>
-              {castConnected && <span className="w-2 h-2 rounded-full bg-emerald-500" />}
+              <span>Phát DLNA / UPnP</span>
             </button>
             <button
               type="button"
-              onClick={() => setActiveSubTab('sync')}
+              onClick={() => setTab('sync')}
               className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                activeSubTab === 'sync'
-                  ? 'bg-white text-sky-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                tab === 'sync' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>Phát cùng nhiều máy</span>
-              {syncJoined && (
-                <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-sky-100 text-sky-700 font-mono">
-                  {syncClients.length}
-                </span>
-              )}
+              <span>
+                Phát cùng nhiều máy
+                {syncConnected ? ` (${syncPeers.length})` : ''}
+              </span>
             </button>
           </div>
         </div>
 
-        <div className="p-5 space-y-4 overflow-y-auto">
-          {activeSubTab === 'dlna' ? (
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+          {tab === 'dlna' ? (
             <>
-              {castStatusText && (
-                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
-                  {castStatusText}
-                </p>
-              )}
-
-              {castConnected && (
-                <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Wifi className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span className="text-xs font-bold text-slate-900 truncate">
-                        Đang kết nối: {castDeviceName}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onStopCasting}
-                      className="text-xs font-semibold text-rose-600 hover:underline shrink-0"
-                    >
-                      Ngắt kết nối
-                    </button>
-                  </div>
-
-                  {currentTrack && (
-                    <div className="rounded-xl border border-slate-200/80 bg-white p-3 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {currentTrack.title}
-                        </p>
-                        <p className="text-xs text-slate-500 truncate">{currentTrack.artist}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onToggleCastPlayPause}
-                        className="w-9 h-9 rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shrink-0"
-                        aria-label={castPlaying ? 'Tạm dừng trên thiết bị DLNA' : 'Phát trên thiết bị DLNA'}
-                      >
-                        {castPlaying ? (
-                          <Pause className="w-4 h-4" />
-                        ) : (
-                          <Play className="w-4 h-4 ml-0.5" />
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {hasRenderingVolumeControl && (
-                    <div className="flex items-center gap-3">
-                      <Volume2 className="w-4 h-4 text-slate-500 shrink-0" />
-                      <input
-                        type="range"
-                        aria-label="Âm lượng thiết bị DLNA"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={castVolume}
-                        onChange={(e) => onChangeCastVolume(Number(e.target.value))}
-                        className="flex-1 ttpod-range"
-                      />
-                      <span className="text-xs font-mono text-slate-600 w-9 text-right tabular-nums">
-                        {Math.round(castVolume * 100)}%
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-700">
-                  Thiết bị DLNA / UPnP trong mạng Wi-Fi
+                <p className="text-xs text-slate-600">
+                  Tìm Smart TV, loa Wi-Fi hoặc dàn âm thanh hỗ trợ DLNA/UPnP trong cùng mạng Wi-Fi.
                 </p>
                 <button
                   type="button"
-                  disabled={dlnaScanning}
                   onClick={onScanDlna}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 transition-colors"
+                  disabled={dlnaScanning}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${dlnaScanning ? 'animate-spin' : ''}`} />
-                  <span>{dlnaScanning ? 'Đang quét...' : 'Quét DLNA'}</span>
+                  <span>{dlnaScanning ? 'Đang tìm...' : 'Quét thiết bị'}</span>
                 </button>
               </div>
 
+              {dlnaError && (
+                <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                  {dlnaError}
+                </p>
+              )}
+              {dlnaMessage && (
+                <p className="text-xs text-sky-700 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2">
+                  {dlnaMessage}
+                </p>
+              )}
+
               {dlnaDevices.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center space-y-1.5">
-                  <Speaker className="w-5 h-5 text-slate-400 mx-auto" />
-                  <p className="text-xs text-slate-600">
-                    {dlnaScanning
-                      ? 'Đang gửi tín hiệu SSDP tìm Smart TV, Android TV, loa DLNA...'
-                      : 'Bấm "Quét DLNA" để tự tìm TV/loa hỗ trợ DLNA/UPnP cùng Wi-Fi.'}
+                <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center space-y-2">
+                  <Tv className="w-6 h-6 text-slate-300 mx-auto" />
+                  <p className="text-xs text-slate-500">
+                    Bấm "Quét thiết bị" để dò TV / loa DLNA trên cùng Wi-Fi.
                   </p>
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
                   {dlnaDevices.map((dev) => {
-                    const isActive = connectedDeviceId === dev.id;
-                    const isConnecting = connectingDeviceId === dev.id;
+                    const isCastingHere = dlnaActiveDevice?.controlUrl === dev.controlUrl;
                     return (
                       <div
-                        key={dev.id}
-                        className={`px-3.5 py-2.5 flex items-center justify-between gap-3 ${
-                          isActive ? 'bg-sky-50/70' : 'bg-white hover:bg-slate-50/70'
-                        }`}
+                        key={dev.controlUrl}
+                        className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 truncate">
-                            {dev.friendlyName}
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {dev.host}
-                            {dev.modelName ? ` · ${dev.modelName}` : ''}
-                            {dev.manufacturer ? ` · ${dev.manufacturer}` : ''}
+                          <p className="text-sm font-semibold text-slate-900 truncate">{dev.name}</p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {[dev.manufacturer, dev.modelName, dev.ip].filter(Boolean).join(' · ') ||
+                              'DLNA Renderer'}
                           </p>
                         </div>
                         <button
                           type="button"
-                          disabled={isConnecting || !currentTrack}
-                          onClick={() => handlePlayDevice(dev)}
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors shrink-0 ${
-                            isActive
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50'
+                          disabled={!currentTrack || dlnaCasting}
+                          onClick={() => onCastDlna(dev)}
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${
+                            isCastingHere
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50'
                           }`}
                         >
-                          {isConnecting ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : isActive ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : null}
-                          <span>{isActive ? 'Đang phát' : 'Phát qua DLNA'}</span>
+                          {dlnaCasting ? 'Đang gửi...' : isCastingHere ? 'Đang phát' : 'Phát lên máy này'}
                         </button>
                       </div>
                     );
@@ -344,153 +243,243 @@ export function CastModal({
                 </div>
               )}
 
-              {/* Manual IP / XML Location Probe */}
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <label className="block text-xs font-medium text-slate-700">
-                  Kết nối nhanh bằng IP thiết bị (nếu TV chặn quét multicast)
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={manualAddress}
-                    onChange={(e) => setManualAddress(e.target.value)}
-                    placeholder="Ví dụ: 192.168.1.55 hoặc http://192.168.1.55:49152/description.xml"
-                    className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-sky-600 text-slate-900"
-                  />
-                  <button
-                    type="button"
-                    disabled={dlnaProbing || !manualAddress.trim()}
-                    onClick={handleManualConnect}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    {dlnaProbing ? 'Đang dò...' : 'Kết nối IP'}
-                  </button>
+              {dlnaActiveDevice && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Điều khiển: {dlnaActiveDevice.name}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onControlDlna('resume')}
+                        className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                        title="Tiếp tục phát"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onControlDlna('pause')}
+                        className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                        title="Tạm dừng"
+                      >
+                        <Pause className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onControlDlna('stop')}
+                        className="p-1.5 rounded-lg bg-white border border-slate-200 text-red-600 hover:bg-red-50"
+                        title="Dừng phát"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Volume2 className="w-3.5 h-3.5 text-slate-500" />
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={dlnaVol}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setDlnaVol(v);
+                        onControlDlna('volume', { volume: v });
+                      }}
+                      className="flex-1 ttpod-range"
+                    />
+                    <span className="text-xs font-mono text-slate-600 w-9 text-right">{dlnaVol}%</span>
+                  </div>
                 </div>
-              </div>
+              )}
             </>
           ) : (
             <>
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600 leading-relaxed space-y-1">
-                <div className="flex items-center gap-2 font-semibold text-slate-900">
-                  <Radio className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Phát cùng 1 bài hát đồng bộ trên nhiều thiết bị</span>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                  <Wifi className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Đồng bộ trực tiếp cùng Wi-Fi (Không cần nhập Địa chỉ máy chủ)</span>
                 </div>
-                <p>
-                  Nhập cùng <strong className="text-slate-900">Mã phòng</strong> trên các thiết bị
-                  cùng mạng Wi-Fi mở app TNhac. Hỗ trợ đồng bộ cả{' '}
-                  <strong className="text-slate-900">Nhạc Online</strong> lẫn{' '}
-                  <strong className="text-slate-900">Nhạc Offline</strong> (truyền trực tiếp ngang
-                  hàng qua Wi-Fi, không đưa lên máy chủ).
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Phát cùng bài hát qua nhiều điện thoại/máy tính dùng TNhac. Hỗ trợ cả nhạc Offline trong máy qua kết nối P2P cùng mạng Wi-Fi (không tải lên máy chủ).
                 </p>
               </div>
 
-              {syncError && (
-                <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
-                  {syncError}
-                </p>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-700">Mã phòng chung</label>
-                  <input
-                    type="text"
-                    value={roomInput}
-                    onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
-                    disabled={syncJoined}
-                    placeholder="TNHAC"
-                    className="w-full px-3 py-2 text-xs font-mono uppercase rounded-xl border border-slate-200 bg-white disabled:bg-slate-100 text-slate-900 focus:outline-none focus:border-sky-600"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Tên thiết bị này
-                  </label>
-                  <input
-                    type="text"
-                    value={nameInput}
-                    onChange={(e) => {
-                      nameEditedRef.current = true;
-                      setNameInput(e.target.value);
-                    }}
-                    disabled={syncJoined}
-                    placeholder={syncDeviceName || 'Tên máy'}
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white disabled:bg-slate-100 text-slate-900 focus:outline-none focus:border-sky-600"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Tên thiết bị của bạn (tự nhận từ tên máy)
+                </label>
+                <input
+                  type="text"
+                  value={deviceName}
+                  onChange={(e) => onChangeDeviceName(e.target.value)}
+                  placeholder="Tên thiết bị..."
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+                />
               </div>
 
-              {syncJoined ? (
-                <div className="space-y-3">
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-emerald-900">
-                        {syncWsConnected
-                          ? `Đã tham gia phòng ${syncRoomState?.roomId || roomInput}`
-                          : 'Đang kết nối lại máy chủ đồng bộ...'}
+              {!syncConnected ? (
+                <div className="space-y-4">
+                  {/* Discovered rooms on same Wi-Fi */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Phòng đang mở trên cùng Wi-Fi
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onRefreshLanRooms}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Quét phòng Wi-Fi</span>
+                      </button>
+                    </div>
+                    {discoveredLanRooms.length > 0 ? (
+                      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                        {discoveredLanRooms.map((r) => (
+                          <div
+                            key={`${r.roomCode}:${r.hostUrl}`}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-900 truncate">
+                                Phòng <span className="font-mono text-sky-700">{r.roomCode}</span> · {r.hostName}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onJoinSyncRoom(r.roomCode, 'guest')}
+                              className="px-3 py-1 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 shrink-0"
+                            >
+                              Tham gia
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        Chưa thấy phòng nào đang mở. Bạn có thể tạo phòng mới hoặc nhập mã phòng bên dưới.
                       </p>
-                      <p className="text-[11px] text-emerald-700 truncate">
-                        {syncRoomState?.trackMeta
-                          ? `Đang đồng bộ: ${syncRoomState.trackMeta.title} (${
-                              syncRoomState.isPlaying ? 'Đang phát' : 'Tạm dừng'
-                            }${
-                              syncRoomState.trackMeta.source === 'offline'
-                                ? wifiP2pStatus && wifiP2pStatus.trackId === syncRoomState.trackId
-                                  ? wifiP2pStatus.mode === 'sending'
-                                    ? ` · Đang gửi Wi-Fi ${wifiP2pStatus.progressPct}%`
-                                    : ` · Đang nhận Wi-Fi ${wifiP2pStatus.progressPct}%`
-                                  : ' · Trực tiếp Wi-Fi (Offline)'
-                                : ''
-                            })`
-                          : 'Chờ chọn bài hát để đồng bộ'}
+                    )}
+                  </div>
+
+                  {/* Manual join or create room */}
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <label className="block text-xs font-medium text-slate-700">Mã phòng nghe chung</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={roomInput}
+                        onChange={(e) => setRoomInput(e.target.value.toUpperCase().slice(0, 8))}
+                        placeholder="Ví dụ: TNHAC1"
+                        className="flex-1 px-3 py-2 text-sm font-mono uppercase rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-sky-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={syncConnecting}
+                        onClick={() => onJoinSyncRoom(roomInput, 'guest')}
+                        className="px-4 py-2 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {syncConnecting ? 'Đang nối...' : 'Tham gia'}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={syncConnecting}
+                      onClick={() => {
+                        const code = generateRoomCode();
+                        setRoomInput(code);
+                        onJoinSyncRoom(code, 'host');
+                      }}
+                      className="w-full py-2.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                    >
+                      <Radio className="w-3.5 h-3.5" />
+                      <span>Tạo phòng phát mới (Máy này làm máy phát)</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-emerald-800">
+                          Đã kết nối phòng:
+                        </span>
+                        <span className="font-mono text-sm font-bold text-slate-900">{syncRoomCode}</span>
+                        <button
+                          type="button"
+                          onClick={handleCopyCode}
+                          className="p-1 rounded-md text-slate-500 hover:bg-white"
+                          title="Sao chép mã phòng"
+                        >
+                          {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        Vai trò: {syncRole === 'host' ? 'Máy phát chính (Host)' : 'Máy nghe đồng bộ (Guest)'}
+                        {syncRttMs > 0 ? ` · Độ trễ ${syncRttMs} ms` : ''}
+                        {syncModeLabel ? ` · ${syncModeLabel}` : ''}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={onLeaveSyncRoom}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 shrink-0"
+                      className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 shrink-0"
                     >
                       Rời phòng
                     </button>
                   </div>
 
-                  <div className="space-y-2">
+                  {/* Peers list */}
+                  <div className="space-y-1.5 pt-2 border-t border-emerald-200/60">
                     <p className="text-xs font-semibold text-slate-700">
-                      Thiết bị đang nghe chung ({syncClients.length})
+                      Thiết bị trong phòng ({syncPeers.length})
                     </p>
-                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                      {syncClients.map((client) => {
-                        const isSelf = client.clientId === syncClientId;
-                        return (
-                          <div
-                            key={client.clientId}
-                            className="px-3.5 py-2 flex items-center justify-between gap-2 bg-white text-xs"
-                          >
-                            <span className="font-medium text-slate-900 truncate">
-                              {client.deviceName}
-                            </span>
-                            {isSelf && (
-                              <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-sky-100 text-sky-700 shrink-0">
-                                Máy này
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
+                    <div className="space-y-1">
+                      {syncPeers.map((peer) => (
+                        <div
+                          key={peer.clientId}
+                          className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg bg-white border border-slate-200/70"
+                        >
+                          <span className="font-medium text-slate-800 truncate">{peer.deviceName}</span>
+                          <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                            {peer.role === 'host' ? 'Máy phát' : 'Máy nghe'}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
+
+                  {/* P2P Offline Transfer Progress */}
+                  {p2pStatus !== 'idle' && p2pMessage && (
+                    <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-700 font-medium">{p2pMessage}</span>
+                        {p2pStatus === 'transferring' && (
+                          <span className="font-mono text-sky-700">{p2pProgress}%</span>
+                        )}
+                      </div>
+                      {p2pStatus === 'transferring' && (
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full bg-sky-600 transition-all duration-150"
+                            style={{ width: `${p2pProgress}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={syncConnecting}
-                  onClick={() => onJoinSyncRoom(roomInput, nameInput)}
-                  className="w-full py-2.5 px-4 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 transition-colors"
-                >
-                  {syncConnecting
-                    ? 'Đang kết nối phòng...'
-                    : `Tham gia phòng đồng bộ (${roomInput.trim() || 'TNHAC'})`}
-                </button>
+              )}
+
+              {syncError && (
+                <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                  {syncError}
+                </p>
               )}
             </>
           )}

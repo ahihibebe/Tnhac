@@ -1,14 +1,24 @@
-import { Cloud, FileText, ImagePlus, Palette, Server, Shield, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import type { AppearanceSettings, B2ConfigStatus } from '../types/music';
 import {
-  diagnoseServerUrlHint,
-  getServerBaseUrl,
-  normalizeServerUrl,
-  parseServerUrlFromTxtContent,
-  readJsonResponse,
-  setServerBaseUrl,
-} from '../utils/api';
+  CheckCircle2,
+  Cloud,
+  Disc3,
+  ImagePlus,
+  Move,
+  Palette,
+  RotateCcw,
+  Shield,
+  X,
+} from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent as ReactMouseEvent,
+  type TouchEvent as ReactTouchEvent,
+} from 'react';
+import type { AppearanceSettings, B2ConfigStatus } from '../types/music';
+import { BUILTIN_DEFAULT_COVER, getDefaultCoverStyle } from './TrackCoverImage';
 
 interface AppearanceDrawerProps {
   open: boolean;
@@ -19,7 +29,6 @@ interface AppearanceDrawerProps {
   adminUsername: string | null;
   b2Status: B2ConfigStatus;
   onOpenAdmin: () => void;
-  onServerUrlChanged?: () => void;
 }
 
 const WALLPAPER_PRESETS = [
@@ -45,6 +54,65 @@ const WALLPAPER_PRESETS = [
   },
 ];
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+async function compressImageDataUrlIfNeeded(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Không thể đọc tệp hình ảnh.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (file.size <= 350 * 1024) {
+    return rawDataUrl;
+  }
+
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1080;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          resolve(rawDataUrl);
+          return;
+        }
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const targetMime = file.type === 'image/png' ? 'image/webp' : 'image/jpeg';
+        const compressed = canvas.toDataURL(targetMime, 0.86);
+        resolve(compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
 export function AppearanceDrawer({
   open,
   onClose,
@@ -54,128 +122,98 @@ export function AppearanceDrawer({
   adminUsername,
   b2Status,
   onOpenAdmin,
-  onServerUrlChanged,
 }: AppearanceDrawerProps) {
-  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'admin'>('wallpaper');
+  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'admin'>('wallpaper');
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
   );
-  const [selectedFileName, setSelectedFileName] = useState('');
-  const [wallpaperNotice, setWallpaperNotice] = useState('');
   const [uploadError, setUploadError] = useState('');
-  const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
-  const [serverTesting, setServerTesting] = useState(false);
-  const [serverStatus, setServerStatus] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
-  const serverTxtInputRef = useRef<HTMLInputElement | null>(null);
+  const [wallpaperNotice, setWallpaperNotice] = useState('');
+  const [selectedFileName, setSelectedFileName] = useState('');
+
+  const [coverError, setCoverError] = useState('');
+  const [coverNotice, setCoverNotice] = useState('');
+  const [coverFileName, setCoverFileName] = useState('');
+
+  const coverFrameRef = useRef<HTMLDivElement | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const gestureRef = useRef<{
+    mode: 'none' | 'drag' | 'pinch';
+    startX: number;
+    startY: number;
+    startDist: number;
+    startScale: number;
+    startOffsetX: number;
+    startOffsetY: number;
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    startDist: 1,
+    startScale: 100,
+    startOffsetX: 0,
+    startOffsetY: 0,
+  });
 
   useEffect(() => {
-    if (open) {
-      setServerUrlInput(getServerBaseUrl());
-    }
-  }, [open]);
+    setUrlInput(settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : '');
+  }, [settings.wallpaperUrl]);
 
-  const isPresetWallpaper = WALLPAPER_PRESETS.some((p) => p.url === settings.wallpaperUrl);
-  const hasCustomWallpaper = Boolean(settings.wallpaperUrl) && !isPresetWallpaper;
+  useEffect(() => {
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      if (gestureRef.current.mode !== 'drag') return;
+      const frame = coverFrameRef.current;
+      if (!frame) return;
+      const rect = frame.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dxPct = ((e.clientX - gestureRef.current.startX) / rect.width) * 100;
+      const dyPct = ((e.clientY - gestureRef.current.startY) / rect.height) * 100;
+      const cur = settingsRef.current;
+      onChange({
+        ...cur,
+        defaultCoverOffsetX: clamp(Math.round((gestureRef.current.startOffsetX + dxPct) * 10) / 10, -60, 60),
+        defaultCoverOffsetY: clamp(Math.round((gestureRef.current.startOffsetY + dyPct) * 10) / 10, -60, 60),
+      });
+    };
+
+    const handleWindowMouseUp = () => {
+      if (gestureRef.current.mode === 'drag') {
+        gestureRef.current.mode = 'none';
+      }
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, [onChange]);
+
+  useEffect(() => {
+    if (!open || drawerTab !== 'cover') return;
+    const frame = coverFrameRef.current;
+    if (!frame) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 10 : -10;
+      const cur = settingsRef.current;
+      onChange({
+        ...cur,
+        defaultCoverScale: clamp(cur.defaultCoverScale + delta, 50, 400),
+      });
+    };
+
+    frame.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      frame.removeEventListener('wheel', handleWheel);
+    };
+  }, [open, drawerTab, onChange]);
 
   if (!open) return null;
-
-  const verifyAndSaveServerUrl = async (rawUrl: string, sourceLabel?: string) => {
-    setServerStatus(null);
-    const trimmed = rawUrl.trim();
-    if (!trimmed) {
-      setServerBaseUrl('');
-      onServerUrlChanged?.();
-      setServerStatus({
-        type: 'success',
-        text: 'Đã xóa URL tùy chỉnh (dùng máy chủ mặc định cùng nguồn).',
-      });
-      return;
-    }
-
-    const hint = diagnoseServerUrlHint(trimmed);
-    if (hint) {
-      setServerStatus({
-        type: 'error',
-        text: hint,
-      });
-      return;
-    }
-
-    const normalized = normalizeServerUrl(trimmed);
-    if (!normalized) {
-      setServerStatus({
-        type: 'error',
-        text: 'Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-may-chu.com).',
-      });
-      return;
-    }
-
-    setServerUrlInput(normalized);
-    setServerTesting(true);
-    try {
-      const res = await fetch(`${normalized}/api/health`, { cache: 'no-store' });
-      const data = await readJsonResponse<{ ok?: boolean }>(res);
-      if (!res.ok || !data.ok) {
-        setServerStatus({
-          type: 'error',
-          text: 'Máy chủ phản hồi nhưng không đúng API của TNhac.',
-        });
-        return;
-      }
-      setServerBaseUrl(normalized);
-      setServerUrlInput(normalized);
-      onServerUrlChanged?.();
-      setServerStatus({
-        type: 'success',
-        text: sourceLabel
-          ? `Đã cập nhật tự động từ ${sourceLabel} & kết nối máy chủ: ${normalized}`
-          : `Đã kết nối và lưu máy chủ: ${normalized}`,
-      });
-    } catch (err) {
-      setServerBaseUrl(normalized);
-      setServerUrlInput(normalized);
-      setServerStatus({
-        type: 'error',
-        text:
-          err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
-            ? err.message
-            : `Không thể kết nối tới địa chỉ này. Đã lưu URL${sourceLabel ? ` từ ${sourceLabel}` : ''} để thử lại khi có mạng.`,
-      });
-    } finally {
-      setServerTesting(false);
-    }
-  };
-
-  const handleSaveAndTestServerUrl = async () => {
-    await verifyAndSaveServerUrl(serverUrlInput);
-  };
-
-  const handleImportServerTxt = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setServerStatus(null);
-    try {
-      const raw = await file.text();
-      const extracted = parseServerUrlFromTxtContent(raw);
-      if (!extracted) {
-        setServerStatus({
-          type: 'error',
-          text: 'Tệp .txt chưa có địa chỉ máy chủ hợp lệ (ví dụ: https://ten-may-chu.com hoặc server_url=http://192.168.1.10:3000).',
-        });
-        return;
-      }
-      await verifyAndSaveServerUrl(extracted, file.name);
-    } catch {
-      setServerStatus({
-        type: 'error',
-        text: 'Không thể đọc tệp .txt đã chọn.',
-      });
-    }
-  };
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     setUploadError('');
@@ -194,7 +232,7 @@ export function AppearanceDrawer({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setSelectedFileName(file.name);
-        setWallpaperNotice('Đã chọn ảnh nền cá nhân');
+        setWallpaperNotice(`Đã chọn ảnh nền từ máy: ${file.name}`);
         onChange({
           ...settings,
           wallpaperUrl: reader.result,
@@ -232,9 +270,181 @@ export function AppearanceDrawer({
     }
   };
 
+  const handleDefaultCoverUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    setCoverError('');
+    setCoverNotice('');
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setCoverError('Vui lòng chọn tệp hình ảnh (JPG, PNG, WEBP).');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setCoverError('Ảnh cover tối đa 10 MB.');
+      return;
+    }
+    try {
+      const dataUrl = await compressImageDataUrlIfNeeded(file);
+      setCoverFileName(file.name);
+      setCoverNotice(`Đã tải ảnh cover từ máy: ${file.name}`);
+      onChange({
+        ...settings,
+        defaultCoverUrl: dataUrl,
+        defaultCoverScale: 100,
+        defaultCoverOffsetX: 0,
+        defaultCoverOffsetY: 0,
+      });
+    } catch {
+      setCoverError('Không thể xử lý tệp hình ảnh này.');
+    }
+  };
+
+  const resetCoverPositionOnly = () => {
+    onChange({
+      ...settings,
+      defaultCoverScale: 100,
+      defaultCoverOffsetX: 0,
+      defaultCoverOffsetY: 0,
+    });
+  };
+
+  const resetDefaultCover = () => {
+    setCoverError('');
+    setCoverNotice('Đã khôi phục ảnh cover mặc định ban đầu.');
+    setCoverFileName('');
+    onChange({
+      ...settings,
+      defaultCoverUrl: '',
+      defaultCoverOpacity: 100,
+      defaultCoverScale: 100,
+      defaultCoverOffsetX: 0,
+      defaultCoverOffsetY: 0,
+    });
+  };
+
+  const handleCoverTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.max(1, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      gestureRef.current = {
+        mode: 'pinch',
+        startX: midX,
+        startY: midY,
+        startDist: dist,
+        startScale: settings.defaultCoverScale,
+        startOffsetX: settings.defaultCoverOffsetX,
+        startOffsetY: settings.defaultCoverOffsetY,
+      };
+    } else if (e.touches.length === 1) {
+      const t = e.touches[0];
+      gestureRef.current = {
+        mode: 'drag',
+        startX: t.clientX,
+        startY: t.clientY,
+        startDist: 1,
+        startScale: settings.defaultCoverScale,
+        startOffsetX: settings.defaultCoverOffsetX,
+        startOffsetY: settings.defaultCoverOffsetY,
+      };
+    }
+  };
+
+  const handleCoverTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
+    const frame = coverFrameRef.current;
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    if (e.touches.length === 2) {
+      const t1 = e.touches[0];
+      const t2 = e.touches[1];
+      const dist = Math.max(1, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      if (gestureRef.current.mode !== 'pinch') {
+        gestureRef.current = {
+          mode: 'pinch',
+          startX: midX,
+          startY: midY,
+          startDist: dist,
+          startScale: settingsRef.current.defaultCoverScale,
+          startOffsetX: settingsRef.current.defaultCoverOffsetX,
+          startOffsetY: settingsRef.current.defaultCoverOffsetY,
+        };
+        return;
+      }
+      const nextScale = clamp(
+        Math.round(gestureRef.current.startScale * (dist / gestureRef.current.startDist)),
+        50,
+        400
+      );
+      const dxPct = ((midX - gestureRef.current.startX) / rect.width) * 100;
+      const dyPct = ((midY - gestureRef.current.startY) / rect.height) * 100;
+      onChange({
+        ...settingsRef.current,
+        defaultCoverScale: nextScale,
+        defaultCoverOffsetX: clamp(Math.round((gestureRef.current.startOffsetX + dxPct) * 10) / 10, -60, 60),
+        defaultCoverOffsetY: clamp(Math.round((gestureRef.current.startOffsetY + dyPct) * 10) / 10, -60, 60),
+      });
+    } else if (e.touches.length === 1 && gestureRef.current.mode === 'drag') {
+      const t = e.touches[0];
+      const dxPct = ((t.clientX - gestureRef.current.startX) / rect.width) * 100;
+      const dyPct = ((t.clientY - gestureRef.current.startY) / rect.height) * 100;
+      onChange({
+        ...settingsRef.current,
+        defaultCoverOffsetX: clamp(Math.round((gestureRef.current.startOffsetX + dxPct) * 10) / 10, -60, 60),
+        defaultCoverOffsetY: clamp(Math.round((gestureRef.current.startOffsetY + dyPct) * 10) / 10, -60, 60),
+      });
+    }
+  };
+
+  const handleCoverTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      gestureRef.current = {
+        mode: 'drag',
+        startX: t.clientX,
+        startY: t.clientY,
+        startDist: 1,
+        startScale: settingsRef.current.defaultCoverScale,
+        startOffsetX: settingsRef.current.defaultCoverOffsetX,
+        startOffsetY: settingsRef.current.defaultCoverOffsetY,
+      };
+    } else if (e.touches.length === 0) {
+      gestureRef.current.mode = 'none';
+    }
+  };
+
+  const handleCoverMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    gestureRef.current = {
+      mode: 'drag',
+      startX: e.clientX,
+      startY: e.clientY,
+      startDist: 1,
+      startScale: settings.defaultCoverScale,
+      startOffsetX: settings.defaultCoverOffsetX,
+      startOffsetY: settings.defaultCoverOffsetY,
+    };
+  };
+
+  const isCustomPersonalImage =
+    Boolean(settings.wallpaperUrl) &&
+    !WALLPAPER_PRESETS.some((preset) => preset.url === settings.wallpaperUrl);
+
+  const previewCoverSrc = settings.defaultCoverUrl.trim() || BUILTIN_DEFAULT_COVER;
+  const previewCoverStyle = {
+    ...getDefaultCoverStyle(settings),
+    opacity: Math.max(0, Math.min(100, settings.defaultCoverOpacity)) / 100,
+  };
+
   return (
     <div
-      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-40 sm:z-50 flex justify-end bg-slate-900/20 backdrop-blur-[2px]"
+      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-30 sm:z-50 flex justify-end bg-slate-900/20 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <aside
@@ -246,7 +456,7 @@ export function AppearanceDrawer({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Cài đặt TNhac</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ảnh nền tùy chỉnh độ trong suốt & Quản trị kho nhạc
+              Ảnh nền, ảnh cover mặc định & Quản trị kho nhạc
             </p>
           </div>
           <button
@@ -261,29 +471,41 @@ export function AppearanceDrawer({
 
         {/* Sub-tabs inside Cài đặt */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100">
             <button
               type="button"
               onClick={() => setDrawerTab('wallpaper')}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'wallpaper'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Palette className="w-3.5 h-3.5" />
-              <span>Ảnh nền & Trong suốt</span>
+              <Palette className="w-3.5 h-3.5 shrink-0" />
+              <span>Ảnh nền</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('cover')}
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                drawerTab === 'cover'
+                  ? 'bg-white text-sky-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Disc3 className="w-3.5 h-3.5 shrink-0" />
+              <span>Ảnh cover</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab('admin')}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'admin'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Shield className="w-3.5 h-3.5" />
+              <Shield className="w-3.5 h-3.5 shrink-0" />
               <span>Quản trị</span>
             </button>
           </div>
@@ -304,7 +526,6 @@ export function AppearanceDrawer({
                         type="button"
                         onClick={() => {
                           setWallpaperNotice('');
-                          setUploadError('');
                           setSelectedFileName('');
                           onChange({
                             ...settings,
@@ -360,52 +581,11 @@ export function AppearanceDrawer({
                   />
                 </label>
 
-                {hasCustomWallpaper && (
-                  <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-2.5 flex items-center gap-3">
-                    <div className="w-20 h-12 rounded-lg overflow-hidden border border-slate-200 bg-white shrink-0">
-                      <img
-                        src={settings.wallpaperUrl}
-                        alt="Ảnh nền cá nhân đã chọn"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {selectedFileName ||
-                          (settings.wallpaperUrl.startsWith('http')
-                            ? 'Ảnh nền từ liên kết'
-                            : 'Ảnh nền cá nhân đã chọn')}
-                      </p>
-                      <p className="text-[11px] text-sky-700 truncate">
-                        Đang áp dụng làm ảnh nền
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedFileName('');
-                        setWallpaperNotice('');
-                        setUrlInput('');
-                        onChange({ ...settings, wallpaperUrl: '' });
-                      }}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-rose-600 shrink-0"
-                    >
-                      Xóa ảnh
-                    </button>
-                  </div>
-                )}
-
                 <div className="flex gap-2">
                   <input
                     type="url"
                     value={urlInput}
-                    onChange={(e) => {
-                      setUrlInput(e.target.value);
-                      if (wallpaperNotice === 'Đã chọn ảnh từ liên kết') {
-                        setWallpaperNotice('');
-                      }
-                    }}
+                    onChange={(e) => setUrlInput(e.target.value)}
                     placeholder="Hoặc dán liên kết ảnh https://..."
                     className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:border-sky-600 bg-white text-slate-900"
                   />
@@ -417,9 +597,35 @@ export function AppearanceDrawer({
                     Áp dụng
                   </button>
                 </div>
+
                 {wallpaperNotice && (
-                  <p className="text-xs font-medium text-emerald-700">{wallpaperNotice}</p>
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{wallpaperNotice}</span>
+                  </p>
                 )}
+
+                {isCustomPersonalImage && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 flex items-center gap-3">
+                    <img
+                      src={settings.wallpaperUrl}
+                      alt="Ảnh nền đã chọn"
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-12 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-800 truncate">
+                        {settings.wallpaperUrl.startsWith('data:')
+                          ? selectedFileName || 'Ảnh cá nhân từ máy'
+                          : 'Đã chọn ảnh từ liên kết'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Ảnh nền đang được hiển thị phía sau trình phát
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {uploadError && <p className="text-xs text-red-600">{uploadError}</p>}
               </section>
 
@@ -487,6 +693,129 @@ export function AppearanceDrawer({
                 </div>
               </section>
             </>
+          ) : drawerTab === 'cover' ? (
+            <>
+              {/* Fixed-frame Default Cover with Direct 2-Finger Pinch-Zoom & Drag Pan */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Ảnh cover mặc định
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Hiển thị khi bài hát không có sẵn ảnh cover nhúng
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetDefaultCover}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Mặc định</span>
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                      <Move className="w-3.5 h-3.5 text-sky-600" />
+                      <span>Khung cố định</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-slate-600">{settings.defaultCoverScale}%</span>
+                      {(settings.defaultCoverScale !== 100 ||
+                        settings.defaultCoverOffsetX !== 0 ||
+                        settings.defaultCoverOffsetY !== 0) && (
+                        <button
+                          type="button"
+                          onClick={resetCoverPositionOnly}
+                          className="text-[11px] font-medium text-sky-700 hover:underline"
+                        >
+                          Căn giữa lại
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Fixed interactive frame */}
+                  <div
+                    ref={coverFrameRef}
+                    onTouchStart={handleCoverTouchStart}
+                    onTouchMove={handleCoverTouchMove}
+                    onTouchEnd={handleCoverTouchEnd}
+                    onTouchCancel={handleCoverTouchEnd}
+                    onMouseDown={handleCoverMouseDown}
+                    className="relative w-full h-48 sm:h-52 rounded-2xl overflow-hidden border border-white/80 bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%),linear-gradient(-45deg,#e2e8f0_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e2e8f0_75%),linear-gradient(-45deg,transparent_75%,#e2e8f0_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white shadow-[0_14px_28px_-8px_rgba(15,23,42,0.32)] touch-none select-none cursor-grab active:cursor-grabbing"
+                  >
+                    <img
+                      src={previewCoverSrc}
+                      alt="Xem trước ảnh cover mặc định"
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      style={previewCoverStyle}
+                      className="w-full h-full pointer-events-none select-none"
+                    />
+                    <div className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-slate-900/10" />
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Dùng 2 ngón tay chụm/mở để phóng to thu nhỏ và kéo trực tiếp trên ảnh để chọn vùng hiển thị trong khung cố định.
+                  </p>
+
+                  {coverFileName && (
+                    <p className="text-[11px] text-slate-600 truncate">
+                      Tệp đã chọn: <span className="font-medium">{coverFileName}</span>
+                    </p>
+                  )}
+                </div>
+              </section>
+
+              {/* Cover Opacity Slider */}
+              <section className="space-y-2 pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-800">Độ trong suốt ảnh cover</span>
+                  <span className="font-mono text-slate-600">{settings.defaultCoverOpacity}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={settings.defaultCoverOpacity}
+                  onChange={(e) =>
+                    onChange({ ...settings, defaultCoverOpacity: Number(e.target.value) })
+                  }
+                  className="w-full ttpod-range"
+                />
+                <p className="text-xs text-slate-400">
+                  Điều chỉnh độ trong suốt của ảnh cover khi hiển thị trên các kiểu sóng nhạc
+                </p>
+              </section>
+
+              {/* Upload ONLY from device */}
+              <section className="space-y-3 pt-4 border-t border-slate-100">
+                <h3 className="text-sm font-semibold text-slate-900">Tải ảnh cover từ máy</h3>
+                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-sm font-medium text-slate-700">
+                  <ImagePlus className="w-4 h-4 text-sky-600" />
+                  <span>Chọn ảnh từ máy (JPG, PNG, WEBP)</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleDefaultCoverUpload}
+                    className="sr-only"
+                  />
+                </label>
+
+                {coverNotice && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{coverNotice}</span>
+                  </p>
+                )}
+
+                {coverError && <p className="text-xs text-red-600">{coverError}</p>}
+              </section>
+            </>
           ) : (
             <section className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
@@ -497,95 +826,25 @@ export function AppearanceDrawer({
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Tải nhạc mới lên, tự động nhận diện cover, chỉnh sửa thông tin, đổi tên tệp hoặc xóa bài hát đồng bộ trực tiếp trên Backblaze.com.
                 </p>
-                <div className="pt-2 space-y-1.5 text-xs text-slate-500">
+                <div className="pt-2 space-y-1 text-xs text-slate-500">
                   <p>
                     Trạng thái đăng nhập:{' '}
-                    <span
-                      className={
-                        adminAuthenticated
-                          ? 'font-semibold text-emerald-700'
-                          : 'font-medium text-slate-700'
-                      }
-                    >
+                    <span className="font-medium text-slate-800">
                       {adminAuthenticated ? `Đã đăng nhập (${adminUsername || 'admin'})` : 'Chưa đăng nhập'}
                     </span>
                   </p>
-                  <p className="flex items-center gap-1.5">
-                    <Cloud
-                      className={`w-3.5 h-3.5 ${
-                        b2Status.configured ? 'text-emerald-600' : 'text-sky-600'
-                      }`}
-                    />
-                    <span>
-                      Trạng thái kết nối Backblaze B2:{' '}
-                      <span
-                        className={
-                          b2Status.configured
-                            ? 'font-semibold text-emerald-700'
-                            : 'font-medium text-slate-700'
-                        }
-                      >
+                  {adminAuthenticated && (
+                    <p className="flex items-center gap-1.5">
+                      <Cloud className="w-3.5 h-3.5 text-sky-600" />
+                      <span>
+                        Backblaze B2:{' '}
                         {b2Status.configured
                           ? `Đã kết nối (${b2Status.bucketName})`
                           : 'Chưa kết nối'}
                       </span>
-                    </span>
-                  </p>
+                    </p>
+                  )}
                 </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                  <Server className="w-4 h-4 text-sky-600" />
-                  <span>Địa chỉ máy chủ (cho ứng dụng APK / từ xa)</span>
-                </div>
-                <input
-                  type="url"
-                  value={serverUrlInput}
-                  onChange={(e) => setServerUrlInput(e.target.value)}
-                  placeholder="https://ten-may-chu-tnhac.com"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 focus:outline-none focus:border-sky-600"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-400">
-                    Để trống nếu chạy trực tiếp trên web máy chủ
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => serverTxtInputRef.current?.click()}
-                      disabled={serverTesting}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>Cập nhật từ file .txt</span>
-                    </button>
-                    <input
-                      ref={serverTxtInputRef}
-                      type="file"
-                      accept=".txt,text/plain"
-                      onChange={handleImportServerTxt}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleSaveAndTestServerUrl}
-                      disabled={serverTesting}
-                      className="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
-                    >
-                      {serverTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra'}
-                    </button>
-                  </div>
-                </div>
-                {serverStatus && (
-                  <p
-                    className={`text-xs font-medium ${
-                      serverStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
-                    }`}
-                  >
-                    {serverStatus.text}
-                  </p>
-                )}
               </div>
 
               <button
@@ -602,23 +861,18 @@ export function AppearanceDrawer({
           )}
         </div>
 
-        {drawerTab === 'wallpaper' && (
-          <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end bg-slate-50/70">
-            <button
-              type="button"
-              onClick={() => {
-                const trimmed = urlInput.trim();
-                if (trimmed && trimmed !== settings.wallpaperUrl) {
-                  applyCustomUrl();
-                }
-                onClose();
-              }}
-              className="px-5 py-2 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors shadow-xs"
-            >
-              Lưu
-            </button>
-          </div>
-        )}
+        <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end bg-slate-50/70">
+          <button
+            type="button"
+            onClick={() => {
+              onChange({ ...settings });
+              onClose();
+            }}
+            className="px-5 py-2 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors"
+          >
+            Lưu
+          </button>
+        </div>
       </aside>
     </div>
   );

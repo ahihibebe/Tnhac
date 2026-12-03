@@ -83,8 +83,22 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   animation: vinyl-spin 18s linear infinite;
 }
 
+@keyframes tnhac-marquee {
+  0%, 12% {
+    transform: translate3d(0, 0, 0);
+  }
+  92%, 100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-tnhac-marquee {
+  animation: tnhac-marquee linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-vinyl-spin {
+  .animate-vinyl-spin,
+  .animate-tnhac-marquee {
     animation: none;
   }
 }

@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import type { AppearanceSettings, Track } from '../types/music';
+import { resolveApiUrl } from '../utils/api';
+
+export const BUILTIN_DEFAULT_COVER =
+  '/src/assets/images/cover_default_vinyl_1796010501924.jpg';
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function getDefaultCoverStyle(appearance?: Partial<AppearanceSettings>): CSSProperties {
+  const scalePct =
+    typeof appearance?.defaultCoverScale === 'number'
+      ? clamp(appearance.defaultCoverScale, 50, 400)
+      : 100;
+  const offsetX =
+    typeof appearance?.defaultCoverOffsetX === 'number'
+      ? clamp(appearance.defaultCoverOffsetX, -60, 60)
+      : 0;
+  const offsetY =
+    typeof appearance?.defaultCoverOffsetY === 'number'
+      ? clamp(appearance.defaultCoverOffsetY, -60, 60)
+      : 0;
+
+  const scale = scalePct / 100;
+  const posX = clamp(50 - offsetX * 1.25, 0, 100);
+  const posY = clamp(50 - offsetY * 1.25, 0, 100);
+
+  const maxPan = scale >= 1 ? ((scale - 1) / 2) * 100 : 50;
+  const tx = clamp(offsetX, -maxPan, maxPan);
+  const ty = clamp(offsetY, -maxPan, maxPan);
+
+  return {
+    objectFit: 'cover',
+    objectPosition: `${posX}% ${posY}%`,
+    transform:
+      tx !== 0 || ty !== 0 || scale !== 1
+        ? `translate3d(${tx}%, ${ty}%, 0) scale(${scale})`
+        : undefined,
+    transformOrigin: 'center center',
+  };
+}
+
+interface TrackCoverImageProps {
+  track?: Track | null;
+  coverUrl?: string;
+  appearance?: AppearanceSettings;
+  alt: string;
+  className?: string;
+  defaultStyleEnabled?: boolean;
+}
+
+export function TrackCoverImage({
+  track,
+  coverUrl,
+  appearance,
+  alt,
+  className = 'w-full h-full object-cover',
+  defaultStyleEnabled = true,
+}: TrackCoverImageProps) {
+  const candidates = useMemo(() => {
+    const list: string[] = [];
+    const addUnique = (val?: string) => {
+      if (!val || !val.trim()) return;
+      if (!list.includes(val)) list.push(val);
+    };
+
+    if (coverUrl) {
+      addUnique(resolveApiUrl(coverUrl));
+    }
+
+    if (track) {
+      if (track.lanCoverUrl && track.hostClientId) {
+        addUnique(track.lanCoverUrl);
+      }
+      if (track.coverUrl) {
+        addUnique(resolveApiUrl(track.coverUrl));
+      }
+      if (track.source !== 'offline') {
+        addUnique(resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/cover`));
+      }
+    }
+
+    return list;
+  }, [coverUrl, track]);
+
+  const candidatesKey = candidates.join('|');
+  const [attemptIdx, setAttemptIdx] = useState(0);
+  const [customDefaultFailed, setCustomDefaultFailed] = useState(false);
+
+  useEffect(() => {
+    setAttemptIdx(0);
+  }, [candidatesKey]);
+
+  useEffect(() => {
+    setCustomDefaultFailed(false);
+  }, [appearance?.defaultCoverUrl]);
+
+  const isUsingDefault = attemptIdx >= candidates.length;
+  const customDefaultUrl = !customDefaultFailed ? appearance?.defaultCoverUrl?.trim() : '';
+  const activeSrc = isUsingDefault
+    ? customDefaultUrl || BUILTIN_DEFAULT_COVER
+    : candidates[attemptIdx];
+
+  const defaultStyle: CSSProperties | undefined =
+    isUsingDefault && defaultStyleEnabled ? getDefaultCoverStyle(appearance) : undefined;
+
+  return (
+    <img
+      src={activeSrc}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      style={defaultStyle}
+      onError={() => {
+        if (!isUsingDefault) {
+          setAttemptIdx((prev) => prev + 1);
+        } else if (customDefaultUrl && !customDefaultFailed) {
+          setCustomDefaultFailed(true);
+        }
+      }}
+      className={className}
+    />
+  );
+}

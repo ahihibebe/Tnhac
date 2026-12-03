@@ -1,120 +1,27 @@
 import {
-  AlertCircle,
   CheckCircle2,
   Cloud,
   CloudUpload,
-  Eye,
-  EyeOff,
-  FileAudio,
   FileText,
   KeyRound,
-  Loader2,
   LogOut,
   Pencil,
   RefreshCw,
   Server,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import { useState, type ChangeEvent, type FormEvent } from 'react';
 import type { B2ConfigStatus, Track } from '../types/music';
 import {
-  diagnoseServerUrlHint,
   getServerBaseUrl,
-  isCapacitorNative,
-  normalizeServerUrl,
   parseServerUrlFromTxtContent,
   readJsonResponse,
   resolveApiUrl,
   setServerBaseUrl,
 } from '../utils/api';
-import {
-  authorizeDirectB2,
-  DIRECT_B2_ADMIN_TOKEN,
-  directB2DeleteTrack,
-  directB2DetectCover,
-  directB2SyncCatalog,
-  directB2UpdateTrack,
-  directB2UploadTrack,
-  loadDirectB2Credentials,
-  saveDirectB2Credentials,
-} from '../utils/directB2';
 import { formatFileSize, formatTime } from '../utils/format';
-
-interface UploadQueueItem {
-  id: string;
-  file: File;
-  status: 'pending' | 'uploading' | 'done' | 'error';
-  error?: string;
-}
-
-const AUDIO_EXT_REGEX = /\.(mp3|flac|wav|ogg|m4a|aac|webm|opus)$/i;
-
-function parseFilenameMeta(fileName: string): { title: string; artist: string } {
-  const base = fileName.replace(/\.[^.]+$/, '');
-  const parts = base.split(' - ');
-  if (parts.length >= 2) {
-    return {
-      artist: parts[0].trim(),
-      title: parts.slice(1).join(' - ').trim(),
-    };
-  }
-  return {
-    artist: '',
-    title: base.trim(),
-  };
-}
-
-function parseB2ConfigFromTxtContent(rawText: string): {
-  keyId: string;
-  applicationKey: string;
-  bucketName: string;
-  bucketId: string;
-} {
-  let keyId = '';
-  let applicationKey = '';
-  let bucketName = '';
-  let bucketId = '';
-
-  const lines = rawText.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-
-    const sepIdx = trimmed.includes('=')
-      ? trimmed.indexOf('=')
-      : trimmed.includes(':')
-        ? trimmed.indexOf(':')
-        : -1;
-    if (sepIdx <= 0) continue;
-
-    const key = trimmed.slice(0, sepIdx).trim().toLowerCase();
-    let val = trimmed.slice(sepIdx + 1).trim();
-    if (!val && trimmed.endsWith(':') && i + 1 < lines.length) {
-      const nextLine = lines[i + 1].trim();
-      if (nextLine && !nextLine.startsWith('#') && !nextLine.includes('=') && !nextLine.includes(':')) {
-        val = nextLine;
-        i += 1;
-      }
-    }
-
-    if (key === 'b2_key_id' || key === 'keyid' || key === 'key_id') keyId = val;
-    else if (
-      key === 'b2_application_key' ||
-      key === 'applicationkey' ||
-      key === 'application_key'
-    ) {
-      applicationKey = val;
-    } else if (key === 'b2_bucket_name' || key === 'bucketname' || key === 'bucket_name') {
-      bucketName = val;
-    } else if (key === 'b2_bucket_id' || key === 'bucketid' || key === 'bucket_id') {
-      bucketId = val;
-    }
-  }
-
-  return { keyId, applicationKey, bucketName, bucketId };
-}
+import { TrackCoverImage } from './TrackCoverImage';
 
 interface AdminPanelProps {
   adminToken: string | null;
@@ -126,7 +33,7 @@ interface AdminPanelProps {
   onLogout: () => void;
   onTracksUpdated: (tracks: Track[], b2Status?: B2ConfigStatus) => void;
   onSelectTrackToPlay: (track: Track) => void;
-  onServerUrlChanged?: () => void;
+  onServerUrlUpdated?: () => void;
 }
 
 export function AdminPanel({
@@ -139,63 +46,33 @@ export function AdminPanel({
   onLogout,
   onTracksUpdated,
   onSelectTrackToPlay,
-  onServerUrlChanged,
+  onServerUrlUpdated,
 }: AdminPanelProps) {
-  // Server URL & Login state
-  const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
-  const [serverConfigTesting, setServerConfigTesting] = useState(false);
-  const [serverConfigStatus, setServerConfigStatus] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
+  // Login state
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  const isDirectB2Session = adminToken === DIRECT_B2_ADMIN_TOKEN;
+  // Server URL state
+  const [serverUrlInput, setServerUrlInput] = useState(() => getServerBaseUrl());
+  const [serverUrlNotice, setServerUrlNotice] = useState('');
 
   // Feedback banner
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Post-login tab & Backblaze B2 Config form (only available after login)
-  const [loggedInTab, setLoggedInTab] = useState<'library' | 'backblaze'>('library');
+  // Backblaze B2 Config form
+  const [showB2Config, setShowB2Config] = useState(!b2Status.configured);
   const [keyId, setKeyId] = useState('');
   const [applicationKey, setApplicationKey] = useState('');
-  const [showB2AppKey, setShowB2AppKey] = useState(false);
   const [bucketName, setBucketName] = useState(b2Status.bucketName || '');
   const [bucketId, setBucketId] = useState(b2Status.bucketId || '');
   const [b2Saving, setB2Saving] = useState(false);
   const [b2Testing, setB2Testing] = useState(false);
   const [b2Syncing, setB2Syncing] = useState(false);
-  const adminTxtInputRef = useRef<HTMLInputElement | null>(null);
-  const serverUrlTxtInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    setServerUrlInput(getServerBaseUrl());
-  }, [adminToken]);
-
-  useEffect(() => {
-    if (!adminToken) {
-      setLoggedInTab('library');
-    }
-  }, [adminToken]);
-
-  useEffect(() => {
-    if (b2Status.bucketName) {
-      setBucketName(b2Status.bucketName);
-    }
-    if (b2Status.bucketId) {
-      setBucketId(b2Status.bucketId);
-    }
-  }, [b2Status.bucketName, b2Status.bucketId]);
-
-  // Upload track queue & metadata form
-  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(
-    null
-  );
+  // Upload track form
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadArtist, setUploadArtist] = useState('');
   const [uploadAlbum, setUploadAlbum] = useState('');
@@ -226,135 +103,49 @@ export function AdminPanel({
     Authorization: `Bearer ${adminToken}`,
   });
 
-  const verifyAndSaveServerUrl = async (rawInput: string, sourceLabel?: string) => {
-    setServerConfigStatus(null);
-    const trimmedInput = rawInput.trim();
-    if (!trimmedInput) {
+  const handleSaveServerUrl = (rawUrl: string, sourceLabel?: string) => {
+    setServerUrlNotice('');
+    if (!rawUrl.trim()) {
       setServerBaseUrl('');
-      onServerUrlChanged?.();
-      setServerConfigStatus({
-        type: 'success',
-        text: 'Đã xóa URL tùy chỉnh (dùng máy chủ mặc định cùng nguồn).',
-      });
+      setServerUrlInput('');
+      setServerUrlNotice('Đã chuyển về máy chủ mặc định hiện tại.');
+      onServerUrlUpdated?.();
       return;
     }
-
-    const hint = diagnoseServerUrlHint(trimmedInput);
-    if (hint) {
-      setServerConfigStatus({ type: 'error', text: hint });
+    const saved = setServerBaseUrl(rawUrl);
+    if (!saved) {
+      setServerUrlNotice('Địa chỉ máy chủ không hợp lệ (cần bắt đầu bằng http:// hoặc https://).');
       return;
     }
-
-    const normalized = normalizeServerUrl(trimmedInput);
-    if (!normalized) {
-      setServerConfigStatus({
-        type: 'error',
-        text: 'Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-mien.com).',
-      });
-      return;
-    }
-
-    setServerUrlInput(normalized);
-    setServerConfigTesting(true);
-    try {
-      const res = await fetch(`${normalized}/api/health`, { cache: 'no-store' });
-      const data = await readJsonResponse<{ ok?: boolean }>(res);
-      if (!res.ok || !data.ok) {
-        setServerConfigStatus({
-          type: 'error',
-          text: 'Máy chủ phản hồi nhưng không đúng API của TNhac.',
-        });
-        return;
-      }
-      setServerBaseUrl(normalized);
-      setServerUrlInput(normalized);
-      onServerUrlChanged?.();
-      setServerConfigStatus({
-        type: 'success',
-        text: sourceLabel
-          ? `Đã cập nhật tự động từ ${sourceLabel} & kết nối máy chủ: ${normalized}`
-          : `Đã kết nối & lưu máy chủ TNhac: ${normalized}`,
-      });
-    } catch (err) {
-      setServerBaseUrl(normalized);
-      setServerUrlInput(normalized);
-      setServerConfigStatus({
-        type: 'error',
-        text:
-          err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
-            ? err.message
-            : `Không thể kết nối tới địa chỉ này. Đã lưu URL${sourceLabel ? ` từ ${sourceLabel}` : ''} để thử lại khi có mạng.`,
-      });
-    } finally {
-      setServerConfigTesting(false);
-    }
+    setServerUrlInput(saved);
+    setServerUrlNotice(
+      sourceLabel
+        ? `Đã tự động cập nhật từ ${sourceLabel}: ${saved}`
+        : `Đã lưu địa chỉ máy chủ: ${saved}`
+    );
+    onServerUrlUpdated?.();
   };
 
-  const handleSaveServerUrlConfig = async () => {
-    await verifyAndSaveServerUrl(serverUrlInput);
-  };
-
-  const handleImportServerUrlTxt = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleServerTxtUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setServerConfigStatus(null);
-    setLoginError('');
     try {
-      const raw = await file.text();
-      const extracted = parseServerUrlFromTxtContent(raw);
+      const content = await file.text();
+      const extracted = parseServerUrlFromTxtContent(content);
       if (!extracted) {
-        const msg =
-          'Tệp .txt chưa có địa chỉ máy chủ hợp lệ (ví dụ: https://ten-may-chu.com hoặc server_url=http://192.168.1.10:3000).';
-        setServerConfigStatus({ type: 'error', text: msg });
-        if (!adminToken) setLoginError(msg);
+        setServerUrlNotice(`Không tìm thấy liên kết http:// hoặc https:// trong tệp ${file.name}.`);
         return;
       }
-      await verifyAndSaveServerUrl(extracted, file.name);
+      handleSaveServerUrl(extracted, file.name);
     } catch {
-      const msg = 'Không thể đọc tệp .txt đã chọn.';
-      setServerConfigStatus({ type: 'error', text: msg });
-      if (!adminToken) setLoginError(msg);
+      setServerUrlNotice(`Không thể đọc tệp ${file.name}.`);
     }
   };
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setLoginError('');
-
-    const trimmedInput = serverUrlInput.trim();
-    const hint = diagnoseServerUrlHint(trimmedInput);
-    if (hint) {
-      setLoginError(hint);
-      return;
-    }
-
-    if (trimmedInput) {
-      const normalized = normalizeServerUrl(trimmedInput);
-      if (!normalized) {
-        setLoginError('Địa chỉ máy chủ không hợp lệ (ví dụ: https://ten-mien.com).');
-        return;
-      }
-      if (normalized !== getServerBaseUrl()) {
-        setServerBaseUrl(normalized);
-        setServerUrlInput(normalized);
-        onServerUrlChanged?.();
-      }
-    } else if (getServerBaseUrl()) {
-      setServerBaseUrl('');
-      onServerUrlChanged?.();
-    }
-
-    if (isCapacitorNative() && !getServerBaseUrl()) {
-      setLoginError('Vui lòng nhập Địa chỉ máy chủ (Server URL) trước khi đăng nhập.');
-      return;
-    }
-
-    if (!/^\d{4}$/.test(password)) {
-      setLoginError('Mật khẩu sai');
-      return;
-    }
-
     setLoginLoading(true);
     try {
       const res = await fetch(resolveApiUrl('/api/admin/login'), {
@@ -362,44 +153,15 @@ export function AdminPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = await readJsonResponse<{
-        token?: string;
-        username?: string;
-        b2Status?: B2ConfigStatus;
-        tracks?: Track[];
-        b2Synced?: boolean;
-        syncMessage?: string;
-        syncError?: string;
-        error?: string;
-      }>(res);
+      const data = await readJsonResponse<{ token?: string; username?: string; error?: string }>(res);
       if (!res.ok || !data.token) {
-        setLoginError(res.status === 401 ? 'Mật khẩu sai' : data.error || 'Mật khẩu sai');
+        setLoginError(data.error || 'Đăng nhập thất bại.');
         return;
       }
       setPassword('');
-      if (data.tracks || data.b2Status) {
-        onTracksUpdated(data.tracks || tracks, data.b2Status);
-      }
-      if (data.syncMessage) {
-        setFeedback({ type: 'success', text: data.syncMessage });
-      } else if (data.syncError) {
-        setFeedback({ type: 'error', text: data.syncError });
-      } else if (data.b2Status?.configured) {
-        setFeedback({
-          type: 'success',
-          text: `Đã đăng nhập và nạp cấu hình Backblaze B2 (${data.b2Status.bucketName || 'sẵn sàng'}).`,
-        });
-      }
-      onLoginSuccess(data.token, data.username || username.trim() || 'admin');
-      if (!data.tracks) {
-        onServerUrlChanged?.();
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message && !/failed to fetch|networkerror/i.test(err.message)
-          ? err.message
-          : 'Không thể kết nối máy chủ.';
-      setLoginError(msg);
+      onLoginSuccess(data.token, data.username || username);
+    } catch {
+      setLoginError('Không thể kết nối máy chủ.');
     } finally {
       setLoginLoading(false);
     }
@@ -410,31 +172,6 @@ export function AdminPanel({
     setFeedback(null);
     setB2Saving(true);
     try {
-      if (isDirectB2Session) {
-        const existing = loadDirectB2Credentials();
-        const nextCreds = {
-          keyId: keyId.trim() || existing?.keyId || '',
-          applicationKey: applicationKey.trim() || existing?.applicationKey || '',
-          bucketName: bucketName.trim() || existing?.bucketName || '',
-          bucketId: bucketId.trim() || existing?.bucketId || '',
-        };
-        if (!nextCreds.keyId || !nextCreds.applicationKey) {
-          setFeedback({ type: 'error', text: 'Thiếu Key ID hoặc Application Key.' });
-          return;
-        }
-        saveDirectB2Credentials(nextCreds);
-        const result = await directB2SyncCatalog(nextCreds);
-        setKeyId('');
-        setApplicationKey('');
-        onTracksUpdated(result.tracks, result.b2Status);
-        setFeedback({
-          type: 'success',
-          text: `Đã kết nối thành công với Bucket "${result.bucketName}".`,
-        });
-        setLoggedInTab('library');
-        return;
-      }
-
       const res = await fetch(resolveApiUrl('/api/admin/b2-config'), {
         method: 'POST',
         headers: {
@@ -443,11 +180,7 @@ export function AdminPanel({
         },
         body: JSON.stringify({ keyId, applicationKey, bucketName, bucketId }),
       });
-      const data = await readJsonResponse<{
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(res);
+      const data = await readJsonResponse<{ b2Status?: B2ConfigStatus; message?: string; error?: string }>(res);
       if (!res.ok) {
         setFeedback({ type: 'error', text: data.error || 'Lưu cấu hình B2 thất bại.' });
         return;
@@ -456,7 +189,7 @@ export function AdminPanel({
       setApplicationKey('');
       onTracksUpdated(tracks, data.b2Status);
       setFeedback({ type: 'success', text: data.message || 'Đã lưu cấu hình Backblaze B2.' });
-      setLoggedInTab('library');
+      setShowB2Config(false);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -471,14 +204,6 @@ export function AdminPanel({
     setFeedback(null);
     setB2Testing(true);
     try {
-      if (isDirectB2Session) {
-        const creds = loadDirectB2Credentials();
-        if (!creds) throw new Error('Chưa có thông tin Backblaze B2.');
-        await authorizeDirectB2(creds);
-        setFeedback({ type: 'success', text: 'Kết nối trực tiếp Backblaze B2 thành công.' });
-        return;
-      }
-
       const res = await fetch(resolveApiUrl('/api/admin/b2-test'), {
         method: 'POST',
         headers: authHeaders(),
@@ -488,7 +213,7 @@ export function AdminPanel({
         setFeedback({ type: 'error', text: data.error || 'Kiểm tra kết nối thất bại.' });
         return;
       }
-      setFeedback({ type: 'success', text: data.message || 'Kết nối Backblaze B2 thành công.' });
+      setFeedback({ type: 'success', text: data.message || 'Kết nối Backblaze B2 ổn định.' });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -503,18 +228,7 @@ export function AdminPanel({
     setFeedback(null);
     setB2Syncing(true);
     try {
-      if (isDirectB2Session) {
-        const result = await directB2SyncCatalog();
-        onTracksUpdated(result.tracks, result.b2Status);
-        setFeedback({
-          type: 'success',
-          text: `Đã tự động cập nhật ${result.tracks.length} bài hát từ Bucket "${result.bucketName}".`,
-        });
-        return;
-      }
-
-      const endpoint = b2Status.configured ? '/api/admin/b2-sync' : '/api/admin/b2-reload-txt';
-      const res = await fetch(resolveApiUrl(endpoint), {
+      const res = await fetch(resolveApiUrl('/api/admin/b2-sync'), {
         method: 'POST',
         headers: authHeaders(),
       });
@@ -524,352 +238,78 @@ export function AdminPanel({
         message?: string;
         error?: string;
       }>(res);
-      if (!res.ok) {
-        setFeedback({ type: 'error', text: data.error || 'Tự động cập nhật Backblaze B2 thất bại.' });
+      if (!res.ok || !data.tracks) {
+        setFeedback({ type: 'error', text: data.error || 'Đồng bộ Backblaze B2 thất bại.' });
         return;
       }
-      onTracksUpdated(data.tracks || tracks, data.b2Status);
-      setFeedback({
-        type: 'success',
-        text: data.message || 'Đã lấy cấu hình Backblaze B2 và cập nhật thành công.',
-      });
+      onTracksUpdated(data.tracks, data.b2Status);
+      setFeedback({ type: 'success', text: data.message || 'Đã đồng bộ Backblaze B2.' });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi mạng khi cập nhật Backblaze B2.',
+        text: err instanceof Error ? err.message : 'Lỗi mạng khi đồng bộ Backblaze B2.',
       });
     } finally {
       setB2Syncing(false);
     }
   };
 
-  const handleReloadFromServerTxt = async () => {
-    setFeedback(null);
-    setB2Syncing(true);
-    try {
-      const res = await fetch(resolveApiUrl('/api/admin/b2-reload-txt'), {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      const data = await readJsonResponse<{
-        tracks?: Track[];
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok) {
-        setFeedback({
-          type: 'error',
-          text: data.error || 'Không thể lấy cấu hình từ tệp data/admin.txt.',
-        });
-        return;
-      }
-      onTracksUpdated(data.tracks || tracks, data.b2Status);
-      setLoggedInTab('library');
-      setFeedback({
-        type: 'success',
-        text: data.message || 'Đã lấy cấu hình Backblaze B2 từ data/admin.txt và cập nhật.',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi mạng khi nạp cấu hình từ tệp txt.',
-      });
-    } finally {
-      setB2Syncing(false);
-    }
-  };
-
-  const handleImportTxtFileLoggedIn = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+  const handleFileSelect = (file: File | null) => {
+    setUploadFile(file);
     if (!file) return;
-    setFeedback(null);
-    setB2Saving(true);
-    try {
-      const raw = await file.text();
-      const parsed = parseB2ConfigFromTxtContent(raw);
-      if (!parsed.keyId || !parsed.applicationKey) {
-        setFeedback({
-          type: 'error',
-          text: 'Tệp .txt chưa có b2_key_id (hoặc keyID) và b2_application_key (hoặc applicationKey).',
-        });
-        return;
-      }
-
-      if (isDirectB2Session) {
-        saveDirectB2Credentials(parsed);
-        const result = await directB2SyncCatalog(parsed);
-        onTracksUpdated(result.tracks, result.b2Status);
-        setLoggedInTab('library');
-        setFeedback({
-          type: 'success',
-          text: `Đã nạp tệp .txt và đồng bộ ${result.tracks.length} bài hát (${result.bucketName}).`,
-        });
-        return;
-      }
-
-      const saveRes = await fetch(resolveApiUrl('/api/admin/b2-config'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders(),
-        },
-        body: JSON.stringify(parsed),
-      });
-      const saveData = await readJsonResponse<{
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(saveRes);
-      if (!saveRes.ok) {
-        setFeedback({ type: 'error', text: saveData.error || 'Lưu cấu hình từ tệp .txt thất bại.' });
-        return;
-      }
-
-      const syncRes = await fetch(resolveApiUrl('/api/admin/b2-sync'), {
-        method: 'POST',
-        headers: authHeaders(),
-      });
-      const syncData = await readJsonResponse<{
-        tracks?: Track[];
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(syncRes);
-
-      if (syncRes.ok) {
-        onTracksUpdated(syncData.tracks || tracks, syncData.b2Status || saveData.b2Status);
-        setFeedback({
-          type: 'success',
-          text: syncData.message || saveData.message || 'Đã nạp tệp .txt và cập nhật danh sách nhạc.',
-        });
-      } else {
-        onTracksUpdated(tracks, saveData.b2Status);
-        setFeedback({ type: 'success', text: saveData.message || 'Đã lưu cấu hình từ tệp .txt.' });
-      }
-      setLoggedInTab('library');
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Không thể đọc hoặc áp dụng tệp .txt.',
-      });
-    } finally {
-      setB2Saving(false);
+    const base = file.name.replace(/\.[^.]+$/, '');
+    const parts = base.split(' - ');
+    if (parts.length >= 2) {
+      setUploadArtist(parts[0].trim());
+      setUploadTitle(parts.slice(1).join(' - ').trim());
+    } else {
+      setUploadTitle(base.trim());
     }
-  };
-
-  const handleFilesSelect = (fileList: FileList | File[] | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const validFiles = Array.from(fileList).filter(
-      (file) => AUDIO_EXT_REGEX.test(file.name) || file.type.startsWith('audio/')
-    );
-
-    if (validFiles.length === 0) {
-      setFeedback({
-        type: 'error',
-        text: 'Không tìm thấy tệp âm thanh hợp lệ (MP3, FLAC, WAV, OGG, M4A, AAC).',
-      });
-      return;
-    }
-
-    setFeedback(null);
-    setUploadQueue((prev) => {
-      const baseQueue = prev.some((item) => item.status === 'pending' || item.status === 'error')
-        ? prev.filter((item) => item.status !== 'done')
-        : [];
-      const existingKeys = new Set(
-        baseQueue.map((item) => `${item.file.name}:${item.file.size}:${item.file.lastModified}`)
-      );
-      const added: UploadQueueItem[] = [];
-
-      for (const file of validFiles) {
-        const key = `${file.name}:${file.size}:${file.lastModified}`;
-        if (!existingKeys.has(key)) {
-          existingKeys.add(key);
-          added.push({
-            id: `${key}:${crypto.randomUUID().slice(0, 6)}`,
-            file,
-            status: 'pending',
-          });
-        }
-      }
-
-      const nextQueue = [...baseQueue, ...added];
-      if (nextQueue.length === 1) {
-        const meta = parseFilenameMeta(nextQueue[0].file.name);
-        setUploadTitle(meta.title);
-        setUploadArtist(meta.artist);
-      } else if (nextQueue.length > 1) {
-        setUploadTitle('');
-        setUploadArtist('');
-        setUploadCoverUrl('');
-        setUploadLyrics('');
-      }
-      return nextQueue;
-    });
-  };
-
-  const handleRemoveQueueItem = (id: string) => {
-    if (uploading) return;
-    setUploadQueue((prev) => {
-      const nextQueue = prev.filter((item) => item.id !== id);
-      if (nextQueue.length === 1) {
-        const meta = parseFilenameMeta(nextQueue[0].file.name);
-        setUploadTitle(meta.title);
-        setUploadArtist(meta.artist);
-      } else if (nextQueue.length === 0) {
-        setUploadTitle('');
-        setUploadArtist('');
-      }
-      return nextQueue;
-    });
-  };
-
-  const handleClearQueue = () => {
-    if (uploading) return;
-    setUploadQueue([]);
-    setUploadTitle('');
-    setUploadArtist('');
-    setUploadCoverUrl('');
-    setUploadLyrics('');
-    setUploadProgress(null);
-  };
-
-  const handleDropFiles = (e: DragEvent<HTMLLabelElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragOver(false);
-    if (uploading) return;
-    handleFilesSelect(e.dataTransfer.files);
   };
 
   const handleUploadTrack = async (e: FormEvent) => {
     e.preventDefault();
-    const pendingItems = uploadQueue.filter(
-      (item) => item.status === 'pending' || item.status === 'error'
-    );
-    if (pendingItems.length === 0) {
-      setFeedback({ type: 'error', text: 'Vui lòng chọn ít nhất một tệp nhạc trước khi tải lên.' });
+    if (!uploadFile) {
+      setFeedback({ type: 'error', text: 'Vui lòng chọn tệp nhạc trước khi tải lên.' });
       return;
     }
 
-    const isSingleBatch = uploadQueue.length === 1 && pendingItems.length === 1;
     setFeedback(null);
     setUploading(true);
-    setUploadProgress({ current: 0, total: pendingItems.length });
+    try {
+      const formData = new FormData();
+      formData.append('audio', uploadFile);
+      formData.append('title', uploadTitle);
+      formData.append('artist', uploadArtist);
+      formData.append('album', uploadAlbum);
+      if (uploadCoverUrl.trim()) formData.append('coverUrl', uploadCoverUrl.trim());
+      if (uploadLyrics.trim()) formData.append('lyrics', uploadLyrics.trim());
 
-    let successCount = 0;
-    let failCount = 0;
-    let lastSuccessMessage = '';
-
-    for (let i = 0; i < pendingItems.length; i += 1) {
-      const item = pendingItems[i];
-      setUploadProgress({ current: i + 1, total: pendingItems.length });
-      setUploadQueue((prev) =>
-        prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', error: undefined } : q))
-      );
-
-      try {
-        if (isDirectB2Session) {
-          const result = await directB2UploadTrack({
-            file: item.file,
-            title: isSingleBatch ? uploadTitle : undefined,
-            artist: isSingleBatch ? uploadArtist : undefined,
-            album: uploadAlbum,
-            coverUrl: isSingleBatch ? uploadCoverUrl : undefined,
-            lyrics: isSingleBatch ? uploadLyrics : undefined,
-          });
-          successCount += 1;
-          lastSuccessMessage = result.message;
-          onTracksUpdated(result.tracks, result.b2Status);
-          setUploadQueue((prev) =>
-            prev.map((q) => (q.id === item.id ? { ...q, status: 'done', error: undefined } : q))
-          );
-          continue;
-        }
-
-        const formData = new FormData();
-        formData.append('audio', item.file);
-        if (isSingleBatch) {
-          formData.append('title', uploadTitle);
-          formData.append('artist', uploadArtist);
-          formData.append('album', uploadAlbum);
-          if (uploadCoverUrl.trim()) formData.append('coverUrl', uploadCoverUrl.trim());
-          if (uploadLyrics.trim()) formData.append('lyrics', uploadLyrics.trim());
-        } else {
-          if (uploadAlbum.trim()) formData.append('album', uploadAlbum.trim());
-        }
-
-        const res = await fetch(resolveApiUrl('/api/tracks'), {
-          method: 'POST',
-          headers: authHeaders(),
-          body: formData,
-        });
-        const data = await readJsonResponse<{
-          tracks: Track[];
-          b2Status?: B2ConfigStatus;
-          message?: string;
-          error?: string;
-        }>(res);
-        if (!res.ok) {
-          failCount += 1;
-          setUploadQueue((prev) =>
-            prev.map((q) =>
-              q.id === item.id
-                ? { ...q, status: 'error', error: data.error || 'Tải nhạc lên thất bại.' }
-                : q
-            )
-          );
-          continue;
-        }
-
-        successCount += 1;
-        lastSuccessMessage = data.message || '';
-        onTracksUpdated(data.tracks, data.b2Status);
-        setUploadQueue((prev) =>
-          prev.map((q) => (q.id === item.id ? { ...q, status: 'done', error: undefined } : q))
-        );
-      } catch (err) {
-        failCount += 1;
-        setUploadQueue((prev) =>
-          prev.map((q) =>
-            q.id === item.id
-              ? {
-                  ...q,
-                  status: 'error',
-                  error: err instanceof Error ? err.message : 'Lỗi mạng khi tải tệp lên.',
-                }
-              : q
-          )
-        );
+      const res = await fetch(resolveApiUrl('/api/tracks'), {
+        method: 'POST',
+        headers: authHeaders(),
+        body: formData,
+      });
+      const data = await readJsonResponse<{ tracks?: Track[]; message?: string; error?: string }>(res);
+      if (!res.ok || !data.tracks) {
+        setFeedback({ type: 'error', text: data.error || 'Tải nhạc lên thất bại.' });
+        return;
       }
-    }
-
-    setUploading(false);
-    setUploadProgress(null);
-
-    if (failCount === 0) {
-      setUploadQueue([]);
+      onTracksUpdated(data.tracks);
+      setUploadFile(null);
       setUploadTitle('');
       setUploadArtist('');
       setUploadAlbum('');
       setUploadCoverUrl('');
       setUploadLyrics('');
-      setFeedback({
-        type: 'success',
-        text:
-          successCount === 1 && lastSuccessMessage
-            ? lastSuccessMessage
-            : `Đã tải lên thành công ${successCount} bài hát${
-                b2Status.configured ? ` lên Backblaze B2 (${b2Status.bucketName}).` : '.'
-              }`,
-      });
-    } else {
+      setFeedback({ type: 'success', text: data.message || 'Đã tải nhạc lên thành công.' });
+    } catch (err) {
       setFeedback({
         type: 'error',
-        text: `Đã tải ${successCount}/${pendingItems.length} bài hát. Còn ${failCount} tệp gặp lỗi, bạn có thể nhấn tải lại.`,
+        text: err instanceof Error ? err.message : 'Lỗi mạng khi tải nhạc lên.',
       });
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -889,21 +329,6 @@ export function AdminPanel({
     setSavingEdit(true);
     setFeedback(null);
     try {
-      if (isDirectB2Session) {
-        const result = await directB2UpdateTrack(editingTrack, {
-          title: editTitle,
-          artist: editArtist,
-          album: editAlbum,
-          fileName: editFileName,
-          coverUrl: editCoverUrl,
-          lyrics: editLyrics,
-        });
-        onTracksUpdated(result.tracks, result.b2Status);
-        setEditingTrack(null);
-        setFeedback({ type: 'success', text: result.message });
-        return;
-      }
-
       const res = await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(editingTrack.id)}`), {
         method: 'PATCH',
         headers: {
@@ -919,17 +344,12 @@ export function AdminPanel({
           lyrics: editLyrics,
         }),
       });
-      const data = await readJsonResponse<{
-        tracks: Track[];
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok) {
+      const data = await readJsonResponse<{ tracks?: Track[]; message?: string; error?: string }>(res);
+      if (!res.ok || !data.tracks) {
         setFeedback({ type: 'error', text: data.error || 'Cập nhật bài hát thất bại.' });
         return;
       }
-      onTracksUpdated(data.tracks, data.b2Status);
+      onTracksUpdated(data.tracks);
       setEditingTrack(null);
       setFeedback({ type: 'success', text: data.message || 'Đã cập nhật bài hát.' });
     } catch (err) {
@@ -947,40 +367,25 @@ export function AdminPanel({
     setDetectingCover(true);
     setFeedback(null);
     try {
-      if (isDirectB2Session) {
-        const result = await directB2DetectCover(editingTrack);
-        setEditCoverUrl(result.coverUrl);
-        onTracksUpdated(result.tracks, result.b2Status);
-        setFeedback({ type: 'success', text: result.message });
-        return;
-      }
-
-      const res = await fetch(
-        resolveApiUrl(`/api/tracks/${encodeURIComponent(editingTrack.id)}/detect-cover`),
-        {
-          method: 'POST',
-          headers: authHeaders(),
-        }
-      );
+      const res = await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(editingTrack.id)}/detect-cover`), {
+        method: 'POST',
+        headers: authHeaders(),
+      });
       const data = await readJsonResponse<{
         coverUrl?: string;
-        tracks: Track[];
-        b2Status?: B2ConfigStatus;
+        tracks?: Track[];
         message?: string;
         error?: string;
       }>(res);
-      if (!res.ok) {
+      if (!res.ok || !data.tracks) {
         setFeedback({ type: 'error', text: data.error || 'Tự nhận cover thất bại.' });
         return;
       }
       setEditCoverUrl(data.coverUrl || '');
-      onTracksUpdated(data.tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message || 'Đã nhận diện cover.' });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi mạng khi tự nhận cover.',
-      });
+      onTracksUpdated(data.tracks);
+      setFeedback({ type: 'success', text: data.message || 'Đã nhận diện ảnh bìa.' });
+    } catch {
+      setFeedback({ type: 'error', text: 'Lỗi mạng khi tự nhận cover.' });
     } finally {
       setDetectingCover(false);
     }
@@ -990,36 +395,19 @@ export function AdminPanel({
     setBusyTrackId(track.id);
     setFeedback(null);
     try {
-      if (isDirectB2Session) {
-        const result = await directB2DeleteTrack(track);
-        onTracksUpdated(result.tracks, result.b2Status);
-        if (editingTrack?.id === track.id) setEditingTrack(null);
-        setFeedback({ type: 'success', text: result.message });
-        return;
-      }
-
       const res = await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}`), {
         method: 'DELETE',
         headers: authHeaders(),
       });
-      const data = await readJsonResponse<{
-        tracks: Track[];
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok) {
+      const data = await readJsonResponse<{ tracks?: Track[]; message?: string; error?: string }>(res);
+      if (!res.ok || !data.tracks) {
         setFeedback({ type: 'error', text: data.error || 'Xóa bài hát thất bại.' });
         return;
       }
-      onTracksUpdated(data.tracks, data.b2Status);
-      if (editingTrack?.id === track.id) setEditingTrack(null);
+      onTracksUpdated(data.tracks);
       setFeedback({ type: 'success', text: data.message || 'Đã xóa bài hát.' });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi mạng khi xóa bài hát.',
-      });
+    } catch {
+      setFeedback({ type: 'error', text: 'Lỗi mạng khi xóa bài hát.' });
     } finally {
       setBusyTrackId(null);
     }
@@ -1033,18 +421,13 @@ export function AdminPanel({
         method: 'POST',
         headers: authHeaders(),
       });
-      const data = await readJsonResponse<{
-        tracks: Track[];
-        b2Status?: B2ConfigStatus;
-        message?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok) {
+      const data = await readJsonResponse<{ tracks?: Track[]; message?: string; error?: string }>(res);
+      if (!res.ok || !data.tracks) {
         setFeedback({ type: 'error', text: data.error || 'Đẩy bài hát lên Backblaze B2 thất bại.' });
         return;
       }
-      onTracksUpdated(data.tracks, data.b2Status);
-      setFeedback({ type: 'success', text: data.message || 'Đã đẩy bài hát lên Backblaze B2.' });
+      onTracksUpdated(data.tracks);
+      setFeedback({ type: 'success', text: data.message || 'Đã đẩy lên Backblaze B2.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi đẩy tệp lên Backblaze B2.' });
     } finally {
@@ -1054,10 +437,6 @@ export function AdminPanel({
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
-    if (!/^\d{4}$/.test(newAdminPassword)) {
-      setFeedback({ type: 'error', text: 'Mật khẩu mới phải gồm đúng 4 chữ số (0-9).' });
-      return;
-    }
     setChangingPass(true);
     setFeedback(null);
     try {
@@ -1076,7 +455,7 @@ export function AdminPanel({
       }
       setNewAdminPassword('');
       setShowPassForm(false);
-      setFeedback({ type: 'success', text: data.message || 'Đã cập nhật mật khẩu quản trị.' });
+      setFeedback({ type: 'success', text: data.message || 'Đã cập nhật mật khẩu.' });
     } catch {
       setFeedback({ type: 'error', text: 'Lỗi mạng khi đổi mật khẩu.' });
     } finally {
@@ -1086,61 +465,19 @@ export function AdminPanel({
 
   if (!adminToken) {
     return (
-      <div className="max-w-lg mx-auto py-6 sm:py-8">
+      <div className="max-w-md mx-auto py-8 space-y-5">
         <div
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-6 sm:p-7 shadow-sm space-y-5"
+          className="rounded-2xl border border-slate-200/80 p-7 shadow-sm space-y-6"
         >
-          <div className="space-y-1">
-            <h2 className="text-xl font-bold text-slate-900">Quản trị kho nhạc</h2>
-            <p className="text-xs sm:text-sm text-slate-500">
-              Đăng nhập quản trị để cấu hình server, upload, sửa và xóa bài hát.
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-bold text-slate-900">Đăng nhập quản trị nhạc</h2>
+            <p className="text-sm text-slate-500">
+              Quản lý tải lên, chỉnh sửa, xóa bài hát và đồng bộ đám mây Backblaze.com.
             </p>
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
-            {isCapacitorNative() && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Địa chỉ máy chủ TNhac (Server URL)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => serverUrlTxtInputRef.current?.click()}
-                    disabled={serverConfigTesting}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-                  >
-                    <FileText className="w-3 h-3" />
-                    <span>Cập nhật từ file .txt</span>
-                  </button>
-                  <input
-                    ref={serverUrlTxtInputRef}
-                    type="file"
-                    accept=".txt,text/plain"
-                    onChange={handleImportServerUrlTxt}
-                    className="hidden"
-                  />
-                </div>
-                <input
-                  type="url"
-                  value={serverUrlInput}
-                  onChange={(e) => setServerUrlInput(e.target.value)}
-                  placeholder="http://192.168.1.x:3000 hoặc https://ten-mien.com"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
-                />
-                {serverConfigStatus && (
-                  <p
-                    className={`text-xs font-medium ${
-                      serverConfigStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
-                    }`}
-                  >
-                    {serverConfigStatus.text}
-                  </p>
-                )}
-              </div>
-            )}
-
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Tên đăng nhập
@@ -1156,27 +493,20 @@ export function AdminPanel({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Mật khẩu quản trị (4 chữ số)
+                Mật khẩu quản trị
               </label>
               <input
                 type="password"
-                inputMode="numeric"
-                pattern="[0-9]{4}"
-                minLength={4}
-                maxLength={4}
-                autoComplete="current-password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                placeholder="Nhập 4 chữ số (0-9)"
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Nhập mật khẩu trong tệp admin.txt"
                 required
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600 tracking-widest"
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white/90 text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
 
             {loginError && (
-              <p role="alert" className="text-xs font-semibold text-red-600 leading-relaxed">
-                {loginError}
-              </p>
+              <p className="text-xs font-medium text-red-600">{loginError}</p>
             )}
 
             <button
@@ -1187,6 +517,55 @@ export function AdminPanel({
               {loginLoading ? 'Đang xác thực...' : 'Đăng nhập quản trị'}
             </button>
           </form>
+        </div>
+
+        {/* Optional Server URL & auto-update from .txt */}
+        <div
+          style={surfaceStyle}
+          className="rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+            <Server className="w-3.5 h-3.5 text-sky-600" />
+            <span>Địa chỉ máy chủ (Tùy chọn cho APK / Máy chủ riêng)</span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="url"
+              value={serverUrlInput}
+              onChange={(e) => setServerUrlInput(e.target.value)}
+              placeholder="Để trống để dùng máy chủ hiện tại"
+              className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+            />
+            <button
+              type="button"
+              onClick={() => handleSaveServerUrl(serverUrlInput)}
+              className="px-3 py-2 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 shrink-0"
+            >
+              Lưu
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer">
+              <FileText className="w-3.5 h-3.5 text-sky-600" />
+              <span>Cập nhật tự động từ file.txt</span>
+              <input
+                type="file"
+                accept=".txt,text/plain"
+                onChange={handleServerTxtUpload}
+                className="sr-only"
+              />
+            </label>
+            {serverUrlInput && (
+              <button
+                type="button"
+                onClick={() => handleSaveServerUrl('')}
+                className="text-xs text-slate-500 hover:text-slate-900"
+              >
+                Xóa URL
+              </button>
+            )}
+          </div>
+          {serverUrlNotice && <p className="text-xs text-sky-700">{serverUrlNotice}</p>}
         </div>
       </div>
     );
@@ -1199,38 +578,27 @@ export function AdminPanel({
         style={surfaceStyle}
         className="rounded-2xl border border-slate-200/80 px-6 py-4 flex flex-wrap items-center justify-between gap-4"
       >
-        <div className="space-y-1.5">
+        <div className="space-y-0.5">
           <h2 className="text-lg font-bold text-slate-900">
             Quản trị kho nhạc & Backblaze B2
           </h2>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-medium">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Trạng thái đăng nhập: Đã đăng nhập ({adminUsername || 'admin'})</span>
-            </span>
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border font-medium ${
-                b2Status.configured
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-amber-50 border-amber-200 text-amber-700'
-              }`}
-            >
-              <Cloud
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  b2Status.configured ? 'text-emerald-600' : 'text-amber-600'
-                }`}
-              />
-              <span>
-                Trạng thái kết nối Backblaze B2:{' '}
-                {b2Status.configured
-                  ? `Đã kết nối (${b2Status.bucketName || 'Bucket mặc định'})`
-                  : 'Chưa cấu hình khóa API'}
-              </span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>Tài khoản: {adminUsername || 'admin'}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Backblaze B2:{' '}
+              {b2Status.configured
+                ? `Đã kết nối (${b2Status.bucketName || 'Bucket mặc định'})`
+                : 'Chưa cấu hình khóa API'}
             </span>
             {b2Status.lastSyncedAt && (
-              <span className="text-slate-500">
-                Đồng bộ gần nhất: {new Date(b2Status.lastSyncedAt).toLocaleString('vi-VN')}
-              </span>
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Đồng bộ gần nhất:{' '}
+                  {new Date(b2Status.lastSyncedAt).toLocaleString('vi-VN')}
+                </span>
+              </>
             )}
           </div>
         </div>
@@ -1238,24 +606,31 @@ export function AdminPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowB2Config((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Cloud className="w-3.5 h-3.5 text-sky-600" />
+            <span>{showB2Config ? 'Ẩn cấu hình B2' : 'Cấu hình Backblaze'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleSyncB2}
-            disabled={b2Syncing || (isDirectB2Session && !b2Status.configured)}
+            disabled={b2Syncing || !b2Status.configured}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${b2Syncing ? 'animate-spin' : ''}`} />
-            <span>{b2Syncing ? 'Đang cập nhật...' : 'Tự động cập nhật'}</span>
+            <span>{b2Syncing ? 'Đang đồng bộ...' : 'Đồng bộ Backblaze.com'}</span>
           </button>
 
-          {!isDirectB2Session && (
-            <button
-              type="button"
-              onClick={() => setShowPassForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors whitespace-nowrap shrink-0"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Đổi mật khẩu</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowPassForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Đổi mật khẩu</span>
+          </button>
 
           <button
             type="button"
@@ -1266,53 +641,6 @@ export function AdminPanel({
             <span>Đăng xuất</span>
           </button>
         </div>
-      </div>
-
-      {/* Post-login Admin Tabs & Quick Action Guide */}
-      <div
-        style={surfaceStyle}
-        className="rounded-2xl border border-sky-200/90 bg-sky-50/70 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-white/80 border border-slate-200">
-            <button
-              type="button"
-              onClick={() => setLoggedInTab('library')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                loggedInTab === 'library'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Quản lý kho nhạc
-            </button>
-            <button
-              type="button"
-              onClick={() => setLoggedInTab('backblaze')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                loggedInTab === 'backblaze'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Cloud className="w-3.5 h-3.5" />
-              <span>Cấu hình Backblaze</span>
-            </button>
-          </div>
-          <p className="text-xs sm:text-sm font-medium text-slate-800">
-            Bấm vào để cấu hình server, upload, sửa, xóa
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() =>
-            setLoggedInTab((prev) => (prev === 'backblaze' ? 'library' : 'backblaze'))
-          }
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0"
-        >
-          <Cloud className="w-3.5 h-3.5" />
-          <span>Cấu hình Backblaze</span>
-        </button>
       </div>
 
       {feedback && (
@@ -1337,19 +665,16 @@ export function AdminPanel({
         >
           <div className="flex-1 min-w-[220px]">
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Mật khẩu quản trị mới (4 chữ số, lưu vào data/admin.txt)
+              Mật khẩu quản trị mới (lưu vào data/admin.txt)
             </label>
             <input
               type="password"
-              inputMode="numeric"
-              pattern="[0-9]{4}"
-              minLength={4}
-              maxLength={4}
               value={newAdminPassword}
-              onChange={(e) => setNewAdminPassword(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              placeholder="Nhập đúng 4 chữ số"
+              onChange={(e) => setNewAdminPassword(e.target.value)}
+              placeholder="Ít nhất 6 ký tự"
+              minLength={6}
               required
-              className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600 tracking-widest"
+              className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
             />
           </div>
           <button
@@ -1362,109 +687,32 @@ export function AdminPanel({
         </form>
       )}
 
-      {/* Server URL + Backblaze B2 Connection Settings (Tab: Cấu hình Backblaze) */}
-      {loggedInTab === 'backblaze' ? (
+      {/* Backblaze B2 Connection Settings */}
+      {showB2Config && (
         <form
           onSubmit={handleSaveB2Config}
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-6 space-y-5"
+          className="rounded-2xl border border-slate-200/80 p-6 space-y-4"
         >
-          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-              <Server className="w-3.5 h-3.5 text-sky-600" />
-              <span>Địa chỉ máy chủ TNhac (Server URL)</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="url"
-                value={serverUrlInput}
-                onChange={(e) => setServerUrlInput(e.target.value)}
-                placeholder="http://192.168.1.x:3000 hoặc https://ten-mien.com"
-                className="flex-1 min-w-[220px] px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-              />
-              <button
-                type="button"
-                onClick={() => serverUrlTxtInputRef.current?.click()}
-                disabled={serverConfigTesting}
-                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Cập nhật từ file .txt</span>
-              </button>
-              <input
-                ref={serverUrlTxtInputRef}
-                type="file"
-                accept=".txt,text/plain"
-                onChange={handleImportServerUrlTxt}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={handleSaveServerUrlConfig}
-                disabled={serverConfigTesting}
-                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
-              >
-                {serverConfigTesting ? 'Đang kiểm tra...' : 'Lưu & Kiểm tra Server'}
-              </button>
-            </div>
-            {serverConfigStatus && (
-              <p
-                className={`text-xs font-medium ${
-                  serverConfigStatus.type === 'success' ? 'text-emerald-700' : 'text-red-600'
-                }`}
-              >
-                {serverConfigStatus.text}
-              </p>
-            )}
-          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
                 Kết nối Backblaze B2 Cloud Storage
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tự động lấy từ tệp data/admin.txt khi đăng nhập hoặc chọn tệp .txt / nhập thủ công bên dưới.
+                Tạo App Key trên Backblaze.com (App Keys → Add a New Application Key với quyền Read & Write).
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {!isDirectB2Session && (
-                <button
-                  type="button"
-                  onClick={handleReloadFromServerTxt}
-                  disabled={b2Syncing}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-700 disabled:opacity-50"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>{b2Syncing ? 'Đang nạp...' : 'Lấy từ admin.txt & Cập nhật'}</span>
-                </button>
-              )}
+            {b2Status.configured && (
               <button
                 type="button"
-                onClick={() => adminTxtInputRef.current?.click()}
-                disabled={b2Saving}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
+                onClick={handleTestB2}
+                disabled={b2Testing}
+                className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
               >
-                <FileText className="w-3.5 h-3.5 text-sky-600" />
-                <span>Chọn tệp .txt</span>
+                {b2Testing ? 'Đang kiểm tra...' : 'Kiểm tra kết nối hiện tại'}
               </button>
-              <input
-                ref={adminTxtInputRef}
-                type="file"
-                accept=".txt,text/plain"
-                onChange={handleImportTxtFileLoggedIn}
-                className="hidden"
-              />
-              {b2Status.configured && (
-                <button
-                  type="button"
-                  onClick={handleTestB2}
-                  disabled={b2Testing}
-                  className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
-                >
-                  {b2Testing ? 'Đang kiểm tra...' : 'Kiểm tra kết nối hiện tại'}
-                </button>
-              )}
-            </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1477,9 +725,6 @@ export function AdminPanel({
                 value={keyId}
                 onChange={(e) => setKeyId(e.target.value)}
                 placeholder={b2Status.configured ? b2Status.keyIdMasked : 'Ví dụ: 004a1b2c3d4e5f0000000001'}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
                 className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
@@ -1488,30 +733,17 @@ export function AdminPanel({
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Application Key
               </label>
-              <div className="relative">
-                <input
-                  type={showB2AppKey ? 'text' : 'password'}
-                  value={applicationKey}
-                  onChange={(e) => setApplicationKey(e.target.value)}
-                  placeholder={
-                    b2Status.hasApplicationKey
-                      ? `${b2Status.appKeyMasked || '••••••••'} (đã nhúng sẵn trên máy chủ)`
-                      : 'K004...'
-                  }
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className="w-full pl-3 pr-9 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowB2AppKey((v) => !v)}
-                  aria-label={showB2AppKey ? 'Ẩn Application Key' : 'Hiện Application Key'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
-                >
-                  {showB2AppKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
+              <input
+                type="password"
+                value={applicationKey}
+                onChange={(e) => setApplicationKey(e.target.value)}
+                placeholder={
+                  b2Status.hasApplicationKey
+                    ? `${b2Status.appKeyMasked || '••••••••'} (đã nhúng sẵn trên máy chủ)`
+                    : 'K004...'
+                }
+                className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              />
             </div>
 
             <div>
@@ -1523,9 +755,6 @@ export function AdminPanel({
                 value={bucketName}
                 onChange={(e) => setBucketName(e.target.value)}
                 placeholder="Ví dụ: my-personal-music"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
@@ -1539,9 +768,6 @@ export function AdminPanel({
                 value={bucketId}
                 onChange={(e) => setBucketId(e.target.value)}
                 placeholder="Tự động tra cứu theo Bucket Name"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
                 className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
               />
             </div>
@@ -1557,9 +783,10 @@ export function AdminPanel({
             </button>
           </div>
         </form>
-      ) : (
-        /* Upload & Library Management Grid (Tab: Quản lý kho nhạc) */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      )}
+
+      {/* Upload & Library Management Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Upload Form */}
         <form
           onSubmit={handleUploadTrack}
@@ -1575,232 +802,96 @@ export function AdminPanel({
             </p>
           </div>
 
-          <label
-            onDragOver={(e) => {
-              e.preventDefault();
-              if (!uploading) setIsDragOver(true);
-            }}
-            onDragLeave={() => setIsDragOver(false)}
-            onDrop={handleDropFiles}
-            className={`flex flex-col items-center justify-center gap-1.5 px-4 py-5 rounded-xl border border-dashed cursor-pointer transition-colors text-center ${
-              isDragOver
-                ? 'border-sky-600 bg-sky-50/60'
-                : 'border-slate-300 hover:border-sky-500 hover:bg-sky-50/30'
-            } ${uploading ? 'opacity-60 pointer-events-none' : ''}`}
-          >
+          <label className="flex flex-col items-center justify-center gap-1.5 px-4 py-5 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-center">
             <Upload className="w-5 h-5 text-sky-600" />
             <span className="text-xs font-medium text-slate-700">
-              {uploadQueue.length === 0
-                ? 'Chọn hoặc kéo thả nhiều tệp MP3, FLAC, WAV, OGG, M4A'
-                : `Thêm tệp khác (${uploadQueue.length} tệp đã chọn)`}
+              {uploadFile ? uploadFile.name : 'Chọn tệp MP3, FLAC, WAV, OGG, M4A'}
             </span>
-            <span className="text-[11px] text-slate-400">
-              Hỗ trợ chọn nhiều bài cùng lúc · Tự nhận ID3 & ảnh bìa
-            </span>
+            {uploadFile && (
+              <span className="text-[11px] font-mono text-slate-400">
+                {formatFileSize(uploadFile.size)}
+              </span>
+            )}
             <input
               type="file"
-              multiple
-              disabled={uploading}
               accept=".mp3,.flac,.wav,.ogg,.m4a,.aac,.webm,.opus,audio/*"
-              onChange={(e) => {
-                handleFilesSelect(e.target.files);
-                e.currentTarget.value = '';
-              }}
+              onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
               className="sr-only"
             />
           </label>
 
-          {uploadQueue.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-600">
-                <span className="font-medium tabular-nums">
-                  Hàng đợi: {uploadQueue.length} tệp (
-                  <span className="font-mono">
-                    {formatFileSize(uploadQueue.reduce((sum, item) => sum + item.file.size, 0))}
-                  </span>
-                  )
-                </span>
-                {!uploading && (
-                  <button
-                    type="button"
-                    onClick={handleClearQueue}
-                    className="text-slate-400 hover:text-rose-600 transition-colors"
-                  >
-                    Xóa tất cả
-                  </button>
-                )}
-              </div>
-
-              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-white/80">
-                {uploadQueue.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {item.status === 'uploading' ? (
-                        <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin shrink-0" />
-                      ) : item.status === 'done' ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      ) : item.status === 'error' ? (
-                        <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                      ) : (
-                        <FileAudio className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium text-slate-800">{item.file.name}</p>
-                        <p className="text-[11px] font-mono text-slate-400 truncate">
-                          {formatFileSize(item.file.size)}
-                          {item.status === 'uploading' && ' · Đang tải...'}
-                          {item.status === 'done' && ' · Hoàn tất'}
-                          {item.status === 'error' && (
-                            <span className="text-rose-600 font-sans">
-                              {' '}
-                              · {item.error || 'Lỗi'}
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                    </div>
-
-                    {!uploading && item.status !== 'uploading' && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveQueueItem(item.id)}
-                        aria-label={`Xóa ${item.file.name}`}
-                        className="p-1 text-slate-400 hover:text-rose-600 shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {uploading && uploadProgress && (
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-sky-700 font-medium tabular-nums">
-                    <span>
-                      Đang tải {uploadProgress.current}/{uploadProgress.total} tệp...
-                    </span>
-                    <span className="font-mono">
-                      {Math.round((uploadProgress.current / uploadProgress.total) * 100)}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
-                    <div
-                      className="h-full bg-sky-600 transition-all duration-300"
-                      style={{
-                        width: `${Math.round((uploadProgress.current / uploadProgress.total) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Tên bài hát</label>
+              <input
+                type="text"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+                placeholder="Tự động điền từ tên tệp"
+                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              />
             </div>
-          )}
 
-          {uploadQueue.length <= 1 ? (
-            <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Tên bài hát</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ca sĩ</label>
                 <input
                   type="text"
-                  value={uploadTitle}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                  placeholder="Tự động điền từ tên tệp"
+                  value={uploadArtist}
+                  onChange={(e) => setUploadArtist(e.target.value)}
+                  placeholder="Nghệ sĩ"
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
                 />
               </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Ca sĩ</label>
-                  <input
-                    type="text"
-                    value={uploadArtist}
-                    onChange={(e) => setUploadArtist(e.target.value)}
-                    placeholder="Nghệ sĩ"
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Album</label>
-                  <input
-                    type="text"
-                    value={uploadAlbum}
-                    onChange={(e) => setUploadAlbum(e.target.value)}
-                    placeholder="Tên album"
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                  />
-                </div>
-              </div>
-
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Ảnh bìa URL (để trống để tự nhận cover)
-                </label>
-                <input
-                  type="url"
-                  value={uploadCoverUrl}
-                  onChange={(e) => setUploadCoverUrl(e.target.value)}
-                  placeholder="Tự động lấy từ tệp nhạc hoặc tìm cover"
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Lời bài hát / LRC (tùy chọn)
-                </label>
-                <textarea
-                  rows={3}
-                  value={uploadLyrics}
-                  onChange={(e) => setUploadLyrics(e.target.value)}
-                  placeholder="[00:12.00] Dòng lời đầu tiên..."
-                  className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Khi tải nhiều tệp cùng lúc, mỗi bài hát sẽ tự đọc tên, ca sĩ, lời nhạc (ID3) và tự nhận ảnh bìa riêng.
-              </p>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Album chung (tùy chọn)
-                </label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Album</label>
                 <input
                   type="text"
                   value={uploadAlbum}
                   onChange={(e) => setUploadAlbum(e.target.value)}
-                  placeholder="Để trống để tự nhận theo từng bài"
+                  placeholder="Tên album"
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
                 />
               </div>
             </div>
-          )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Ảnh bìa URL (để trống để tự nhận cover)
+              </label>
+              <input
+                type="url"
+                value={uploadCoverUrl}
+                onChange={(e) => setUploadCoverUrl(e.target.value)}
+                placeholder="Tự động lấy từ tệp nhạc hoặc tìm cover"
+                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Lời bài hát / LRC (tùy chọn)
+              </label>
+              <textarea
+                rows={3}
+                value={uploadLyrics}
+                onChange={(e) => setUploadLyrics(e.target.value)}
+                placeholder="[00:12.00] Dòng lời đầu tiên..."
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              />
+            </div>
+          </div>
 
           <button
             type="submit"
-            disabled={
-              uploading ||
-              !uploadQueue.some((item) => item.status === 'pending' || item.status === 'error')
-            }
+            disabled={uploading || !uploadFile}
             className="w-full py-2.5 px-4 text-sm font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors"
           >
-            {uploading && uploadProgress
-              ? `Đang tải lên (${uploadProgress.current}/${uploadProgress.total})...`
-              : uploading
-                ? 'Đang tải lên...'
-                : uploadQueue.length > 1
-                  ? b2Status.configured
-                    ? `Tải ${uploadQueue.filter((i) => i.status !== 'done').length} tệp lên Backblaze`
-                    : `Tải ${uploadQueue.filter((i) => i.status !== 'done').length} tệp lên kho nhạc`
-                  : b2Status.configured
-                    ? 'Tải lên & Đồng bộ Backblaze'
-                    : 'Tải lên kho nhạc'}
+            {uploading
+              ? 'Đang tải lên...'
+              : b2Status.configured
+                ? 'Tải lên & Đồng bộ Backblaze'
+                : 'Tải lên kho nhạc'}
           </button>
         </form>
 
@@ -1836,22 +927,9 @@ export function AdminPanel({
                       onClick={() => onSelectTrackToPlay(track)}
                       className="min-w-0 flex-1 flex items-center gap-3 text-left"
                     >
-                      <img
-                        src={
-                          isDirectB2Session
-                            ? track.coverUrl && !track.coverUrl.startsWith('/api/')
-                              ? track.coverUrl
-                              : '/src/assets/images/cover_default_vinyl_1796010501924.jpg'
-                            : resolveApiUrl(
-                                track.coverUrl ||
-                                  `/api/tracks/${encodeURIComponent(track.id)}/cover`
-                              )
-                        }
+                      <TrackCoverImage
+                        track={track}
                         alt={track.title}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          e.currentTarget.src = '/src/assets/images/cover_default_vinyl_1796010501924.jpg';
-                        }}
                         className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-50"
                       />
                       <div className="min-w-0 flex-1">
@@ -1913,8 +991,7 @@ export function AdminPanel({
             </div>
           )}
         </div>
-        </div>
-      )}
+      </div>
 
       {/* Edit Track Modal */}
       {editingTrack && (

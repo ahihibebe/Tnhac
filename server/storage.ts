@@ -1,18 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { B2ConfigStatus, OnlineStorageStats, Track } from '../src/types/music.ts';
-import { ensureDataDir, readB2ConfigFromAdminTxt } from './auth.ts';
-import type { B2Credentials } from './b2.ts';
+import type { B2ConfigStatus, Track } from '../src/types/music.ts';
+import { parseAudioTechnicalSpec } from '../src/utils/audioSpec.ts';
+import { ensureDataDir } from './auth.ts';
+import { getB2StorageStats, type B2Credentials } from './b2.ts';
+import { fixMojibakeText } from './metadata.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const TRACKS_FILE = path.resolve(DATA_DIR, 'tracks.json');
 const B2_CONFIG_FILE = path.resolve(DATA_DIR, 'b2-config.json');
 export const LOCAL_AUDIO_DIR = path.resolve(DATA_DIR, 'local_audio');
 export const B2_CACHE_DIR = path.resolve(DATA_DIR, 'b2_cache');
-const MAX_B2_CACHE_BYTES = 250 * 1024 * 1024;
-const DEFAULT_B2_QUOTA_GB = 10;
-const BYTES_PER_GB = 1024 * 1024 * 1024;
 
 interface StoredB2Config {
   keyId: string;
@@ -20,8 +19,6 @@ interface StoredB2Config {
   bucketId: string;
   bucketName: string;
   lastSyncedAt?: string;
-  bucketExtraBytes?: number;
-  quotaGb?: number;
 }
 
 function ensureStorageDirs(): void {
@@ -34,6 +31,47 @@ function ensureStorageDirs(): void {
   }
 }
 
+export function resolveSafeB2CachePath(trackId: string, fileName: string): string {
+  ensureStorageDirs();
+  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const ext = (path.extname(fileName) || '.audio').replace(/[^a-zA-Z0-9.]/g, '');
+  const resolved = path.resolve(B2_CACHE_DIR, `${safeId}${ext}`);
+  if (!resolved.startsWith(B2_CACHE_DIR + path.sep)) {
+    throw new Error('Đường dẫn bộ nhớ đệm không hợp lệ.');
+  }
+  return resolved;
+}
+
+export function getCachedB2AudioPath(trackId: string, fileName: string, expectedSize?: number): string | null {
+  try {
+    const p = resolveSafeB2CachePath(trackId, fileName);
+    if (!fs.existsSync(p)) return null;
+    const stat = fs.statSync(p);
+    if (stat.size <= 0) return null;
+    if (expectedSize && expectedSize > 0 && stat.size !== expectedSize) return null;
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedB2AudioBuffer(trackId: string, fileName: string, buffer: Buffer): string {
+  const target = resolveSafeB2CachePath(trackId, fileName);
+  const tmp = `${target}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, buffer);
+  fs.renameSync(tmp, target);
+  return target;
+}
+
+export function deleteCachedB2AudioFile(trackId: string, fileName: string): void {
+  try {
+    const p = resolveSafeB2CachePath(trackId, fileName);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {
+    // ignore
+  }
+}
+
 export function resolveSafeLocalAudioPath(fileName: string): string {
   ensureStorageDirs();
   const base = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -42,102 +80,6 @@ export function resolveSafeLocalAudioPath(fileName: string): string {
     throw new Error('Đường dẫn tệp âm thanh không hợp lệ.');
   }
   return resolved;
-}
-
-export function resolveSafeB2CachePath(trackId: string): string {
-  ensureStorageDirs();
-  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const resolved = path.resolve(B2_CACHE_DIR, `${safeId}.cache`);
-  if (!resolved.startsWith(B2_CACHE_DIR + path.sep)) {
-    throw new Error('Đường dẫn bộ nhớ đệm không hợp lệ.');
-  }
-  return resolved;
-}
-
-export function getCachedB2AudioFile(
-  trackId: string,
-  expectedSize?: number
-): { path: string; size: number } | null {
-  try {
-    const cachePath = resolveSafeB2CachePath(trackId);
-    if (!fs.existsSync(cachePath)) return null;
-    const stat = fs.statSync(cachePath);
-    if (!stat.isFile() || stat.size <= 0) return null;
-    if (expectedSize && expectedSize > 0 && stat.size !== expectedSize) {
-      return null;
-    }
-    return { path: cachePath, size: stat.size };
-  } catch {
-    return null;
-  }
-}
-
-function pruneB2CacheIfNeeded(): void {
-  try {
-    ensureStorageDirs();
-    const entries = fs
-      .readdirSync(B2_CACHE_DIR)
-      .filter((name) => name.endsWith('.cache'))
-      .map((name) => {
-        const full = path.join(B2_CACHE_DIR, name);
-        const stat = fs.statSync(full);
-        return { full, size: stat.size, mtimeMs: stat.mtimeMs };
-      })
-      .sort((a, b) => a.mtimeMs - b.mtimeMs);
-
-    let total = entries.reduce((sum, item) => sum + item.size, 0);
-    const targetMax = Math.floor(MAX_B2_CACHE_BYTES * 0.85);
-    for (const item of entries) {
-      if (total <= MAX_B2_CACHE_BYTES) break;
-      try {
-        fs.unlinkSync(item.full);
-        total -= item.size;
-      } catch {
-        // Ignore cleanup failure
-      }
-      if (total <= targetMax) break;
-    }
-  } catch {
-    // Ignore cache prune failure
-  }
-}
-
-export function saveB2CacheBuffer(trackId: string, buffer: Buffer): void {
-  try {
-    if (!buffer.byteLength || buffer.byteLength > 50 * 1024 * 1024) return;
-    const cachePath = resolveSafeB2CachePath(trackId);
-    const tmpPath = `${cachePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmpPath, buffer);
-    fs.renameSync(tmpPath, cachePath);
-    pruneB2CacheIfNeeded();
-  } catch {
-    // Ignore cache write errors
-  }
-}
-
-export function finalizeB2CacheTempFile(trackId: string, tempPath: string): void {
-  try {
-    const cachePath = resolveSafeB2CachePath(trackId);
-    fs.renameSync(tempPath, cachePath);
-    pruneB2CacheIfNeeded();
-  } catch {
-    try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    } catch {
-      // Ignore cleanup failure
-    }
-  }
-}
-
-export function deleteCachedB2AudioFile(trackId: string): void {
-  try {
-    const cachePath = resolveSafeB2CachePath(trackId);
-    if (fs.existsSync(cachePath)) {
-      fs.unlinkSync(cachePath);
-    }
-  } catch {
-    // Ignore cleanup errors
-  }
 }
 
 // Synthesizes a clean stereo 44.1kHz PCM WAV ambient chord track for immediate demo playback
@@ -210,61 +152,68 @@ function generateAmbientWavBuffer(params: {
   return buffer;
 }
 
+const DEMO_TRACK_SPECS = [
+  {
+    id: 'demo-suong-mai',
+    title: 'Sương Mai (Acoustic Pad)',
+    artist: 'TTPod Studio',
+    album: 'Phòng Thu Trắng',
+    fileName: 'demo_suong_mai.wav',
+    frequencies: [261.63, 329.63, 392.0, 349.23],
+    durationSec: 18,
+    bpm: 84,
+    lyrics:
+      '[00:00.00] Sương Mai — Acoustic Pad\n[00:03.00] Âm thanh mẫu nền trắng phong cách TTPod\n[00:07.00] Chỉnh ảnh nền và độ trong suốt ở thanh công cụ trên\n[00:12.00] Kết nối Backblaze B2 trong mục Quản trị để đồng bộ nhạc cá nhân',
+  },
+  {
+    id: 'demo-mua-pho-trang',
+    title: 'Mưa Rơi Phố Trắng',
+    artist: 'Lofi Acoustic',
+    album: 'Giai Điệu Mây',
+    fileName: 'demo_mua_pho_trang.wav',
+    frequencies: [220.0, 293.66, 329.63, 246.94],
+    durationSec: 20,
+    bpm: 76,
+    lyrics:
+      '[00:00.00] Mưa Rơi Phố Trắng — Lofi Acoustic\n[00:04.00] Nhịp bass trầm ấm kích hoạt sóng cột TTPod\n[00:09.00] Chuyển đổi giữa Sóng cột, Sóng lượn và Đĩa xoay\n[00:14.00] Hỗ trợ Equalizer 5 băng tần thời gian thực',
+  },
+  {
+    id: 'demo-gio-chieu-ho-tay',
+    title: 'Gió Chiều Hồ Tây',
+    artist: 'Warm Rhodes',
+    album: 'Bản Thu Cá Nhân',
+    fileName: 'demo_gio_chieu_ho_tay.wav',
+    frequencies: [196.0, 246.94, 293.66, 329.63],
+    durationSec: 18,
+    bpm: 92,
+    lyrics:
+      '[00:00.00] Gió Chiều Hồ Tây — Warm Rhodes\n[00:04.50] Giai điệu nhẹ nhàng cho không gian làm việc\n[00:09.50] Tải lên MP3, FLAC, WAV và đồng bộ trên Backblaze.com',
+  },
+];
+
+function ensureDemoAudioFile(demoId: string): void {
+  const spec = DEMO_TRACK_SPECS.find((d) => d.id === demoId);
+  if (!spec) return;
+  const filePath = resolveSafeLocalAudioPath(spec.fileName);
+  if (!fs.existsSync(filePath)) {
+    const wavBuf = generateAmbientWavBuffer({
+      frequencies: spec.frequencies,
+      durationSec: spec.durationSec,
+      bpm: spec.bpm,
+    });
+    fs.writeFileSync(filePath, wavBuf);
+  }
+}
+
 function seedDefaultTracksIfNeeded(): Track[] {
   ensureStorageDirs();
-
-  const demos = [
-    {
-      id: 'demo-suong-mai',
-      title: 'Sương Mai (Acoustic Pad)',
-      artist: 'TTPod Studio',
-      album: 'Phòng Thu Trắng',
-      fileName: 'demo_suong_mai.wav',
-      frequencies: [261.63, 329.63, 392.0, 349.23], // C major progression
-      durationSec: 18,
-      bpm: 84,
-      lyrics:
-        '[00:00.00] Sương Mai — Acoustic Pad\n[00:03.00] Âm thanh mẫu nền trắng phong cách TTPod\n[00:07.00] Chỉnh ảnh nền và độ trong suốt ở thanh công cụ trên\n[00:12.00] Kết nối Backblaze B2 trong mục Quản trị để đồng bộ nhạc cá nhân',
-    },
-    {
-      id: 'demo-mua-pho-trang',
-      title: 'Mưa Rơi Phố Trắng',
-      artist: 'Lofi Acoustic',
-      album: 'Giai Điệu Mây',
-      fileName: 'demo_mua_pho_trang.wav',
-      frequencies: [220.0, 293.66, 329.63, 246.94], // A minor lo-fi progression
-      durationSec: 20,
-      bpm: 76,
-      lyrics:
-        '[00:00.00] Mưa Rơi Phố Trắng — Lofi Acoustic\n[00:04.00] Nhịp bass trầm ấm kích hoạt sóng cột TTPod\n[00:09.00] Chuyển đổi giữa Sóng cột, Sóng lượn và Đĩa xoay\n[00:14.00] Hỗ trợ Equalizer 5 băng tần thời gian thực',
-    },
-    {
-      id: 'demo-gio-chieu-ho-tay',
-      title: 'Gió Chiều Hồ Tây',
-      artist: 'Warm Rhodes',
-      album: 'Bản Thu Cá Nhân',
-      fileName: 'demo_gio_chieu_ho_tay.wav',
-      frequencies: [196.0, 246.94, 293.66, 329.63], // G major warm chords
-      durationSec: 18,
-      bpm: 92,
-      lyrics:
-        '[00:00.00] Gió Chiều Hồ Tây — Warm Rhodes\n[00:04.50] Giai điệu nhẹ nhàng cho không gian làm việc\n[00:09.50] Tải lên MP3, FLAC, WAV và đồng bộ trên Backblaze.com',
-    },
-  ];
 
   const now = new Date().toISOString();
   const seeded: Track[] = [];
 
-  for (const demo of demos) {
+  for (const demo of DEMO_TRACK_SPECS) {
+    ensureDemoAudioFile(demo.id);
     const filePath = resolveSafeLocalAudioPath(demo.fileName);
-    if (!fs.existsSync(filePath)) {
-      const wavBuf = generateAmbientWavBuffer({
-        frequencies: demo.frequencies,
-        durationSec: demo.durationSec,
-        bpm: demo.bpm,
-      });
-      fs.writeFileSync(filePath, wavBuf);
-    }
     const stats = fs.statSync(filePath);
     seeded.push({
       id: demo.id,
@@ -295,7 +244,47 @@ export function loadTracks(): Track[] {
     const raw = fs.readFileSync(TRACKS_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Track[];
     if (!Array.isArray(parsed)) return seedDefaultTracksIfNeeded();
-    return parsed;
+    return parsed.map((t) => {
+      if (t.source === 'local' && t.id.startsWith('demo-')) {
+        ensureDemoAudioFile(t.id);
+      }
+      let nextTrack: Track = {
+        ...t,
+        title: fixMojibakeText(t.title) || t.title,
+        artist: fixMojibakeText(t.artist) || t.artist,
+        album: fixMojibakeText(t.album) || t.album,
+      };
+      if (!nextTrack.sampleRate || !nextTrack.bitDepth) {
+        try {
+          const audioPath =
+            nextTrack.source === 'local'
+              ? resolveSafeLocalAudioPath(nextTrack.fileName)
+              : getCachedB2AudioPath(nextTrack.id, nextTrack.fileName, nextTrack.fileSize);
+          if (audioPath && fs.existsSync(audioPath)) {
+            const fd = fs.openSync(audioPath, 'r');
+            const buf = Buffer.alloc(65536);
+            const bytesRead = fs.readSync(fd, buf, 0, 65536, 0);
+            fs.closeSync(fd);
+            const spec = parseAudioTechnicalSpec(
+              new Uint8Array(buf.buffer, buf.byteOffset, bytesRead),
+              nextTrack.fileName,
+              nextTrack.fileSize,
+              nextTrack.duration
+            );
+            nextTrack = {
+              ...nextTrack,
+              sampleRate: nextTrack.sampleRate || spec.sampleRate,
+              bitDepth: nextTrack.bitDepth || spec.bitDepth,
+              bitrateKbps: nextTrack.bitrateKbps || spec.bitrateKbps,
+              isLossless: nextTrack.isLossless !== undefined ? nextTrack.isLossless : spec.isLossless,
+            };
+          }
+        } catch {
+          // Non-fatal header probe error
+        }
+      }
+      return nextTrack;
+    });
   } catch {
     return seedDefaultTracksIfNeeded();
   }
@@ -356,25 +345,18 @@ export function getActiveB2Credentials(): {
   const envBucketId = process.env.B2_BUCKET_ID?.trim() || '';
   const envBucketName = process.env.B2_BUCKET_NAME?.trim() || '';
 
-  const adminTxtB2 = readB2ConfigFromAdminTxt();
   const saved = getStoredB2Config();
-
-  const hasAdminTxtCreds = Boolean(adminTxtB2.keyId && adminTxtB2.applicationKey);
   const hasSavedCreds = Boolean(saved?.keyId && saved?.applicationKey);
+  const hasEnvCreds = Boolean(envKeyId && envAppKey);
 
-  const keyId = adminTxtB2.keyId || saved?.keyId || envKeyId || '';
-  const applicationKey = adminTxtB2.applicationKey || saved?.applicationKey || envAppKey || '';
-
-  // Avoid reusing bucket metadata from an unrelated prior keyId
-  const savedMatchesKey = Boolean(saved && saved.keyId && saved.keyId === keyId);
-  const bucketId =
-    adminTxtB2.bucketId ||
-    (savedMatchesKey ? saved?.bucketId || '' : '') ||
-    (!hasAdminTxtCreds && !hasSavedCreds ? envBucketId : '');
-  const bucketName =
-    adminTxtB2.bucketName ||
-    (savedMatchesKey ? saved?.bucketName || '' : '') ||
-    (!hasAdminTxtCreds && !hasSavedCreds ? envBucketName : '');
+  const keyId = hasSavedCreds ? saved!.keyId : envKeyId || saved?.keyId || '';
+  const applicationKey = hasSavedCreds ? saved!.applicationKey : envAppKey || saved?.applicationKey || '';
+  const bucketId = hasSavedCreds
+    ? saved!.bucketId || envBucketId
+    : envBucketId || saved?.bucketId || '';
+  const bucketName = hasSavedCreds
+    ? saved!.bucketName || envBucketName
+    : envBucketName || saved?.bucketName || '';
 
   const hasApplicationKey = Boolean(applicationKey);
   const appKeyMasked =
@@ -384,14 +366,11 @@ export function getActiveB2Credentials(): {
         ? '••••••••'
         : '';
 
-  const source: 'env' | 'saved' | 'none' =
-    hasAdminTxtCreds || hasSavedCreds
-      ? 'saved'
-      : envKeyId && envAppKey
-        ? 'env'
-        : hasApplicationKey
-          ? 'env'
-          : 'none';
+  const source: 'env' | 'saved' | 'none' = hasSavedCreds
+    ? 'saved'
+    : hasEnvCreds
+      ? 'env'
+      : 'none';
 
   if (keyId && applicationKey) {
     return {
@@ -417,76 +396,10 @@ export function getActiveB2Credentials(): {
   };
 }
 
-export function getOnlineStorageStats(tracksList?: Track[]): OnlineStorageStats {
-  const tracks = tracksList ?? loadTracks();
-  const { creds } = getActiveB2Credentials();
-  const adminTxtB2 = readB2ConfigFromAdminTxt();
-  const saved = getStoredB2Config();
-
-  const b2TracksBytes = tracks
-    .filter((t) => t.source === 'b2')
-    .reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
-  const localTracksBytes = tracks
-    .filter((t) => t.source !== 'b2')
-    .reduce((sum, t) => sum + (Number(t.fileSize) || 0), 0);
-
-  if (creds) {
-    const savedMatchesKey = Boolean(saved && saved.keyId && saved.keyId === creds.keyId);
-    const envQuotaRaw = Number(process.env.B2_QUOTA_GB);
-    const envQuotaGb = Number.isFinite(envQuotaRaw) && envQuotaRaw > 0 ? envQuotaRaw : undefined;
-    const quotaGb =
-      adminTxtB2.quotaGb ||
-      (savedMatchesKey ? saved?.quotaGb : undefined) ||
-      envQuotaGb ||
-      DEFAULT_B2_QUOTA_GB;
-
-    const totalBytes = Math.round(quotaGb * BYTES_PER_GB);
-    const extraBytes =
-      savedMatchesKey && typeof saved?.bucketExtraBytes === 'number' && saved.bucketExtraBytes > 0
-        ? saved.bucketExtraBytes
-        : 0;
-    const usedBytes = b2TracksBytes + extraBytes + localTracksBytes;
-    const remainingBytes = Math.max(0, totalBytes - usedBytes);
-
-    return {
-      totalBytes,
-      usedBytes,
-      remainingBytes,
-      quotaGb,
-      source: 'b2',
-    };
-  }
-
-  try {
-    ensureStorageDirs();
-    const stats = fs.statfsSync(LOCAL_AUDIO_DIR);
-    const totalBytes = stats.blocks * stats.bsize;
-    const remainingBytes = stats.bavail * stats.bsize;
-    const usedBytes = Math.max(0, totalBytes - remainingBytes);
-    return {
-      totalBytes,
-      usedBytes,
-      remainingBytes,
-      quotaGb: Number((totalBytes / BYTES_PER_GB).toFixed(2)),
-      source: 'local',
-    };
-  } catch {
-    const totalBytes = DEFAULT_B2_QUOTA_GB * BYTES_PER_GB;
-    const usedBytes = localTracksBytes;
-    return {
-      totalBytes,
-      usedBytes,
-      remainingBytes: Math.max(0, totalBytes - usedBytes),
-      quotaGb: DEFAULT_B2_QUOTA_GB,
-      source: 'local',
-    };
-  }
-}
-
-export function getPublicB2Status(tracksList?: Track[]): B2ConfigStatus {
+export function getPublicB2Status(): B2ConfigStatus {
   const { creds, source, lastSyncedAt, hasApplicationKey, appKeyMasked } =
     getActiveB2Credentials();
-  const storage = getOnlineStorageStats(tracksList);
+  const tracks = loadTracks();
 
   if (!creds) {
     return {
@@ -498,7 +411,7 @@ export function getPublicB2Status(tracksList?: Track[]): B2ConfigStatus {
       bucketId: '',
       source,
       lastSyncedAt,
-      storage,
+      storage: getB2StorageStats(tracks, ''),
     };
   }
 
@@ -516,31 +429,22 @@ export function getPublicB2Status(tracksList?: Track[]): B2ConfigStatus {
     bucketId: creds.bucketId,
     source,
     lastSyncedAt,
-    storage,
+    storage: getB2StorageStats(tracks, creds.bucketName),
   };
 }
 
-export function updateB2LastSyncedAt(resolved?: {
-  keyId?: string;
-  bucketId?: string;
-  bucketName?: string;
-  bucketExtraBytes?: number;
-}): void {
+export function updateB2LastSyncedAt(): void {
   const existing = getStoredB2Config();
-  const nextKeyId = resolved?.keyId || existing?.keyId || '';
-  const keepExisting = Boolean(existing && (!nextKeyId || existing.keyId === nextKeyId));
-  saveStoredB2Config({
-    keyId: nextKeyId,
-    applicationKey: keepExisting ? existing?.applicationKey || '' : '',
-    bucketId: resolved?.bucketId || (keepExisting ? existing?.bucketId || '' : ''),
-    bucketName: resolved?.bucketName || (keepExisting ? existing?.bucketName || '' : ''),
-    lastSyncedAt: new Date().toISOString(),
-    bucketExtraBytes:
-      typeof resolved?.bucketExtraBytes === 'number'
-        ? Math.max(0, resolved.bucketExtraBytes)
-        : keepExisting
-          ? existing?.bucketExtraBytes
-          : undefined,
-    quotaGb: keepExisting ? existing?.quotaGb : undefined,
-  });
+  if (existing) {
+    existing.lastSyncedAt = new Date().toISOString();
+    saveStoredB2Config(existing);
+  } else {
+    saveStoredB2Config({
+      keyId: '',
+      applicationKey: '',
+      bucketId: '',
+      bucketName: '',
+      lastSyncedAt: new Date().toISOString(),
+    });
+  }
 }

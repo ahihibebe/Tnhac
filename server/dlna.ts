@@ -1,51 +1,57 @@
 import dgram from 'node:dgram';
-import net from 'node:net';
 import os from 'node:os';
 
 export interface DlnaDevice {
   id: string;
-  friendlyName: string;
+  name: string;
   manufacturer?: string;
   modelName?: string;
-  locationUrl: string;
-  host: string;
-  avTransportControlUrl: string;
+  controlUrl: string;
   renderingControlUrl?: string;
+  location: string;
+  ip?: string;
 }
 
-function isPrivateLanIpv4(ip: string): boolean {
-  if (net.isIPv4(ip) === false) return false;
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
-  if (parts[0] === 10) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
+function isPrivateLanHostname(hostname: string): boolean {
+  const clean = hostname.replace(/^\[|\]$/g, '');
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(clean);
+  if (m172) {
+    const second = Number(m172[1]);
+    return second >= 16 && second <= 31;
+  }
   return false;
 }
 
-export function assertSafeLanDlnaUrl(rawUrl: string): URL {
-  const parsed = new URL(rawUrl.trim());
+function validateSafeDlnaUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
   if (parsed.protocol !== 'http:') {
-    throw new Error('Chỉ hỗ trợ giao thức HTTP nội bộ cho thiết bị DLNA/UPnP.');
+    throw new Error('Chỉ hỗ trợ thiết bị DLNA qua HTTP nội bộ.');
   }
-  const host = parsed.hostname;
-  if (!isPrivateLanIpv4(host)) {
-    throw new Error('Địa chỉ DLNA/UPnP phải là IP mạng LAN nội bộ (192.168.x.x / 10.x.x.x / 172.16-31.x.x).');
+  if (!isPrivateLanHostname(parsed.hostname)) {
+    throw new Error('Địa chỉ thiết bị DLNA phải nằm trong mạng Wi-Fi / LAN nội bộ.');
   }
   return parsed;
 }
 
-export function getLocalLanIpv4(): string | null {
-  const ifaces = os.networkInterfaces();
-  for (const entries of Object.values(ifaces)) {
+export function getLanIpv4Addresses(): string[] {
+  const nets = os.networkInterfaces();
+  const ips: string[] = [];
+  for (const entries of Object.values(nets)) {
     if (!entries) continue;
-    for (const entry of entries) {
-      if (entry.family === 'IPv4' && !entry.internal && isPrivateLanIpv4(entry.address)) {
-        return entry.address;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal) {
+        ips.push(info.address);
       }
     }
   }
-  return null;
+  // Prefer 192.168.x.x first
+  return ips.sort((a, b) => {
+    const scoreA = a.startsWith('192.168.') ? 0 : a.startsWith('10.') ? 1 : 2;
+    const scoreB = b.startsWith('192.168.') ? 0 : b.startsWith('10.') ? 1 : 2;
+    return scoreA - scoreB;
+  });
 }
 
 function escapeXml(str: string): string {
@@ -57,204 +63,155 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-    .trim();
-}
-
 function extractXmlTag(xml: string, tag: string): string {
-  const regex = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tag}[^>]*>([\\s\\S]*?)</(?:[a-zA-Z0-9_-]+:)?${tag}>`, 'i');
-  const match = regex.exec(xml);
-  return match ? decodeXmlEntities(match[1]) : '';
+  const re = new RegExp(`<(?:[\\w-]+:)?${tag}[^>]*>([\\s\\S]*?)<\\/(?:[\\w-]+:)?${tag}>`, 'i');
+  const m = re.exec(xml);
+  return m?.[1]?.trim() || '';
 }
 
-function extractServiceControlUrl(xml: string, serviceTypeKeyword: string, baseUrl: string): string {
-  const serviceRegex = /<service[^>]*>([\s\S]*?)<\/service>/gi;
+function resolveServiceControlUrl(xml: string, baseUrl: URL, serviceFragment: string): string {
+  const serviceRegex = /<service>([\s\S]*?)<\/service>/gi;
   let match: RegExpExecArray | null;
   while ((match = serviceRegex.exec(xml)) !== null) {
     const block = match[1];
-    const serviceType = extractXmlTag(block, 'serviceType');
-    if (serviceType.toLowerCase().includes(serviceTypeKeyword.toLowerCase())) {
-      const controlPath = extractXmlTag(block, 'controlURL');
-      if (controlPath) {
-        try {
-          return new URL(controlPath, baseUrl).toString();
-        } catch {
-          return '';
-        }
+    if (block.toLowerCase().includes(serviceFragment.toLowerCase())) {
+      const control = extractXmlTag(block, 'controlURL');
+      if (control) {
+        return new URL(control, baseUrl).toString();
       }
     }
   }
   return '';
 }
 
-export async function probeDlnaDeviceByLocation(locationUrl: string): Promise<DlnaDevice | null> {
-  let safeUrl: URL;
+async function fetchDeviceDescription(location: string): Promise<DlnaDevice | null> {
   try {
-    safeUrl = assertSafeLanDlnaUrl(locationUrl);
-  } catch {
-    return null;
-  }
-
-  try {
-    const res = await fetch(safeUrl.toString(), {
+    const safeLoc = validateSafeDlnaUrl(location);
+    const res = await fetch(safeLoc.toString(), {
       method: 'GET',
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(2200),
     });
     if (!res.ok) return null;
     const xml = await res.text();
-    const urlBase = extractXmlTag(xml, 'URLBase') || `${safeUrl.protocol}//${safeUrl.host}`;
-    const avTransportControlUrl = extractServiceControlUrl(xml, 'AVTransport', urlBase);
-    if (!avTransportControlUrl) return null;
+    const controlUrl = resolveServiceControlUrl(xml, safeLoc, 'AVTransport');
+    if (!controlUrl) return null;
 
-    // Verify control URL is also on LAN
-    assertSafeLanDlnaUrl(avTransportControlUrl);
-
-    const renderingControlUrl = extractServiceControlUrl(xml, 'RenderingControl', urlBase) || undefined;
-    if (renderingControlUrl) {
-      assertSafeLanDlnaUrl(renderingControlUrl);
-    }
-
-    const friendlyName =
-      extractXmlTag(xml, 'friendlyName') || `DLNA Renderer (${safeUrl.hostname})`;
+    const renderingControlUrl = resolveServiceControlUrl(xml, safeLoc, 'RenderingControl') || undefined;
+    const name = extractXmlTag(xml, 'friendlyName') || `Thiết bị DLNA (${safeLoc.hostname})`;
     const manufacturer = extractXmlTag(xml, 'manufacturer') || undefined;
     const modelName = extractXmlTag(xml, 'modelName') || undefined;
+    const udn = extractXmlTag(xml, 'UDN') || controlUrl;
 
     return {
-      id: `${safeUrl.host}:${avTransportControlUrl}`,
-      friendlyName,
+      id: udn,
+      name,
       manufacturer,
       modelName,
-      locationUrl: safeUrl.toString(),
-      host: safeUrl.hostname,
-      avTransportControlUrl,
+      controlUrl,
       renderingControlUrl,
+      location: safeLoc.toString(),
+      ip: safeLoc.hostname,
     };
   } catch {
     return null;
   }
 }
 
-export async function probeDlnaFromHostOrUrl(input: string): Promise<DlnaDevice | null> {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-
-  if (/^https?:\/\//i.test(trimmed)) {
-    return probeDlnaDeviceByLocation(trimmed);
-  }
-
-  // User entered IP or IP:port
-  const normalizedHost = trimmed.replace(/\/+$/, '');
-  const hasPort = /:\d+$/.test(normalizedHost);
-  const candidates = hasPort
-    ? [
-        `http://${normalizedHost}/description.xml`,
-        `http://${normalizedHost}/dmr/description.xml`,
-        `http://${normalizedHost}/DeviceDescription.xml`,
-        `http://${normalizedHost}/`,
-      ]
-    : [
-        `http://${normalizedHost}:49152/description.xml`,
-        `http://${normalizedHost}:8200/rootDesc.xml`,
-        `http://${normalizedHost}:1400/xml/device_description.xml`,
-        `http://${normalizedHost}:9197/dmr`,
-        `http://${normalizedHost}:38400/description.xml`,
-        `http://${normalizedHost}:8060/`,
-      ];
-
-  for (const url of candidates) {
-    const dev = await probeDlnaDeviceByLocation(url);
-    if (dev) return dev;
-  }
-  return null;
-}
-
-export async function discoverDlnaDevices(timeoutMs = 2000): Promise<DlnaDevice[]> {
+export async function discoverDlnaDevices(timeoutMs = 2800): Promise<DlnaDevice[]> {
   const locations = new Set<string>();
+  const targets = [
+    'urn:schemas-upnp-org:service:AVTransport:1',
+    'urn:schemas-upnp-org:device:MediaRenderer:1',
+    'ssdp:all',
+  ];
 
   await new Promise<void>((resolve) => {
-    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let socket: dgram.Socket;
+    try {
+      socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    } catch {
+      resolve();
+      return;
+    }
+
     let closed = false;
-    const finish = () => {
+    const done = () => {
       if (closed) return;
       closed = true;
       try {
         socket.close();
       } catch {
-        // Ignore close error
+        // ignore
       }
       resolve();
     };
 
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(done, Math.min(Math.max(timeoutMs, 1000), 6000));
 
     socket.on('error', () => {
       clearTimeout(timer);
-      finish();
+      done();
     });
 
     socket.on('message', (msg) => {
       const text = msg.toString('utf8');
-      const match = /^LOCATION:\s*(.+)$/im.exec(text);
-      if (match && match[1]) {
-        locations.add(match[1].trim());
+      const locMatch = /^LOCATION:\s*(.+)$/im.exec(text);
+      if (locMatch?.[1]) {
+        const loc = locMatch[1].trim();
+        if (loc.startsWith('http://')) {
+          locations.add(loc);
+        }
       }
     });
 
     socket.bind(0, () => {
-      const searchTargets = [
-        'urn:schemas-upnp-org:service:AVTransport:1',
-        'urn:schemas-upnp-org:device:MediaRenderer:1',
-      ];
-      for (const st of searchTargets) {
-        const packet = Buffer.from(
-          [
-            'M-SEARCH * HTTP/1.1',
-            'HOST: 239.255.255.250:1900',
-            'MAN: "ssdp:discover"',
-            'MX: 2',
-            `ST: ${st}`,
-            '',
-            '',
-          ].join('\r\n'),
-          'utf8'
-        );
-        socket.send(packet, 0, packet.length, 1900, '239.255.255.250', () => {});
+      try {
+        socket.setBroadcast(true);
+        for (const st of targets) {
+          const payload = Buffer.from(
+            [
+              'M-SEARCH * HTTP/1.1',
+              'HOST: 239.255.255.250:1900',
+              'MAN: "ssdp:discover"',
+              'MX: 2',
+              `ST: ${st}`,
+              '',
+              '',
+            ].join('\r\n'),
+            'utf8'
+          );
+          socket.send(payload, 0, payload.length, 1900, '239.255.255.250');
+        }
+      } catch {
+        clearTimeout(timer);
+        done();
       }
     });
   });
 
-  const settled = await Promise.all(
-    Array.from(locations).map((loc) => probeDlnaDeviceByLocation(loc))
-  );
-
-  const byId = new Map<string, DlnaDevice>();
-  for (const dev of settled) {
-    if (dev && !byId.has(dev.id)) {
-      byId.set(dev.id, dev);
+  const resolved = await Promise.all(Array.from(locations).map((loc) => fetchDeviceDescription(loc)));
+  const uniqueByControl = new Map<string, DlnaDevice>();
+  for (const dev of resolved) {
+    if (dev && !uniqueByControl.has(dev.controlUrl)) {
+      uniqueByControl.set(dev.controlUrl, dev);
     }
   }
-  return Array.from(byId.values());
+  return Array.from(uniqueByControl.values());
 }
 
-async function sendUpnpSoapAction(params: {
-  controlUrl: string;
-  serviceUrn: string;
-  action: string;
-  bodyXml: string;
-}): Promise<void> {
-  const safeUrl = assertSafeLanDlnaUrl(params.controlUrl);
+async function sendSoapAction(
+  controlUrl: string,
+  serviceType: string,
+  action: string,
+  bodyXml: string
+): Promise<void> {
+  const safeUrl = validateSafeDlnaUrl(controlUrl);
   const envelope = `<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
   <s:Body>
-    <u:${params.action} xmlns:u="${params.serviceUrn}">
-      ${params.bodyXml}
-    </u:${params.action}>
+    <u:${action} xmlns:u="${serviceType}">
+      ${bodyXml}
+    </u:${action}>
   </s:Body>
 </s:Envelope>`;
 
@@ -262,92 +219,109 @@ async function sendUpnpSoapAction(params: {
     method: 'POST',
     headers: {
       'Content-Type': 'text/xml; charset="utf-8"',
-      SOAPACTION: `"${params.serviceUrn}#${params.action}"`,
+      SOAPACTION: `"${serviceType}#${action}"`,
     },
     body: envelope,
     signal: AbortSignal.timeout(5000),
   });
 
   if (!res.ok) {
-    const errBody = await res.text().catch(() => '');
-    throw new Error(`Thiết bị DLNA phản hồi lỗi (${res.status}): ${errBody.slice(0, 180)}`);
+    const text = await res.text().catch(() => '');
+    throw new Error(`Thiết bị DLNA từ chối lệnh ${action} (${res.status}): ${text.slice(0, 140)}`);
   }
 }
 
-export async function dlnaSetUriAndPlay(params: {
-  avTransportControlUrl: string;
-  audioUrl: string;
+export async function castToDlnaDevice(params: {
+  controlUrl: string;
+  streamUrl: string;
   title: string;
   artist: string;
   album?: string;
   coverUrl?: string;
   mimeType?: string;
 }): Promise<void> {
+  const serviceType = 'urn:schemas-upnp-org:service:AVTransport:1';
   const mime = params.mimeType || 'audio/mpeg';
   const didl = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">
-  <item id="tnhac-0" parentID="-1" restricted="1">
+  <item id="0" parentID="-1" restricted="1">
     <dc:title>${escapeXml(params.title || 'TNhac Audio')}</dc:title>
+    <dc:creator>${escapeXml(params.artist || 'TNhac')}</dc:creator>
     <upnp:artist>${escapeXml(params.artist || 'TNhac')}</upnp:artist>
-    <upnp:album>${escapeXml(params.album || 'TNhac')}</upnp:album>
+    ${params.album ? `<upnp:album>${escapeXml(params.album)}</upnp:album>` : ''}
     ${params.coverUrl ? `<upnp:albumArtURI>${escapeXml(params.coverUrl)}</upnp:albumArtURI>` : ''}
     <upnp:class>object.item.audioItem.musicTrack</upnp:class>
-    <res protocolInfo="http-get:*:${escapeXml(mime)}:*">${escapeXml(params.audioUrl)}</res>
+    <res protocolInfo="http-get:*:${escapeXml(mime)}:*">${escapeXml(params.streamUrl)}</res>
   </item>
 </DIDL-Lite>`;
 
-  await sendUpnpSoapAction({
-    controlUrl: params.avTransportControlUrl,
-    serviceUrn: 'urn:schemas-upnp-org:service:AVTransport:1',
-    action: 'SetAVTransportURI',
-    bodyXml: `<InstanceID>0</InstanceID>
-      <CurrentURI>${escapeXml(params.audioUrl)}</CurrentURI>
-      <CurrentURIMetaData>${escapeXml(didl)}</CurrentURIMetaData>`,
-  });
+  await sendSoapAction(
+    params.controlUrl,
+    serviceType,
+    'SetAVTransportURI',
+    `<InstanceID>0</InstanceID>
+     <CurrentURI>${escapeXml(params.streamUrl)}</CurrentURI>
+     <CurrentURIMetaData>${escapeXml(didl)}</CurrentURIMetaData>`
+  );
 
-  await sendUpnpSoapAction({
-    controlUrl: params.avTransportControlUrl,
-    serviceUrn: 'urn:schemas-upnp-org:service:AVTransport:1',
-    action: 'Play',
-    bodyXml: `<InstanceID>0</InstanceID><Speed>1</Speed>`,
-  });
+  await sendSoapAction(
+    params.controlUrl,
+    serviceType,
+    'Play',
+    `<InstanceID>0</InstanceID><Speed>1</Speed>`
+  );
 }
 
-export async function dlnaPlay(avTransportControlUrl: string): Promise<void> {
-  await sendUpnpSoapAction({
-    controlUrl: avTransportControlUrl,
-    serviceUrn: 'urn:schemas-upnp-org:service:AVTransport:1',
-    action: 'Play',
-    bodyXml: `<InstanceID>0</InstanceID><Speed>1</Speed>`,
-  });
+function formatDlnaTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export async function dlnaPause(avTransportControlUrl: string): Promise<void> {
-  await sendUpnpSoapAction({
-    controlUrl: avTransportControlUrl,
-    serviceUrn: 'urn:schemas-upnp-org:service:AVTransport:1',
-    action: 'Pause',
-    bodyXml: `<InstanceID>0</InstanceID>`,
-  });
-}
+export async function controlDlnaDevice(params: {
+  controlUrl: string;
+  renderingControlUrl?: string;
+  action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume';
+  seekSec?: number;
+  volume?: number;
+}): Promise<void> {
+  const avService = 'urn:schemas-upnp-org:service:AVTransport:1';
+  const rcService = 'urn:schemas-upnp-org:service:RenderingControl:1';
 
-export async function dlnaStop(avTransportControlUrl: string): Promise<void> {
-  await sendUpnpSoapAction({
-    controlUrl: avTransportControlUrl,
-    serviceUrn: 'urn:schemas-upnp-org:service:AVTransport:1',
-    action: 'Stop',
-    bodyXml: `<InstanceID>0</InstanceID>`,
-  });
-}
-
-export async function dlnaSetVolume(
-  renderingControlUrl: string,
-  volumePercent: number
-): Promise<void> {
-  const clamped = Math.max(0, Math.min(100, Math.round(volumePercent)));
-  await sendUpnpSoapAction({
-    controlUrl: renderingControlUrl,
-    serviceUrn: 'urn:schemas-upnp-org:service:RenderingControl:1',
-    action: 'SetVolume',
-    bodyXml: `<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>${clamped}</DesiredVolume>`,
-  });
+  switch (params.action) {
+    case 'pause':
+      await sendSoapAction(params.controlUrl, avService, 'Pause', `<InstanceID>0</InstanceID>`);
+      return;
+    case 'resume':
+      await sendSoapAction(
+        params.controlUrl,
+        avService,
+        'Play',
+        `<InstanceID>0</InstanceID><Speed>1</Speed>`
+      );
+      return;
+    case 'stop':
+      await sendSoapAction(params.controlUrl, avService, 'Stop', `<InstanceID>0</InstanceID>`);
+      return;
+    case 'seek':
+      await sendSoapAction(
+        params.controlUrl,
+        avService,
+        'Seek',
+        `<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatDlnaTime(params.seekSec || 0)}</Target>`
+      );
+      return;
+    case 'volume': {
+      const targetUrl = params.renderingControlUrl || params.controlUrl.replace(/AVTransport/i, 'RenderingControl');
+      const vol = Math.max(0, Math.min(100, Math.round(params.volume ?? 70)));
+      await sendSoapAction(
+        targetUrl,
+        rcService,
+        'SetVolume',
+        `<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>${vol}</DesiredVolume>`
+      );
+      return;
+    }
+  }
 }

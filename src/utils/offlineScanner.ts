@@ -1,264 +1,153 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { Track } from '../types/music';
+import { isCapacitorNative } from './api';
+import { parseAudioTechnicalSpec } from './audioSpec';
 
 const AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
-const IGNORED_DIRS = new Set(['android', '.thumbnails', '.trash', '.git', 'node_modules']);
-
 const OFFLINE_IDB_NAME = 'tnhac_offline_cache_v1';
-const OFFLINE_IDB_FILES_STORE = 'files';
-const OFFLINE_IDB_HANDLES_STORE = 'handles';
-const LAST_DIR_HANDLE_KEY = 'lastDirectory';
+const OFFLINE_IDB_STORE = 'tracks';
 
-export type OfflineScanProgressCallback = (
-  batchTracks: Track[],
-  info: { totalFound: number; latestTitle: string }
-) => void;
-
-interface NativeOfflineTrackItem {
+export interface NativeDlnaDevice {
   id: string;
-  title?: string;
-  artist?: string;
-  album?: string;
-  duration?: number;
-  format?: string;
-  fileName: string;
-  fileSize?: number;
-  filePath?: string;
-  contentUri?: string;
-  streamUrl?: string;
-  coverUrl?: string;
-  coverUri?: string;
-  folderName?: string;
-  createdAt?: number;
-}
-
-export interface NativeProxyInfo {
-  port: number;
-  token: string;
-  baseUrl: string;
-  lanIp?: string;
-  lanBaseUrl?: string;
-  deviceName?: string;
-}
-
-export interface DlnaDeviceNative {
-  id: string;
-  friendlyName: string;
+  name: string;
   manufacturer?: string;
   modelName?: string;
-  locationUrl: string;
-  host: string;
-  avTransportControlUrl: string;
+  controlUrl: string;
   renderingControlUrl?: string;
+  location: string;
+  ip?: string;
 }
 
-interface ScanProgressEvent {
-  tracks?: NativeOfflineTrackItem[];
-  totalFound?: number;
-  port?: number;
-  token?: string;
+export interface NativeLanSyncRoomInfo {
+  roomCode: string;
+  hostName: string;
+  hostUrl: string;
+  peerCount?: number;
+  discoveredAt?: number;
 }
 
-interface OfflineMusicPluginInterface {
-  getServerInfo(): Promise<NativeProxyInfo>;
-  openCastSettings(): Promise<{ opened?: boolean }>;
-  discoverDlnaDevices(): Promise<{ devices?: DlnaDeviceNative[] }>;
-  probeDlnaDevice(options: { address: string }): Promise<{ device?: DlnaDeviceNative }>;
-  dlnaPlayMedia(options: {
-    avTransportControlUrl: string;
-    audioUrl: string;
+export interface NativeLanSyncPollResult {
+  roomCode: string;
+  hostName?: string;
+  peers: Array<{ clientId: string; name: string; role: 'host' | 'guest' }>;
+  events: Array<{
+    seq: number;
+    type: string;
+    payload: Record<string, unknown>;
+  }>;
+}
+
+export interface OfflineScanProgress {
+  phase: 'discovering' | 'scanning' | 'saving' | 'done';
+  folderName: string;
+  scanned: number;
+  total: number;
+  currentFileName?: string;
+  addedTracks: Track[];
+}
+
+interface NativeTrackRaw {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  format: string;
+  fileName: string;
+  fileSize: number;
+  localObjectUrl: string;
+  lanStreamUrl?: string;
+  coverUrl?: string;
+  lanCoverUrl?: string;
+  mimeType?: string;
+  sampleRate?: number;
+  bitDepth?: number;
+  bitrateKbps?: number;
+  isLossless?: boolean;
+}
+
+interface NativeOfflineMusicPlugin {
+  addListener?: (
+    eventName: 'offlineScanProgress',
+    cb: (data: {
+      scanned?: number;
+      total?: number;
+      folderName?: string;
+      currentFileName?: string;
+      batchTracks?: NativeTrackRaw[];
+    }) => void
+  ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
+  scanOfflineMusic(): Promise<{
+    tracks: NativeTrackRaw[];
+    folderName: string;
+    needsPermission?: boolean;
+    message?: string;
+  }>;
+  pickFolderAndScan(): Promise<{
+    tracks: NativeTrackRaw[];
+    folderName: string;
+    canceled?: boolean;
+  }>;
+  getServerInfo?(): Promise<{
+    port: number;
+    lanIp: string;
+    baseUrl: string;
+    lanBaseUrl: string;
+    deviceName?: string;
+  }>;
+  discoverDlnaDevices?(opts?: { timeoutMs?: number }): Promise<{ devices: NativeDlnaDevice[] }>;
+  castToDlnaDevice?(opts: {
+    controlUrl: string;
+    renderingControlUrl?: string;
+    streamUrl: string;
     title: string;
     artist: string;
     album?: string;
     coverUrl?: string;
     mimeType?: string;
-  }): Promise<{ ok?: boolean }>;
-  dlnaControl(options: {
-    action: 'play' | 'pause' | 'stop' | 'setVolume';
-    avTransportControlUrl?: string;
+  }): Promise<{ ok: boolean; message?: string }>;
+  dlnaControl?(opts: {
+    controlUrl: string;
     renderingControlUrl?: string;
+    action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume';
+    seekSec?: number;
     volume?: number;
-  }): Promise<{ ok?: boolean }>;
-  pickAndScanFolder(): Promise<{
-    tracks: NativeOfflineTrackItem[];
-    totalCount?: number;
-    folderName?: string;
-    port?: number;
-    token?: string;
+  }): Promise<{ ok: boolean; message?: string }>;
+  discoverLanSyncRooms?(opts?: { timeoutMs?: number }): Promise<{
+    rooms: NativeLanSyncRoomInfo[];
+    serverUrls?: string[];
   }>;
-  scanAllAudio(): Promise<{
-    tracks: NativeOfflineTrackItem[];
-    totalCount?: number;
-    downloadsCount?: number;
-    port?: number;
-    token?: string;
+  startLanSyncRoom?(opts: {
+    roomCode: string;
+    hostName: string;
+    clientId: string;
+  }): Promise<{
+    ok: boolean;
+    roomCode: string;
+    hostUrl: string;
+    lanIp: string;
+    port: number;
   }>;
-  addListener(
-    eventName: 'scanProgress',
-    listenerFunc: (event: ScanProgressEvent) => void
-  ): Promise<PluginListenerHandle>;
+  stopLanSyncRoom?(): Promise<{ ok: boolean }>;
 }
 
-const OfflineMusicPlugin = registerPlugin<OfflineMusicPluginInterface>('OfflineMusic');
-
-let cachedNativeProxyInfo: NativeProxyInfo | null = null;
-
-export function getCachedNativeProxyInfo(): NativeProxyInfo | null {
-  return cachedNativeProxyInfo;
+interface PersistedOfflineRecord {
+  track: Track;
+  audioBlob?: Blob;
+  coverBlob?: Blob;
 }
 
-export async function ensureNativeAudioProxyInfo(): Promise<NativeProxyInfo | null> {
-  if (!Capacitor.isNativePlatform()) return null;
-  if (
-    cachedNativeProxyInfo &&
-    cachedNativeProxyInfo.port > 0 &&
-    cachedNativeProxyInfo.token &&
-    cachedNativeProxyInfo.lanBaseUrl
-  ) {
-    return cachedNativeProxyInfo;
-  }
-  try {
-    const info = await OfflineMusicPlugin.getServerInfo();
-    if (info && info.port > 0 && info.token) {
-      cachedNativeProxyInfo = info;
-      return info;
-    }
-  } catch {
-    return cachedNativeProxyInfo;
-  }
-  return cachedNativeProxyInfo;
-}
-
-export async function getNativeDeviceName(): Promise<string | null> {
-  if (!Capacitor.isNativePlatform()) return null;
-  if (cachedNativeProxyInfo?.deviceName) {
-    return cachedNativeProxyInfo.deviceName;
-  }
-  const info = await ensureNativeAudioProxyInfo();
-  return info?.deviceName?.trim() || null;
-}
-
-export function rebindNativeProxyUrl(
-  url: string | undefined,
-  proxyInfo: NativeProxyInfo | null
-): string | undefined {
-  if (!url || !proxyInfo || !proxyInfo.port || !proxyInfo.token) return url;
-  if (!url.startsWith('http://127.0.0.1:')) return url;
-  try {
-    const parsed = new URL(url);
-    if (parsed.pathname !== '/local' && parsed.pathname !== '/b2') {
-      return url;
-    }
-    parsed.port = String(proxyInfo.port);
-    parsed.searchParams.set('token', proxyInfo.token);
-    return parsed.toString();
-  } catch {
-    return url;
-  }
-}
-
-export function toLanProxyUrl(
-  url: string | undefined,
-  proxyInfo: NativeProxyInfo | null
-): string | undefined {
-  if (!url || !proxyInfo?.lanBaseUrl) return url;
-  const rebound = rebindNativeProxyUrl(url, proxyInfo) || url;
-  if (!rebound.startsWith('http://127.0.0.1:')) return rebound;
-  try {
-    const parsed = new URL(rebound);
-    return `${proxyInfo.lanBaseUrl}${parsed.pathname}${parsed.search}`;
-  } catch {
-    return rebound;
-  }
-}
-
-export function rebindNativeProxyTracks(
-  tracks: Track[],
-  proxyInfo: NativeProxyInfo | null
-): Track[] {
-  if (!proxyInfo || tracks.length === 0) return tracks;
-  let changed = false;
-  const next = tracks.map((track) => {
-    if (track.source !== 'offline') return track;
-    const nextAudio = rebindNativeProxyUrl(track.localObjectUrl, proxyInfo);
-    const nextCover = rebindNativeProxyUrl(track.coverUrl, proxyInfo);
-    if (nextAudio === track.localObjectUrl && nextCover === track.coverUrl) {
-      return track;
-    }
-    changed = true;
-    return {
-      ...track,
-      localObjectUrl: nextAudio,
-      coverUrl: nextCover,
+function getNativeOfflinePlugin(): NativeOfflineMusicPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (window as unknown as {
+    Capacitor?: {
+      Plugins?: { OfflineMusic?: NativeOfflineMusicPlugin };
     };
-  });
-  return changed ? next : tracks;
+  }).Capacitor;
+  return cap?.Plugins?.OfflineMusic || null;
 }
 
-export function buildNativeB2ProxyUrl(params: {
-  url: string;
-  authorizationToken: string;
-  mimeType: string;
-  preferLan?: boolean;
-}): string | null {
-  if (!Capacitor.isNativePlatform() || !cachedNativeProxyInfo) return null;
-  const { baseUrl, lanBaseUrl, token } = cachedNativeProxyInfo;
-  const origin = params.preferLan && lanBaseUrl ? lanBaseUrl : baseUrl;
-  if (!origin || !token) return null;
-  return `${origin}/b2?token=${encodeURIComponent(token)}&url=${encodeURIComponent(
-    params.url
-  )}&auth=${encodeURIComponent(params.authorizationToken)}&mime=${encodeURIComponent(
-    params.mimeType
-  )}`;
-}
-
-export async function openNativeCastSettings(): Promise<boolean> {
-  if (!Capacitor.isNativePlatform()) return false;
-  try {
-    const res = await OfflineMusicPlugin.openCastSettings();
-    return Boolean(res?.opened);
-  } catch {
-    return false;
-  }
-}
-
-export async function discoverDlnaNative(): Promise<DlnaDeviceNative[]> {
-  if (!Capacitor.isNativePlatform()) return [];
-  const res = await OfflineMusicPlugin.discoverDlnaDevices();
-  return Array.isArray(res?.devices) ? res.devices : [];
-}
-
-export async function probeDlnaNative(address: string): Promise<DlnaDeviceNative | null> {
-  if (!Capacitor.isNativePlatform()) return null;
-  const res = await OfflineMusicPlugin.probeDlnaDevice({ address });
-  return res?.device || null;
-}
-
-export async function dlnaPlayNative(params: {
-  avTransportControlUrl: string;
-  audioUrl: string;
-  title: string;
-  artist: string;
-  album?: string;
-  coverUrl?: string;
-  mimeType?: string;
-}): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('NATIVE_ONLY');
-  }
-  await OfflineMusicPlugin.dlnaPlayMedia(params);
-}
-
-export async function dlnaControlNative(params: {
-  action: 'play' | 'pause' | 'stop' | 'setVolume';
-  avTransportControlUrl?: string;
-  renderingControlUrl?: string;
-  volume?: number;
-}): Promise<void> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('NATIVE_ONLY');
-  }
-  await OfflineMusicPlugin.dlnaControl(params);
+export function hasNativeOfflineScanner(): boolean {
+  return isCapacitorNative() && Boolean(getNativeOfflinePlugin());
 }
 
 export function isAudioFile(fileName: string): boolean {
@@ -266,12 +155,81 @@ export function isAudioFile(fileName: string): boolean {
   return AUDIO_EXTS.has(ext);
 }
 
-export function getOfflineTrackKey(track: Pick<Track, 'fileName' | 'fileSize'>): string {
-  return `${track.fileName}:${track.fileSize}`;
+/**
+ * Repairs common Vietnamese mojibake (UTF-8 misread as Latin-1, or Windows-1258/1252 issues).
+ */
+export function fixMojibakeText(input?: string): string {
+  if (!input) return '';
+  let text = input.replace(/\0+/g, '').trim();
+  if (!text) return '';
+
+  // Check if string contains telltale UTF-8-as-Latin1 byte clusters (e.g. Ã´, Ã , áº¡, Ä©)
+  if (/[\u00C2\u00C3\u00C4\u00C5\u00E1\u00E2]/.test(text)) {
+    try {
+      const bytes = new Uint8Array(text.length);
+      let isByteString = true;
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code > 0xff) {
+          isByteString = false;
+          break;
+        }
+        bytes[i] = code;
+      }
+      if (isByteString) {
+        const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        if (decoded && !decoded.includes('\uFFFD')) {
+          text = decoded.trim();
+        }
+      }
+    } catch {
+      // ignore invalid UTF-8
+    }
+  }
+  return text;
+}
+
+function decodeId3Bytes(encoding: number, raw: Uint8Array): string {
+  if (raw.length === 0) return '';
+  try {
+    if (encoding === 0) {
+      // Many Vietnamese MP3 files store UTF-8 bytes in encoding=0 (ISO-8859-1) frames!
+      try {
+        const utf8Attempt = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+        if (utf8Attempt) return utf8Attempt.replace(/\0+$/g, '').trim();
+      } catch {
+        // Fallback to Windows-1258 -> Windows-1252 -> latin1
+      }
+      try {
+        const win1258 = new TextDecoder('windows-1258').decode(raw);
+        if (win1258 && !win1258.includes('\uFFFD')) {
+          return win1258.replace(/\0+$/g, '').trim();
+        }
+      } catch {
+        // Not all browsers support windows-1258 label
+      }
+      return fixMojibakeText(new TextDecoder('windows-1252').decode(raw));
+    }
+    if (encoding === 1) {
+      if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
+        return new TextDecoder('utf-16be').decode(raw.subarray(2)).replace(/\0+$/g, '').trim();
+      }
+      if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
+        return new TextDecoder('utf-16le').decode(raw.subarray(2)).replace(/\0+$/g, '').trim();
+      }
+      return new TextDecoder('utf-16le').decode(raw).replace(/\0+$/g, '').trim();
+    }
+    if (encoding === 2) {
+      return new TextDecoder('utf-16be').decode(raw).replace(/\0+$/g, '').trim();
+    }
+    return fixMojibakeText(new TextDecoder('utf-8').decode(raw));
+  } catch {
+    return '';
+  }
 }
 
 function parseNameAndArtist(fileName: string): { title: string; artist: string } {
-  const base = fileName.replace(/\.[^.]+$/, '');
+  const base = fixMojibakeText(fileName.replace(/\.[^.]+$/, ''));
   const parts = base.split(' - ');
   if (parts.length >= 2) {
     return {
@@ -293,50 +251,375 @@ function detectImageBlobFromBytes(bytes: Uint8Array): Blob | null {
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return new Blob([bytes.slice()], { type: 'image/png' });
   }
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return new Blob([bytes.slice()], { type: 'image/webp' });
+  }
   return null;
 }
 
-async function extractBrowserId3Cover(file: File): Promise<string | undefined> {
-  try {
-    const sliceSize = Math.min(file.size, 131072);
-    const buf = await file.slice(0, sliceSize).arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    if (bytes.length < 10) return undefined;
+interface BrowserAudioMetadata {
+  title?: string;
+  artist?: string;
+  album?: string;
+  lyrics?: string;
+  coverBlob?: Blob;
+  coverUrl?: string;
+  sampleRate?: number;
+  bitDepth?: number;
+  bitrateKbps?: number;
+  isLossless?: boolean;
+  specDurationSec?: number;
+}
 
+function detectImageBlobWithOffset(bytes: Uint8Array): Blob | null {
+  const direct = detectImageBlobFromBytes(bytes);
+  if (direct) return direct;
+  const maxProbe = Math.min(bytes.length, 64);
+  for (let i = 1; i + 12 < maxProbe; i += 1) {
+    const found = detectImageBlobFromBytes(bytes.subarray(i));
+    if (found) return found;
+  }
+  return null;
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+function readUint32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24)) >>>
+    0
+  );
+}
+
+function findAsciiSequence(bytes: Uint8Array, ascii: string, start = 0): number {
+  const codes = Array.from(ascii).map((ch) => ch.charCodeAt(0));
+  outer: for (let i = Math.max(0, start); i <= bytes.length - codes.length; i += 1) {
+    for (let j = 0; j < codes.length; j += 1) {
+      if (bytes[i + j] !== codes[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function parseBrowserFlacMeta(bytes: Uint8Array, meta: BrowserAudioMetadata): void {
+  if (
+    bytes.length < 8 ||
+    bytes[0] !== 0x66 ||
+    bytes[1] !== 0x4c ||
+    bytes[2] !== 0x61 ||
+    bytes[3] !== 0x43
+  ) {
+    return;
+  }
+
+  let offset = 4;
+  while (offset + 4 <= bytes.length) {
+    const header = bytes[offset];
+    const isLast = (header & 0x80) !== 0;
+    const blockType = header & 0x7f;
+    const blockSize =
+      (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+    const blockStart = offset + 4;
+    const blockEnd = Math.min(bytes.length, blockStart + blockSize);
+    const block = bytes.subarray(blockStart, blockEnd);
+
+    if (blockType === 4 && block.length >= 8) {
+      try {
+        let p = 0;
+        const vendorLen = readUint32LE(block, p);
+        p += 4 + vendorLen;
+        if (p + 4 <= block.length) {
+          const count = readUint32LE(block, p);
+          p += 4;
+          for (let i = 0; i < count && p + 4 <= block.length; i += 1) {
+            const len = readUint32LE(block, p);
+            p += 4;
+            if (p + len > block.length) break;
+            const entry = new TextDecoder('utf-8').decode(block.subarray(p, p + len));
+            p += len;
+            const eq = entry.indexOf('=');
+            if (eq > 0) {
+              const key = entry.slice(0, eq).toUpperCase();
+              const val = fixMojibakeText(entry.slice(eq + 1));
+              if (key === 'TITLE' && val) meta.title = val;
+              else if (key === 'ARTIST' && val) meta.artist = val;
+              else if (key === 'ALBUM' && val) meta.album = val;
+              else if (key === 'LYRICS' && val) meta.lyrics = val;
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed vorbis block
+      }
+    } else if (blockType === 6 && block.length > 32 && !meta.coverBlob) {
+      try {
+        let p = 4; // skip picture type
+        if (p + 4 <= block.length) {
+          const mimeLen = readUint32BE(block, p);
+          p += 4 + mimeLen;
+          if (p + 4 <= block.length) {
+            const descLen = readUint32BE(block, p);
+            p += 4 + descLen + 16; // skip width, height, depth, colors
+            if (p + 4 <= block.length) {
+              const dataLen = readUint32BE(block, p);
+              p += 4;
+              const imgSlice = block.subarray(p, Math.min(block.length, p + dataLen));
+              const imgBlob = detectImageBlobWithOffset(imgSlice);
+              if (imgBlob) {
+                meta.coverBlob = imgBlob;
+                meta.coverUrl = URL.createObjectURL(imgBlob);
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed FLAC picture block
+      }
+    }
+
+    offset = blockStart + blockSize;
+    if (isLast) break;
+  }
+}
+
+function parseBrowserMp4Covr(bytes: Uint8Array, meta: BrowserAudioMetadata): void {
+  if (meta.coverBlob) return;
+  let searchFrom = 0;
+  while (searchFrom < bytes.length) {
+    const covrIdx = findAsciiSequence(bytes, 'covr', searchFrom);
+    if (covrIdx < 4 || covrIdx + 24 >= bytes.length) break;
+    const covrSize = readUint32BE(bytes, covrIdx - 4);
+    const covrEnd =
+      covrSize >= 16 && covrIdx - 4 + covrSize <= bytes.length
+        ? covrIdx - 4 + covrSize
+        : bytes.length;
+    const dataIdx = findAsciiSequence(bytes, 'data', covrIdx);
+    if (dataIdx >= 4 && dataIdx < covrEnd && dataIdx + 12 < covrEnd) {
+      const dataSize = readUint32BE(bytes, dataIdx - 4);
+      const imgStart = dataIdx + 12;
+      const imgEnd = Math.min(covrEnd, dataIdx - 4 + dataSize);
+      const imgBlob = detectImageBlobWithOffset(bytes.subarray(imgStart, imgEnd));
+      if (imgBlob) {
+        meta.coverBlob = imgBlob;
+        meta.coverUrl = URL.createObjectURL(imgBlob);
+        return;
+      }
+    }
+    searchFrom = covrIdx + 4;
+  }
+}
+
+async function extractBrowserMetadata(file: File): Promise<BrowserAudioMetadata> {
+  const meta: BrowserAudioMetadata = {};
+  try {
+    const initialSliceSize = Math.min(file.size, 524288);
+    let buf = await file.slice(0, initialSliceSize).arrayBuffer();
+    let bytes = new Uint8Array(buf);
+    if (bytes.length < 10) return meta;
+
+    const spec = parseAudioTechnicalSpec(bytes, file.name, file.size);
+    meta.sampleRate = spec.sampleRate;
+    meta.bitDepth = spec.bitDepth;
+    meta.bitrateKbps = spec.bitrateKbps;
+    meta.isLossless = spec.isLossless;
+    meta.specDurationSec = spec.durationSec;
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+    // Expand read buffer up to 3 MB when ID3v2 or FLAC metadata blocks exceed 512 KB
     if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
-      const version = bytes[3];
       const tagSize =
         ((bytes[6] & 0x7f) << 21) |
         ((bytes[7] & 0x7f) << 14) |
         ((bytes[8] & 0x7f) << 7) |
         (bytes[9] & 0x7f);
+      if (10 + tagSize > initialSliceSize && file.size > initialSliceSize) {
+        const expandedSize = Math.min(file.size, 3 * 1024 * 1024, 10 + tagSize);
+        buf = await file.slice(0, expandedSize).arrayBuffer();
+        bytes = new Uint8Array(buf);
+      }
+    } else if (
+      (ext === 'flac' ||
+        (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43)) &&
+      file.size > initialSliceSize
+    ) {
+      // Probe if FLAC metadata blocks span past 512 KB
+      let probeOffset = 4;
+      let needsExpand = false;
+      while (probeOffset + 4 <= bytes.length) {
+        const isLast = (bytes[probeOffset] & 0x80) !== 0;
+        const blockSize =
+          (bytes[probeOffset + 1] << 16) |
+          (bytes[probeOffset + 2] << 8) |
+          bytes[probeOffset + 3];
+        const nextOffset = probeOffset + 4 + blockSize;
+        if (nextOffset > bytes.length) {
+          needsExpand = true;
+          break;
+        }
+        probeOffset = nextOffset;
+        if (isLast) break;
+      }
+      if (needsExpand) {
+        const expandedSize = Math.min(file.size, 3 * 1024 * 1024);
+        buf = await file.slice(0, expandedSize).arrayBuffer();
+        bytes = new Uint8Array(buf);
+      }
+    }
+
+    // FLAC metadata & embedded picture
+    if (
+      ext === 'flac' ||
+      (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43)
+    ) {
+      parseBrowserFlacMeta(bytes, meta);
+    }
+
+    // M4A/MP4/ALAC technical spec + embedded covr
+    if (ext === 'm4a' || ext === 'mp4' || ext === 'alac' || ext === 'aac') {
+      parseBrowserMp4Covr(bytes, meta);
+      if ((!meta.sampleRate || !meta.coverBlob) && file.size > bytes.length) {
+        const tailStart = Math.max(0, file.size - 1048576);
+        const tailBuf = await file.slice(tailStart, file.size).arrayBuffer();
+        const tailBytes = new Uint8Array(tailBuf);
+        if (!meta.sampleRate) {
+          const tailSpec = parseAudioTechnicalSpec(tailBytes, file.name, file.size);
+          if (tailSpec.sampleRate) meta.sampleRate = tailSpec.sampleRate;
+          if (tailSpec.bitDepth) meta.bitDepth = tailSpec.bitDepth;
+          if (tailSpec.isLossless !== undefined) meta.isLossless = tailSpec.isLossless;
+        }
+        if (!meta.coverBlob) {
+          parseBrowserMp4Covr(tailBytes, meta);
+        }
+      }
+    }
+
+    // ID3v2 header (at byte 0 or embedded inside WAV/AIFF chunk)
+    const id3Offset =
+      bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33
+        ? 0
+        : findAsciiSequence(bytes, 'ID3', 0);
+
+    if (id3Offset >= 0 && id3Offset + 10 <= bytes.length) {
+      const id3Bytes = id3Offset === 0 ? bytes : bytes.subarray(id3Offset);
+      const version = id3Bytes[3];
+      const tagSize =
+        ((id3Bytes[6] & 0x7f) << 21) |
+        ((id3Bytes[7] & 0x7f) << 14) |
+        ((id3Bytes[8] & 0x7f) << 7) |
+        (id3Bytes[9] & 0x7f);
       let offset = 10;
-      const end = Math.min(bytes.length, 10 + tagSize);
+      const end = Math.min(id3Bytes.length, 10 + tagSize);
 
       while (offset + 10 <= end) {
+        if (version === 2) {
+          if (offset + 6 > end) break;
+          const id3 = String.fromCharCode(
+            id3Bytes[offset],
+            id3Bytes[offset + 1],
+            id3Bytes[offset + 2]
+          );
+          if (!/^[A-Z0-9]{3}$/.test(id3)) break;
+          const size =
+            (id3Bytes[offset + 3] << 16) |
+            (id3Bytes[offset + 4] << 8) |
+            id3Bytes[offset + 5];
+          if (size <= 0) break;
+          const payload = id3Bytes.subarray(offset + 6, Math.min(end, offset + 6 + size));
+          if (id3 === 'TT2' && payload.length > 1) {
+            meta.title = decodeId3Bytes(payload[0], payload.subarray(1));
+          } else if (id3 === 'TP1' && payload.length > 1) {
+            meta.artist = decodeId3Bytes(payload[0], payload.subarray(1));
+          } else if (id3 === 'TAL' && payload.length > 1) {
+            meta.album = decodeId3Bytes(payload[0], payload.subarray(1));
+          } else if (id3 === 'PIC' && payload.length > 6 && !meta.coverBlob) {
+            const encoding = payload[0];
+            let p = 5;
+            if (encoding === 1 || encoding === 2) {
+              while (p + 1 < payload.length) {
+                if (payload[p] === 0 && payload[p + 1] === 0) {
+                  p += 2;
+                  break;
+                }
+                p += 2;
+              }
+            } else {
+              const descEnd = payload.indexOf(0, p);
+              p = descEnd >= 0 ? descEnd + 1 : p;
+            }
+            const imgBlob = detectImageBlobWithOffset(payload.subarray(p));
+            if (imgBlob) {
+              meta.coverBlob = imgBlob;
+              meta.coverUrl = URL.createObjectURL(imgBlob);
+            }
+          }
+          offset += 6 + size;
+          continue;
+        }
+
         const id = String.fromCharCode(
-          bytes[offset],
-          bytes[offset + 1],
-          bytes[offset + 2],
-          bytes[offset + 3]
+          id3Bytes[offset],
+          id3Bytes[offset + 1],
+          id3Bytes[offset + 2],
+          id3Bytes[offset + 3]
         );
         if (!/^[A-Z0-9]{4}$/.test(id)) break;
         const size =
           version === 4
-            ? ((bytes[offset + 4] & 0x7f) << 21) |
-              ((bytes[offset + 5] & 0x7f) << 14) |
-              ((bytes[offset + 6] & 0x7f) << 7) |
-              (bytes[offset + 7] & 0x7f)
-            : (bytes[offset + 4] << 24) |
-              (bytes[offset + 5] << 16) |
-              (bytes[offset + 6] << 8) |
-              bytes[offset + 7];
+            ? ((id3Bytes[offset + 4] & 0x7f) << 21) |
+              ((id3Bytes[offset + 5] & 0x7f) << 14) |
+              ((id3Bytes[offset + 6] & 0x7f) << 7) |
+              (id3Bytes[offset + 7] & 0x7f)
+            : readUint32BE(id3Bytes, offset + 4);
         if (size <= 0) break;
         const payloadStart = offset + 10;
         const payloadEnd = Math.min(end, payloadStart + size);
+        const payload = id3Bytes.subarray(payloadStart, payloadEnd);
 
-        if (id === 'APIC' && payloadEnd - payloadStart > 6) {
-          const payload = bytes.subarray(payloadStart, payloadEnd);
+        if (id === 'TIT2' && payload.length > 1) {
+          meta.title = decodeId3Bytes(payload[0], payload.subarray(1));
+        } else if (id === 'TPE1' && payload.length > 1) {
+          meta.artist = decodeId3Bytes(payload[0], payload.subarray(1));
+        } else if (id === 'TALB' && payload.length > 1) {
+          meta.album = decodeId3Bytes(payload[0], payload.subarray(1));
+        } else if (id === 'USLT' && payload.length > 5 && !meta.lyrics) {
+          const encoding = payload[0];
+          let p = 4;
+          if (encoding === 1 || encoding === 2) {
+            while (p + 1 < payload.length) {
+              if (payload[p] === 0 && payload[p + 1] === 0) {
+                p += 2;
+                break;
+              }
+              p += 2;
+            }
+          } else {
+            const descEnd = payload.indexOf(0, p);
+            p = descEnd >= 0 ? descEnd + 1 : p;
+          }
+          meta.lyrics = decodeId3Bytes(encoding, payload.subarray(p));
+        } else if (id === 'APIC' && payload.length > 6 && !meta.coverBlob) {
           const encoding = payload[0];
           const mimeEnd = payload.indexOf(0, 1);
           if (mimeEnd > 0) {
@@ -353,17 +636,20 @@ async function extractBrowserId3Cover(file: File): Promise<string | undefined> {
               const descEnd = payload.indexOf(0, p);
               p = descEnd >= 0 ? descEnd + 1 : p;
             }
-            const imgBlob = detectImageBlobFromBytes(payload.subarray(p));
-            if (imgBlob) return URL.createObjectURL(imgBlob);
+            const imgBlob = detectImageBlobWithOffset(payload.subarray(p));
+            if (imgBlob) {
+              meta.coverBlob = imgBlob;
+              meta.coverUrl = URL.createObjectURL(imgBlob);
+            }
           }
         }
         offset = payloadStart + size;
       }
     }
   } catch {
-    return undefined;
+    return meta;
   }
-  return undefined;
+  return meta;
 }
 
 function probeAudioDuration(objectUrl: string): Promise<number> {
@@ -376,7 +662,7 @@ function probeAudioDuration(objectUrl: string): Promise<number> {
       audio.src = '';
       resolve(val);
     };
-    const timer = window.setTimeout(() => finish(0), 320);
+    const timer = window.setTimeout(() => finish(0), 1500);
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => {
       window.clearTimeout(timer);
@@ -390,176 +676,267 @@ function probeAudioDuration(objectUrl: string): Promise<number> {
   });
 }
 
-function extractFolderLabel(file: File, fallbackLabel: string): string {
-  const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
-  if (rel && rel.includes('/')) {
-    const parts = rel.split('/').filter(Boolean);
-    if (parts.length >= 2) {
-      return parts.slice(0, -1).join('/');
-    }
-  }
-  return fallbackLabel;
-}
+// ---------------- IndexedDB Offline Persistence ----------------
 
-// ---------------- Web IndexedDB Persistence Helpers ----------------
-
-function openOfflineCacheDb(): Promise<IDBDatabase | null> {
-  if (typeof window === 'undefined' || !('indexedDB' in window)) {
-    return Promise.resolve(null);
-  }
-  return new Promise((resolve) => {
-    try {
-      const req = window.indexedDB.open(OFFLINE_IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(OFFLINE_IDB_FILES_STORE)) {
-          db.createObjectStore(OFFLINE_IDB_FILES_STORE, { keyPath: 'key' });
-        }
-        if (!db.objectStoreNames.contains(OFFLINE_IDB_HANDLES_STORE)) {
-          db.createObjectStore(OFFLINE_IDB_HANDLES_STORE, { keyPath: 'id' });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
+function openOfflineDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
     }
+    const req = indexedDB.open(OFFLINE_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(OFFLINE_IDB_STORE)) {
+        db.createObjectStore(OFFLINE_IDB_STORE, { keyPath: 'track.id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
   });
 }
 
-async function saveOfflineFilesToCache(files: File[]): Promise<void> {
-  if (Capacitor.isNativePlatform() || files.length === 0) return;
-  const db = await openOfflineCacheDb();
-  if (!db) return;
+export async function saveOfflineTracksToIdb(
+  entries: Array<{ track: Track; audioBlob?: Blob; coverBlob?: Blob }>
+): Promise<void> {
+  if (entries.length === 0) return;
   try {
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(OFFLINE_IDB_FILES_STORE, 'readwrite');
-      const store = tx.objectStore(OFFLINE_IDB_FILES_STORE);
-      for (const file of files) {
-        try {
-          store.put({
-            key: `${file.name}:${file.size}`,
-            file,
-            savedAt: Date.now(),
-          });
-        } catch {
-          // Ignore single-file serialization error
-        }
-      }
+    const db = await openOfflineDb();
+    const tx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+    const store = tx.objectStore(OFFLINE_IDB_STORE);
+    for (const item of entries) {
+      const cleanTrack: Track = {
+        ...item.track,
+        localObjectUrl: item.track.localObjectUrl?.startsWith('blob:') ? undefined : item.track.localObjectUrl,
+        fallbackObjectUrl: undefined,
+        coverUrl: item.track.coverUrl?.startsWith('blob:') ? undefined : item.track.coverUrl,
+      };
+      store.put({
+        track: cleanTrack,
+        audioBlob: item.audioBlob,
+        coverBlob: item.coverBlob,
+      } satisfies PersistedOfflineRecord);
+    }
+    await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
-  } catch {
-    // Ignore storage quota or transaction issues
-  } finally {
     db.close();
+  } catch {
+    // Ignore IDB quota or restricted context
   }
 }
 
-export async function rehydrateOfflineTracksFromCache(tracks: Track[]): Promise<Track[]> {
-  if (Capacitor.isNativePlatform() || tracks.length === 0) return tracks;
-  const needsRestore = tracks.some(
-    (t) => t.source === 'offline' && (!t.localObjectUrl || t.localObjectUrl.startsWith('blob:'))
-  );
-  if (!needsRestore) return tracks;
-
-  const db = await openOfflineCacheDb();
-  if (!db) return tracks;
-
+export async function loadOfflineTracksFromIdb(): Promise<Track[]> {
   try {
-    const fileMap = new Map<string, File>();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(OFFLINE_IDB_FILES_STORE, 'readonly');
-      const store = tx.objectStore(OFFLINE_IDB_FILES_STORE);
+    const db = await openOfflineDb();
+    const tx = db.transaction(OFFLINE_IDB_STORE, 'readonly');
+    const store = tx.objectStore(OFFLINE_IDB_STORE);
+    const records = await new Promise<PersistedOfflineRecord[]>((resolve, reject) => {
       const req = store.getAll();
-      req.onsuccess = () => {
-        const rows = Array.isArray(req.result) ? req.result : [];
-        for (const row of rows as Array<{ key?: string; file?: File }>) {
-          if (row?.key && row?.file instanceof Blob) {
-            fileMap.set(row.key, row.file as File);
-          }
-        }
-        resolve();
-      };
-      req.onerror = () => resolve();
+      req.onsuccess = () => resolve((req.result as PersistedOfflineRecord[]) || []);
+      req.onerror = () => reject(req.error);
     });
-
-    if (fileMap.size === 0) return tracks;
-
-    let changed = false;
-    const restored = tracks.map((track) => {
-      if (track.source !== 'offline') return track;
-      if (track.localObjectUrl && !track.localObjectUrl.startsWith('blob:')) {
-        return track;
-      }
-      const cachedFile = fileMap.get(getOfflineTrackKey(track));
-      if (!cachedFile) return track;
-      changed = true;
-      return {
-        ...track,
-        localObjectUrl: URL.createObjectURL(cachedFile),
-      };
-    });
-
-    return changed ? restored : tracks;
-  } catch {
-    return tracks;
-  } finally {
     db.close();
+
+    return records.map((rec) => {
+      const track = { ...rec.track };
+      if (rec.audioBlob) {
+        const blobUrl = URL.createObjectURL(rec.audioBlob);
+        if (track.localObjectUrl && /^https?:\/\/(127\.0\.0\.1|localhost)/.test(track.localObjectUrl)) {
+          track.fallbackObjectUrl = blobUrl;
+        } else {
+          track.localObjectUrl = blobUrl;
+        }
+      }
+      if (rec.coverBlob && !track.coverUrl) {
+        track.coverUrl = URL.createObjectURL(rec.coverBlob);
+      }
+      return track;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function clearOfflineIdb(): Promise<void> {
+  try {
+    const db = await openOfflineDb();
+    const tx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+    tx.objectStore(OFFLINE_IDB_STORE).clear();
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore IDB errors
   }
 }
 
 export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
-  if (track.source !== 'offline') return null;
+  try {
+    const db = await openOfflineDb();
+    const tx = db.transaction(OFFLINE_IDB_STORE, 'readonly');
+    const rec = await new Promise<PersistedOfflineRecord | undefined>((resolve) => {
+      const req = tx.objectStore(OFFLINE_IDB_STORE).get(track.id);
+      req.onsuccess = () => resolve(req.result as PersistedOfflineRecord | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    db.close();
+    if (rec?.audioBlob) return rec.audioBlob;
+  } catch {
+    // Ignore IDB lookup failure
+  }
 
-  const proxyInfo = Capacitor.isNativePlatform()
-    ? cachedNativeProxyInfo || (await ensureNativeAudioProxyInfo())
-    : cachedNativeProxyInfo;
-
-  const candidates = [
-    track.localObjectUrl
-      ? rebindNativeProxyUrl(track.localObjectUrl, proxyInfo) || track.localObjectUrl
-      : '',
-    track.fallbackObjectUrl || '',
-  ].filter(Boolean);
-
-  for (const url of candidates) {
+  const candidateUrl = track.localObjectUrl || track.fallbackObjectUrl || track.lanStreamUrl;
+  if (candidateUrl) {
     try {
-      const res = await fetch(url);
+      const res = await fetch(candidateUrl);
       if (res.ok) {
-        const blob = await res.blob();
-        if (blob.size > 0) return blob;
+        return await res.blob();
       }
     } catch {
-      // Try next source candidate
+      // Ignore fetch failure
     }
   }
-
-  if (!Capacitor.isNativePlatform()) {
-    const db = await openOfflineCacheDb();
-    if (db) {
-      try {
-        const cached = await new Promise<Blob | null>((resolve) => {
-          const tx = db.transaction(OFFLINE_IDB_FILES_STORE, 'readonly');
-          const store = tx.objectStore(OFFLINE_IDB_FILES_STORE);
-          const req = store.get(getOfflineTrackKey(track));
-          req.onsuccess = () => {
-            const row = req.result as { file?: Blob } | undefined;
-            resolve(row?.file instanceof Blob ? row.file : null);
-          };
-          req.onerror = () => resolve(null);
-        });
-        if (cached && cached.size > 0) return cached;
-      } catch {
-        // Ignore IndexedDB lookup failure
-      } finally {
-        db.close();
-      }
-    }
-  }
-
   return null;
+}
+
+export async function filesToOfflineTracks(
+  files: File[],
+  folderLabel = 'Thư mục trên máy',
+  onProgress?: (progress: OfflineScanProgress) => void
+): Promise<Track[]> {
+  const audioFiles = files.filter((f) => isAudioFile(f.name));
+  const total = audioFiles.length;
+  if (total === 0) {
+    onProgress?.({
+      phase: 'done',
+      folderName: folderLabel,
+      scanned: 0,
+      total: 0,
+      addedTracks: [],
+    });
+    return [];
+  }
+
+  const tracks: Track[] = [];
+  const toPersist: Array<{ track: Track; audioBlob: Blob; coverBlob?: Blob }> = [];
+  let pendingBatch: Track[] = [];
+  let scanned = 0;
+  let cursor = 0;
+  let lastEmitAt = 0;
+  const shouldProbeHtmlDuration = total <= 60;
+  const CONCURRENCY = Math.min(10, Math.max(2, total));
+
+  const flushBatch = async (currentFileName?: string, force = false) => {
+    const now = Date.now();
+    if (!force && pendingBatch.length < 12 && now - lastEmitAt < 120) return;
+    if (pendingBatch.length === 0 && !force) return;
+    const batch = pendingBatch;
+    pendingBatch = [];
+    lastEmitAt = now;
+    onProgress?.({
+      phase: 'scanning',
+      folderName: folderLabel,
+      scanned,
+      total,
+      currentFileName,
+      addedTracks: batch,
+    });
+    // Yield frame so React renders live progress & incoming list rows smoothly
+    await new Promise<void>((r) => setTimeout(r, 0));
+  };
+
+  const processOneFile = async (file: File) => {
+    const objectUrl = URL.createObjectURL(file);
+    const parsed = parseNameAndArtist(file.name);
+    const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
+
+    const meta = await extractBrowserMetadata(file);
+    let duration = meta.specDurationSec || 0;
+    if (duration <= 0 && shouldProbeHtmlDuration) {
+      duration = await probeAudioDuration(objectUrl);
+    }
+
+    const title = fixMojibakeText(meta.title) || parsed.title;
+    const artist = fixMojibakeText(meta.artist) || parsed.artist;
+    const album = fixMojibakeText(meta.album) || fixMojibakeText(folderLabel);
+
+    let bitrateKbps = meta.bitrateKbps;
+    if (!bitrateKbps && duration > 0 && file.size > 0) {
+      bitrateKbps = Math.round((file.size * 8) / (duration * 1000));
+    } else if (!bitrateKbps && /320/.test(file.name)) {
+      bitrateKbps = 320;
+    }
+
+    const nowIso = new Date().toISOString();
+    const track: Track = {
+      id: `offline-${crypto.randomUUID().slice(0, 8)}`,
+      title,
+      artist,
+      album,
+      duration,
+      format: ext,
+      fileName: fixMojibakeText(file.name) || file.name,
+      fileSize: file.size,
+      source: 'offline',
+      localObjectUrl: objectUrl,
+      bitrateKbps,
+      sampleRate: meta.sampleRate,
+      bitDepth: meta.bitDepth,
+      isLossless: meta.isLossless,
+      coverUrl: meta.coverUrl,
+      lyrics: meta.lyrics,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    tracks.push(track);
+    pendingBatch.push(track);
+    toPersist.push({
+      track,
+      audioBlob: file,
+      coverBlob: meta.coverBlob,
+    });
+    scanned += 1;
+    await flushBatch(file.name, false);
+  };
+
+  const worker = async () => {
+    while (cursor < total) {
+      const idx = cursor;
+      cursor += 1;
+      await processOneFile(audioFiles[idx]);
+    }
+  };
+
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+  await flushBatch(undefined, true);
+
+  onProgress?.({
+    phase: 'saving',
+    folderName: folderLabel,
+    scanned: total,
+    total,
+    addedTracks: [],
+  });
+
+  // Save to IndexedDB in chunks so UI stays responsive on huge libraries
+  const IDB_CHUNK = 50;
+  for (let i = 0; i < toPersist.length; i += IDB_CHUNK) {
+    await saveOfflineTracksToIdb(toPersist.slice(i, i + IDB_CHUNK));
+  }
+
+  onProgress?.({
+    phase: 'done',
+    folderName: folderLabel,
+    scanned: total,
+    total,
+    addedTracks: [],
+  });
+  return tracks;
 }
 
 interface DirectoryHandleLike {
@@ -567,195 +944,299 @@ interface DirectoryHandleLike {
   name: string;
   values?: () => AsyncIterable<DirectoryHandleLike>;
   getFile?: () => Promise<File>;
-  queryPermission?: (desc?: { mode?: 'read' }) => Promise<'granted' | 'denied' | 'prompt'>;
-  requestPermission?: (desc?: { mode?: 'read' }) => Promise<'granted' | 'denied' | 'prompt'>;
 }
 
-async function saveLastDirectoryHandle(handle: DirectoryHandleLike): Promise<void> {
-  if (Capacitor.isNativePlatform()) return;
-  const db = await openOfflineCacheDb();
-  if (!db) return;
-  try {
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(OFFLINE_IDB_HANDLES_STORE, 'readwrite');
-      tx.objectStore(OFFLINE_IDB_HANDLES_STORE).put({ id: LAST_DIR_HANDLE_KEY, handle });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch {
-    // Handle may not be structured-cloneable in all browsers
-  } finally {
-    db.close();
-  }
-}
+// ---------------- Native Capacitor Plugin Wrappers ----------------
 
-async function getLastDirectoryHandle(): Promise<DirectoryHandleLike | null> {
-  if (Capacitor.isNativePlatform()) return null;
-  const db = await openOfflineCacheDb();
-  if (!db) return null;
+export async function getNativeServerInfo(): Promise<{
+  port: number;
+  lanIp: string;
+  baseUrl: string;
+  lanBaseUrl: string;
+  deviceName?: string;
+} | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.getServerInfo) return null;
   try {
-    return await new Promise<DirectoryHandleLike | null>((resolve) => {
-      const tx = db.transaction(OFFLINE_IDB_HANDLES_STORE, 'readonly');
-      const req = tx.objectStore(OFFLINE_IDB_HANDLES_STORE).get(LAST_DIR_HANDLE_KEY);
-      req.onsuccess = () => {
-        const res = req.result as { handle?: DirectoryHandleLike } | undefined;
-        resolve(res?.handle || null);
-      };
-      req.onerror = () => resolve(null);
-    });
+    return await plugin.getServerInfo();
   } catch {
     return null;
-  } finally {
-    db.close();
   }
 }
 
-export async function clearOfflineCacheDB(): Promise<void> {
-  if (Capacitor.isNativePlatform()) return;
-  const db = await openOfflineCacheDb();
-  if (!db) return;
-  try {
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(
-        [OFFLINE_IDB_FILES_STORE, OFFLINE_IDB_HANDLES_STORE],
-        'readwrite'
-      );
-      tx.objectStore(OFFLINE_IDB_FILES_STORE).clear();
-      tx.objectStore(OFFLINE_IDB_HANDLES_STORE).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch {
-    // Ignore
-  } finally {
-    db.close();
-  }
+export async function getNativeDeviceName(): Promise<string | null> {
+  const info = await getNativeServerInfo();
+  return info?.deviceName?.trim() || null;
 }
 
-async function fileToTrack(
-  file: File,
-  folderLabel: string,
-  fastMode = false
-): Promise<Track> {
-  const objectUrl = URL.createObjectURL(file);
-  const { title, artist } = parseNameAndArtist(file.name);
-  const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
-  const [coverUrl, duration] = fastMode
-    ? [undefined, 0]
-    : await Promise.all([extractBrowserId3Cover(file), probeAudioDuration(objectUrl)]);
-
-  let bitrateKbps: number | undefined;
-  if (duration > 0 && file.size > 0) {
-    bitrateKbps = Math.round((file.size * 8) / (duration * 1000));
-  } else if (/320/.test(file.name)) {
-    bitrateKbps = 320;
-  } else if (/\b128\b|128k/i.test(file.name)) {
-    bitrateKbps = 128;
+export function toLanProxyUrl(url: string | undefined, lanBaseUrl: string): string | undefined {
+  if (!url || !lanBaseUrl) return url;
+  if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(url)) {
+    return url.replace(/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i, lanBaseUrl.replace(/\/+$/, ''));
   }
+  return url;
+}
 
+export async function rebindNativeProxyTracks(tracks: Track[]): Promise<Track[]> {
+  if (!isCapacitorNative()) return tracks;
+  const info = await getNativeServerInfo();
+  if (!info?.baseUrl) return tracks;
+  const localBase = info.baseUrl.replace(/\/+$/, '');
+  const lanBase = (info.lanBaseUrl || '').replace(/\/+$/, '');
+
+  return tracks.map((t) => {
+    if (t.source !== 'offline') return t;
+    let nextLocal = t.localObjectUrl;
+    if (nextLocal && /^https?:\/\/(127\.0\.0\.1|localhost):\d+/.test(nextLocal)) {
+      nextLocal = nextLocal.replace(/^https?:\/\/(127\.0\.0\.1|localhost):\d+/, localBase);
+    }
+    let nextLan = t.lanStreamUrl;
+    if (!nextLan && nextLocal && lanBase) {
+      nextLan = toLanProxyUrl(nextLocal, lanBase);
+    } else if (nextLan && lanBase) {
+      nextLan = nextLan.replace(/^https?:\/\/[^/]+/, lanBase);
+    }
+    let nextCover = t.coverUrl;
+    if (nextCover && /^https?:\/\/(127\.0\.0\.1|localhost):\d+/.test(nextCover)) {
+      nextCover = nextCover.replace(/^https?:\/\/(127\.0\.0\.1|localhost):\d+/, localBase);
+    } else if (!nextCover && nextLocal?.includes('/local?id=')) {
+      nextCover = nextLocal.replace('/local?id=', '/cover?id=');
+    }
+    let nextLanCover = t.lanCoverUrl;
+    if (!nextLanCover && nextCover && lanBase) {
+      nextLanCover = toLanProxyUrl(nextCover, lanBase);
+    } else if (nextLanCover && lanBase) {
+      nextLanCover = nextLanCover.replace(/^https?:\/\/[^/]+/, lanBase);
+    }
+    return {
+      ...t,
+      localObjectUrl: nextLocal,
+      lanStreamUrl: nextLan,
+      coverUrl: nextCover,
+      lanCoverUrl: nextLanCover,
+    };
+  });
+}
+
+function mapNativeItemsToTracks(
+  items: Array<{
+    id: string;
+    title: string;
+    artist: string;
+    album: string;
+    duration: number;
+    format: string;
+    fileName: string;
+    fileSize: number;
+    localObjectUrl: string;
+    lanStreamUrl?: string;
+    coverUrl?: string;
+    lanCoverUrl?: string;
+    sampleRate?: number;
+    bitDepth?: number;
+    bitrateKbps?: number;
+    isLossless?: boolean;
+  }>,
+  lanBaseUrl: string
+): Track[] {
   const now = new Date().toISOString();
-  return {
-    id: `offline-${crypto.randomUUID().slice(0, 8)}`,
-    title,
-    artist,
-    album: extractFolderLabel(file, folderLabel),
-    duration,
-    format: ext,
-    fileName: file.name,
-    fileSize: file.size,
+  return items.map((item) => ({
+    id: item.id,
+    title: fixMojibakeText(item.title) || item.fileName,
+    artist: fixMojibakeText(item.artist) || 'Nhạc trên máy',
+    album: fixMojibakeText(item.album) || 'Thiết bị Android',
+    duration: Number(item.duration) || 0,
+    format: item.format || 'AUDIO',
+    fileName: item.fileName,
+    fileSize: Number(item.fileSize) || 0,
     source: 'offline',
-    localObjectUrl: objectUrl,
-    bitrateKbps,
-    coverUrl,
+    localObjectUrl: item.localObjectUrl,
+    lanStreamUrl: item.lanStreamUrl || toLanProxyUrl(item.localObjectUrl, lanBaseUrl),
+    coverUrl: item.coverUrl,
+    lanCoverUrl: item.lanCoverUrl || toLanProxyUrl(item.coverUrl, lanBaseUrl),
+    sampleRate: item.sampleRate && item.sampleRate > 0 ? Number(item.sampleRate) : undefined,
+    bitDepth: item.bitDepth && item.bitDepth > 0 ? Number(item.bitDepth) : undefined,
+    bitrateKbps: item.bitrateKbps && item.bitrateKbps > 0 ? Number(item.bitrateKbps) : undefined,
+    isLossless: typeof item.isLossless === 'boolean' ? item.isLossless : undefined,
     createdAt: now,
     updatedAt: now,
-  };
+  }));
 }
 
-export async function filesToOfflineTracks(
-  files: File[],
-  folderLabel = 'Thư mục trên máy',
-  onProgress?: OfflineScanProgressCallback
-): Promise<Track[]> {
-  const audioFiles = files.filter((f) => isAudioFile(f.name));
-  saveOfflineFilesToCache(audioFiles).catch(() => {});
+export async function scanNativeOfflineLibrary(
+  onProgress?: (progress: OfflineScanProgress) => void
+): Promise<{
+  tracks: Track[];
+  folderName: string;
+  needsPermission?: boolean;
+  message?: string;
+}> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin) {
+    throw new Error('NATIVE_PLUGIN_UNAVAILABLE');
+  }
 
-  const tracks: Track[] = [];
-  const fastMode = audioFiles.length > 24;
-  const batchSize = 12;
+  const info = await getNativeServerInfo().catch(() => null);
+  const lanBase = info?.lanBaseUrl || '';
+  let removeHandle: { remove: () => Promise<void> | void } | null = null;
+  let streamedAny = false;
 
-  for (let i = 0; i < audioFiles.length; i += batchSize) {
-    const batch = audioFiles.slice(i, i + batchSize);
-    const parsedBatch = await Promise.all(batch.map((f) => fileToTrack(f, folderLabel, fastMode)));
-    tracks.push(...parsedBatch);
-    if (onProgress && parsedBatch.length > 0) {
-      onProgress(parsedBatch, {
-        totalFound: tracks.length,
-        latestTitle: parsedBatch[parsedBatch.length - 1].title,
+  if (plugin.addListener && onProgress) {
+    try {
+      removeHandle = await plugin.addListener('offlineScanProgress', (ev) => {
+        const batch = Array.isArray(ev.batchTracks)
+          ? mapNativeItemsToTracks(ev.batchTracks, lanBase)
+          : [];
+        if (batch.length > 0) streamedAny = true;
+        onProgress({
+          phase: 'scanning',
+          folderName: ev.folderName || 'Bộ nhớ điện thoại',
+          scanned: Number(ev.scanned) || batch.length,
+          total: Number(ev.total) || Number(ev.scanned) || batch.length,
+          currentFileName: ev.currentFileName,
+          addedTracks: batch,
+        });
       });
+    } catch {
+      // Ignore if listener unsupported
     }
   }
 
-  return tracks;
-}
-
-async function scanDirectoryHandle(
-  rootHandle: DirectoryHandleLike,
-  onProgress?: OfflineScanProgressCallback
-): Promise<{ tracks: Track[]; folderName: string }> {
-  const tracks: Track[] = [];
-  let pending: Array<{ file: File; folder: string }> = [];
-  const batchSize = 12;
-
-  const flushPending = async () => {
-    if (pending.length === 0) return;
-    const chunk = pending;
-    pending = [];
-    saveOfflineFilesToCache(chunk.map((item) => item.file)).catch(() => {});
-    const fastMode = tracks.length + chunk.length > 24;
-    const parsed = await Promise.all(
-      chunk.map((item) => fileToTrack(item.file, item.folder, fastMode))
-    );
-    tracks.push(...parsed);
-    if (onProgress && parsed.length > 0) {
-      onProgress(parsed, {
-        totalFound: tracks.length,
-        latestTitle: parsed[parsed.length - 1].title,
+  try {
+    const res = await plugin.scanOfflineMusic();
+    const mapped = mapNativeItemsToTracks(res.tracks || [], lanBase);
+    if (!streamedAny && mapped.length > 0) {
+      onProgress?.({
+        phase: 'scanning',
+        folderName: res.folderName || 'Bộ nhớ điện thoại',
+        scanned: mapped.length,
+        total: mapped.length,
+        addedTracks: mapped,
       });
     }
-  };
-
-  const walk = async (dir: DirectoryHandleLike, folderPath: string, depth = 0) => {
-    if (depth > 10 || !dir.values) return;
-    for await (const entry of dir.values()) {
-      if (entry.kind === 'file' && entry.getFile && isAudioFile(entry.name)) {
-        const file = await entry.getFile();
-        pending.push({ file, folder: folderPath });
-        if (pending.length >= batchSize) {
-          await flushPending();
-        }
-      } else if (entry.kind === 'directory') {
-        const lower = entry.name.toLowerCase();
-        if (lower.startsWith('.') || IGNORED_DIRS.has(lower)) continue;
-        const nextFolder = folderPath ? `${folderPath}/${entry.name}` : entry.name;
-        await walk(entry, nextFolder, depth + 1);
-      }
+    if (mapped.length > 0) {
+      onProgress?.({
+        phase: 'saving',
+        folderName: res.folderName || 'Bộ nhớ điện thoại',
+        scanned: mapped.length,
+        total: mapped.length,
+        addedTracks: [],
+      });
+      await saveOfflineTracksToIdb(mapped.map((track) => ({ track })));
     }
-  };
+    onProgress?.({
+      phase: 'done',
+      folderName: res.folderName || 'Bộ nhớ điện thoại',
+      scanned: mapped.length,
+      total: mapped.length,
+      addedTracks: [],
+    });
+    return {
+      tracks: mapped,
+      folderName: res.folderName || 'Bộ nhớ điện thoại',
+      needsPermission: res.needsPermission,
+      message: res.message,
+    };
+  } finally {
+    try {
+      await removeHandle?.remove();
+    } catch {
+      // ignore
+    }
+  }
+}
 
-  const rootName = rootHandle.name || 'Download';
-  await walk(rootHandle, rootName, 0);
-  await flushPending();
+export async function pickNativeOfflineFolder(
+  onProgress?: (progress: OfflineScanProgress) => void
+): Promise<{
+  tracks: Track[];
+  folderName: string;
+  canceled?: boolean;
+}> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin) {
+    throw new Error('NATIVE_PLUGIN_UNAVAILABLE');
+  }
 
-  return { tracks, folderName: rootName };
+  const info = await getNativeServerInfo().catch(() => null);
+  const lanBase = info?.lanBaseUrl || '';
+  let removeHandle: { remove: () => Promise<void> | void } | null = null;
+  let streamedAny = false;
+
+  if (plugin.addListener && onProgress) {
+    try {
+      removeHandle = await plugin.addListener('offlineScanProgress', (ev) => {
+        const batch = Array.isArray(ev.batchTracks)
+          ? mapNativeItemsToTracks(ev.batchTracks, lanBase)
+          : [];
+        if (batch.length > 0) streamedAny = true;
+        onProgress({
+          phase: 'scanning',
+          folderName: ev.folderName || 'Thư mục đã chọn',
+          scanned: Number(ev.scanned) || batch.length,
+          total: Number(ev.total) || Number(ev.scanned) || batch.length,
+          currentFileName: ev.currentFileName,
+          addedTracks: batch,
+        });
+      });
+    } catch {
+      // Ignore
+    }
+  }
+
+  try {
+    const res = await plugin.pickFolderAndScan();
+    const mapped = mapNativeItemsToTracks(res.tracks || [], lanBase);
+    if (!streamedAny && mapped.length > 0) {
+      onProgress?.({
+        phase: 'scanning',
+        folderName: res.folderName || 'Thư mục đã chọn',
+        scanned: mapped.length,
+        total: mapped.length,
+        addedTracks: mapped,
+      });
+    }
+    if (mapped.length > 0) {
+      await saveOfflineTracksToIdb(mapped.map((track) => ({ track })));
+    }
+    onProgress?.({
+      phase: 'done',
+      folderName: res.folderName || 'Thư mục đã chọn',
+      scanned: mapped.length,
+      total: mapped.length,
+      addedTracks: [],
+    });
+    return {
+      tracks: mapped,
+      folderName: res.folderName || 'Thư mục đã chọn',
+      canceled: res.canceled,
+    };
+  } finally {
+    try {
+      await removeHandle?.remove();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export async function scanDirectoryWithPicker(
-  onProgress?: OfflineScanProgressCallback
+  onProgress?: (progress: OfflineScanProgress) => void
 ): Promise<{
   tracks: Track[];
   folderName: string;
 }> {
+  if (hasNativeOfflineScanner()) {
+    const res = await scanNativeOfflineLibrary(onProgress);
+    if (res.needsPermission || res.tracks.length === 0) {
+      const picked = await pickNativeOfflineFolder(onProgress);
+      if (!picked.canceled) {
+        return { tracks: picked.tracks, folderName: picked.folderName };
+      }
+    }
+    return { tracks: res.tracks, folderName: res.folderName };
+  }
+
   const pickerFn = (
     window as unknown as {
       showDirectoryPicker?: (opts?: {
@@ -776,214 +1257,130 @@ export async function scanDirectoryWithPicker(
     startIn: 'downloads',
   });
 
-  saveLastDirectoryHandle(rootHandle).catch(() => {});
-  return scanDirectoryHandle(rootHandle, onProgress);
+  const folderLabel = rootHandle.name || 'Download';
+  const collectedFiles: File[] = [];
+
+  const walk = async (dir: DirectoryHandleLike, depth = 0) => {
+    if (depth > 4 || !dir.values) return;
+    for await (const entry of dir.values()) {
+      if (entry.kind === 'file' && entry.getFile && isAudioFile(entry.name)) {
+        const file = await entry.getFile();
+        collectedFiles.push(file);
+        if (collectedFiles.length % 15 === 0) {
+          onProgress?.({
+            phase: 'discovering',
+            folderName: folderLabel,
+            scanned: collectedFiles.length,
+            total: collectedFiles.length,
+            currentFileName: entry.name,
+            addedTracks: [],
+          });
+        }
+      } else if (entry.kind === 'directory') {
+        await walk(entry, depth + 1);
+      }
+    }
+  };
+
+  onProgress?.({
+    phase: 'discovering',
+    folderName: folderLabel,
+    scanned: 0,
+    total: 0,
+    addedTracks: [],
+  });
+  await walk(rootHandle);
+  const tracks = await filesToOfflineTracks(collectedFiles, folderLabel, onProgress);
+  return { tracks, folderName: folderLabel };
 }
 
-export async function scanSavedDirectoryHandle(
-  onProgress?: OfflineScanProgressCallback
-): Promise<{
-  tracks: Track[];
-  folderName: string;
-} | null> {
-  const handle = await getLastDirectoryHandle();
-  if (!handle) return null;
+export async function discoverNativeDlnaDevices(timeoutMs = 3000): Promise<NativeDlnaDevice[]> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.discoverDlnaDevices) {
+    throw new Error('NATIVE_DLNA_UNAVAILABLE');
+  }
+  const res = await plugin.discoverDlnaDevices({ timeoutMs });
+  return Array.isArray(res.devices) ? res.devices : [];
+}
+
+export async function castToNativeDlnaDevice(opts: {
+  controlUrl: string;
+  renderingControlUrl?: string;
+  streamUrl: string;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  mimeType?: string;
+}): Promise<{ ok: boolean; message?: string }> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.castToDlnaDevice) {
+    throw new Error('NATIVE_DLNA_UNAVAILABLE');
+  }
+  return plugin.castToDlnaDevice(opts);
+}
+
+export async function nativeDlnaControl(opts: {
+  controlUrl: string;
+  renderingControlUrl?: string;
+  action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume';
+  seekSec?: number;
+  volume?: number;
+}): Promise<{ ok: boolean; message?: string }> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.dlnaControl) {
+    throw new Error('NATIVE_DLNA_UNAVAILABLE');
+  }
+  return plugin.dlnaControl(opts);
+}
+
+// ---------------- Native Wi-Fi LAN Sync Wrappers (Zero Server URL) ----------------
+
+export async function discoverNativeLanSyncRooms(timeoutMs = 1500): Promise<{
+  rooms: NativeLanSyncRoomInfo[];
+  serverUrls: string[];
+}> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.discoverLanSyncRooms) {
+    return { rooms: [], serverUrls: [] };
+  }
   try {
-    if (handle.queryPermission) {
-      let state = await handle.queryPermission({ mode: 'read' });
-      if (state !== 'granted' && handle.requestPermission) {
-        state = await handle.requestPermission({ mode: 'read' });
-      }
-      if (state !== 'granted') return null;
-    }
-    return await scanDirectoryHandle(handle, onProgress);
+    const res = await plugin.discoverLanSyncRooms({ timeoutMs });
+    return {
+      rooms: Array.isArray(res.rooms) ? res.rooms : [],
+      serverUrls: Array.isArray(res.serverUrls) ? res.serverUrls : [],
+    };
+  } catch {
+    return { rooms: [], serverUrls: [] };
+  }
+}
+
+export async function startNativeLanSyncRoom(opts: {
+  roomCode: string;
+  hostName: string;
+  clientId: string;
+}): Promise<{
+  ok: boolean;
+  roomCode: string;
+  hostUrl: string;
+  lanIp: string;
+  port: number;
+} | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.startLanSyncRoom) return null;
+  try {
+    return await plugin.startLanSyncRoom(opts);
   } catch {
     return null;
   }
 }
 
-function mapNativeItemsToTracks(items: NativeOfflineTrackItem[]): Track[] {
-  const tracks: Track[] = [];
-
-  for (const item of items) {
-    const primarySource = item.filePath || item.contentUri || '';
-    if (!primarySource && !item.streamUrl) continue;
-
-    const convertedPrimary = primarySource ? Capacitor.convertFileSrc(primarySource) : '';
-    const convertedContent = item.contentUri ? Capacitor.convertFileSrc(item.contentUri) : '';
-    const localObjectUrl = item.streamUrl || convertedPrimary;
-    if (!localObjectUrl) continue;
-
-    let fallbackObjectUrl: string | undefined;
-    if (item.streamUrl && convertedPrimary && convertedPrimary !== item.streamUrl) {
-      fallbackObjectUrl = convertedPrimary;
-    } else if (convertedContent && convertedContent !== localObjectUrl) {
-      fallbackObjectUrl = convertedContent;
-    }
-
-    const parsed = parseNameAndArtist(item.fileName || item.title || 'Nhạc trên máy');
-    const cleanTitle =
-      item.title && item.title.trim() && !/^\d+$/.test(item.title.trim())
-        ? item.title.trim()
-        : parsed.title;
-    const cleanArtist =
-      item.artist && item.artist.trim() && !/^<unknown>$/i.test(item.artist.trim())
-        ? item.artist.trim()
-        : parsed.artist;
-
-    const ext =
-      item.format?.toUpperCase().slice(0, 6) ||
-      (item.fileName.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
-    const duration = typeof item.duration === 'number' && item.duration > 0 ? item.duration : 0;
-    const fileSize = typeof item.fileSize === 'number' && item.fileSize > 0 ? item.fileSize : 0;
-
-    let bitrateKbps: number | undefined;
-    if (duration > 0 && fileSize > 0) {
-      bitrateKbps = Math.round((fileSize * 8) / (duration * 1000));
-    } else if (/320/.test(item.fileName)) {
-      bitrateKbps = 320;
-    } else if (/\b128\b|128k/i.test(item.fileName)) {
-      bitrateKbps = 128;
-    }
-
-    const createdIso = item.createdAt
-      ? new Date(item.createdAt).toISOString()
-      : new Date().toISOString();
-
-    tracks.push({
-      id: item.id || `offline-native-${crypto.randomUUID().slice(0, 8)}`,
-      title: cleanTitle,
-      artist: cleanArtist,
-      album: item.folderName || item.album || 'Bộ nhớ thiết bị',
-      duration,
-      format: ext,
-      fileName: item.fileName,
-      fileSize,
-      source: 'offline',
-      localObjectUrl,
-      fallbackObjectUrl,
-      bitrateKbps,
-      coverUrl: item.coverUrl || (item.coverUri ? Capacitor.convertFileSrc(item.coverUri) : undefined),
-      createdAt: createdIso,
-      updatedAt: createdIso,
-    });
-  }
-
-  return tracks;
-}
-
-export async function scanAllOfflineMusicNative(
-  onProgress?: OfflineScanProgressCallback
-): Promise<{
-  tracks: Track[];
-  totalCount: number;
-  downloadsCount: number;
-}> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('NATIVE_ONLY');
-  }
-
-  let listenerHandle: PluginListenerHandle | null = null;
-  if (onProgress) {
-    try {
-      listenerHandle = await OfflineMusicPlugin.addListener('scanProgress', (event) => {
-        if (event?.port && event.token) {
-          cachedNativeProxyInfo = {
-            ...cachedNativeProxyInfo,
-            port: event.port,
-            token: event.token,
-            baseUrl: `http://127.0.0.1:${event.port}`,
-          };
-        }
-        const batchItems = Array.isArray(event?.tracks) ? event.tracks : [];
-        const mapped = mapNativeItemsToTracks(batchItems);
-        if (mapped.length > 0) {
-          onProgress(mapped, {
-            totalFound: event?.totalFound ?? mapped.length,
-            latestTitle: mapped[mapped.length - 1].title,
-          });
-        }
-      });
-    } catch {
-      listenerHandle = null;
-    }
-  }
-
+export async function stopNativeLanSyncRoom(): Promise<void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.stopLanSyncRoom) return;
   try {
-    const res = await OfflineMusicPlugin.scanAllAudio();
-    if (res?.port && res.token) {
-      cachedNativeProxyInfo = {
-        ...cachedNativeProxyInfo,
-        port: res.port,
-        token: res.token,
-        baseUrl: `http://127.0.0.1:${res.port}`,
-      };
-    }
-    const items = Array.isArray(res?.tracks) ? res.tracks : [];
-    const tracks = mapNativeItemsToTracks(items);
-
-    return {
-      tracks,
-      totalCount: res?.totalCount ?? tracks.length,
-      downloadsCount: res?.downloadsCount ?? 0,
-    };
-  } finally {
-    await listenerHandle?.remove().catch(() => {});
-  }
-}
-
-export async function scanFolderNative(
-  onProgress?: OfflineScanProgressCallback
-): Promise<{
-  tracks: Track[];
-  folderName: string;
-}> {
-  if (!Capacitor.isNativePlatform()) {
-    throw new Error('NATIVE_ONLY');
-  }
-
-  let listenerHandle: PluginListenerHandle | null = null;
-  if (onProgress) {
-    try {
-      listenerHandle = await OfflineMusicPlugin.addListener('scanProgress', (event) => {
-        if (event?.port && event.token) {
-          cachedNativeProxyInfo = {
-            ...cachedNativeProxyInfo,
-            port: event.port,
-            token: event.token,
-            baseUrl: `http://127.0.0.1:${event.port}`,
-          };
-        }
-        const batchItems = Array.isArray(event?.tracks) ? event.tracks : [];
-        const mapped = mapNativeItemsToTracks(batchItems);
-        if (mapped.length > 0) {
-          onProgress(mapped, {
-            totalFound: event?.totalFound ?? mapped.length,
-            latestTitle: mapped[mapped.length - 1].title,
-          });
-        }
-      });
-    } catch {
-      listenerHandle = null;
-    }
-  }
-
-  try {
-    const res = await OfflineMusicPlugin.pickAndScanFolder();
-    if (res?.port && res.token) {
-      cachedNativeProxyInfo = {
-        ...cachedNativeProxyInfo,
-        port: res.port,
-        token: res.token,
-        baseUrl: `http://127.0.0.1:${res.port}`,
-      };
-    }
-    const items = Array.isArray(res?.tracks) ? res.tracks : [];
-    return {
-      tracks: mapNativeItemsToTracks(items),
-      folderName: res?.folderName || 'Thư mục đã chọn',
-    };
-  } finally {
-    await listenerHandle?.remove().catch(() => {});
+    await plugin.stopLanSyncRoom();
+  } catch {
+    // ignore
   }
 }

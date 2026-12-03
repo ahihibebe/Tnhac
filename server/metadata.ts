@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDataDir } from './auth.ts';
+import { parseAudioTechnicalSpec } from '../src/utils/audioSpec.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const COVERS_DIR = path.resolve(DATA_DIR, 'covers');
@@ -13,6 +14,11 @@ export interface ExtractedAudioMeta {
   lyrics?: string;
   coverBuffer?: Buffer;
   coverMime?: 'image/jpeg' | 'image/png' | 'image/webp';
+  sampleRate?: number;
+  bitDepth?: number;
+  bitrateKbps?: number;
+  isLossless?: boolean;
+  durationSec?: number;
 }
 
 function ensureCoversDir(): void {
@@ -64,14 +70,6 @@ export function saveTrackCoverBuffer(
   return fileName;
 }
 
-export function saveTrackCoverSvg(trackId: string, svgText: string): string {
-  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const fileName = `${safeId}.svg`;
-  const fullPath = resolveSafeCoverPath(fileName);
-  fs.writeFileSync(fullPath, svgText, 'utf8');
-  return fileName;
-}
-
 export function findLocalCoverFile(trackId: string): { path: string; mime: string } | null {
   ensureCoversDir();
   const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -79,7 +77,6 @@ export function findLocalCoverFile(trackId: string): { path: string; mime: strin
     { ext: 'jpg', mime: 'image/jpeg' },
     { ext: 'png', mime: 'image/png' },
     { ext: 'webp', mime: 'image/webp' },
-    { ext: 'svg', mime: 'image/svg+xml; charset=utf-8' },
   ];
   for (const c of candidates) {
     const p = resolveSafeCoverPath(`${safeId}.${c.ext}`);
@@ -91,88 +88,83 @@ export function findLocalCoverFile(trackId: string): { path: string; mime: strin
 }
 
 export function deleteLocalCoverFile(trackId: string): void {
-  ensureCoversDir();
-  const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  for (const ext of ['jpg', 'png', 'webp', 'svg']) {
-    const p = resolveSafeCoverPath(`${safeId}.${ext}`);
-    if (fs.existsSync(p)) {
-      try {
-        fs.unlinkSync(p);
-      } catch {
-        // Ignore cleanup errors
-      }
+  const found = findLocalCoverFile(trackId);
+  if (found && fs.existsSync(found.path)) {
+    try {
+      fs.unlinkSync(found.path);
+    } catch {
+      // Ignore cleanup errors
     }
   }
 }
 
-const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
-const win1252Decoder = new TextDecoder('windows-1252');
+export function fixMojibakeText(input?: string): string {
+  if (!input) return '';
+  let text = input.replace(/\0+/g, '').trim();
+  if (!text) return '';
 
-function trimTrailingNulls(buf: Buffer, step: 1 | 2): Buffer {
-  let end = buf.length;
-  if (step === 2) {
-    end -= end % 2;
-    while (end >= 2 && buf[end - 1] === 0 && buf[end - 2] === 0) {
-      end -= 2;
-    }
-  } else {
-    while (end >= 1 && buf[end - 1] === 0) {
-      end -= 1;
+  // Repair UTF-8 bytes previously misread as Latin-1 / Windows-1252
+  if (/[\u00C2\u00C3\u00C4\u00C5\u00E1\u00E2]/.test(text)) {
+    try {
+      const latin1Buf = Buffer.from(text, 'latin1');
+      // Only accept if text characters were actually <= 0xFF
+      if (Buffer.from(latin1Buf.toString('latin1'), 'latin1').length === text.length) {
+        const repaired = new TextDecoder('utf-8', { fatal: true }).decode(latin1Buf).trim();
+        if (repaired && !repaired.includes('\uFFFD')) {
+          text = repaired;
+        }
+      }
+    } catch {
+      // Keep original if not a valid UTF-8 sequence
     }
   }
-  return buf.subarray(0, end);
+  return text;
 }
 
 function decodeId3Text(encodingByte: number, raw: Buffer): string {
   if (raw.length === 0) return '';
   let text = '';
   if (encodingByte === 0) {
-    const clean = trimTrailingNulls(raw, 1);
-    const hasHighBytes = clean.some((b) => b >= 0x80);
-    if (hasHighBytes) {
+    // ID3v2 ISO-8859-1 frames often actually store UTF-8 or Windows-1258 Vietnamese bytes
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    } catch {
       try {
-        text = utf8FatalDecoder.decode(clean);
+        text = new TextDecoder('windows-1258').decode(raw);
       } catch {
-        text = win1252Decoder.decode(clean);
+        try {
+          text = new TextDecoder('windows-1252').decode(raw);
+        } catch {
+          text = raw.toString('latin1');
+        }
       }
-    } else {
-      text = clean.toString('utf8');
     }
   } else if (encodingByte === 1) {
     // UTF-16 with BOM
     if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
-      const clean = trimTrailingNulls(raw.subarray(2), 2);
-      const swapped = Buffer.alloc(clean.length);
-      for (let i = 0; i + 1 < clean.length; i += 2) {
-        swapped[i] = clean[i + 1];
-        swapped[i + 1] = clean[i];
+      const swapped = Buffer.alloc(raw.length - 2);
+      for (let i = 2; i + 1 < raw.length; i += 2) {
+        swapped[i - 2] = raw[i + 1];
+        swapped[i - 1] = raw[i];
       }
       text = swapped.toString('utf16le');
     } else if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
-      const clean = trimTrailingNulls(raw.subarray(2), 2);
-      text = clean.toString('utf16le');
+      text = raw.subarray(2).toString('utf16le');
     } else {
-      const clean = trimTrailingNulls(raw, 2);
-      text = clean.toString('utf16le');
+      text = raw.toString('utf16le');
     }
   } else if (encodingByte === 2) {
     // UTF-16BE without BOM
-    const clean = trimTrailingNulls(raw, 2);
-    const swapped = Buffer.alloc(clean.length);
-    for (let i = 0; i + 1 < clean.length; i += 2) {
-      swapped[i] = clean[i + 1];
-      swapped[i + 1] = clean[i];
+    const swapped = Buffer.alloc(raw.length);
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      swapped[i] = raw[i + 1];
+      swapped[i + 1] = raw[i];
     }
     text = swapped.toString('utf16le');
   } else {
-    const clean = trimTrailingNulls(raw, 1);
-    try {
-      text = utf8FatalDecoder.decode(clean);
-    } catch {
-      text = win1252Decoder.decode(clean);
-    }
+    text = raw.toString('utf8');
   }
-  return text.replace(/^\uFEFF/, '').replace(/\0+$/g, '').trim();
+  return fixMojibakeText(text);
 }
 
 function findNullTerminator(buf: Buffer, start: number, encoding: number): number {
@@ -376,40 +368,78 @@ function parseFlac(buffer: Buffer): ExtractedAudioMeta {
 
 function parseMp4Covr(buffer: Buffer): ExtractedAudioMeta {
   const result: ExtractedAudioMeta = {};
-  // Lightweight scan for 'covr' atom containing 'data' sub-atom with JPEG/PNG magic bytes
-  const covrIdx = buffer.indexOf('covr', 0, 'ascii');
-  if (covrIdx >= 4 && covrIdx + 24 < buffer.length) {
+  let searchFrom = 0;
+  while (searchFrom < buffer.length) {
+    const covrIdx = buffer.indexOf('covr', searchFrom, 'ascii');
+    if (covrIdx < 4 || covrIdx + 24 >= buffer.length) break;
     const covrSize = buffer.readUInt32BE(covrIdx - 4);
-    const covrEnd = Math.min(buffer.length, covrIdx - 4 + covrSize);
+    const covrEnd =
+      covrSize >= 16 && covrIdx - 4 + covrSize <= buffer.length
+        ? covrIdx - 4 + covrSize
+        : buffer.length;
     const dataIdx = buffer.indexOf('data', covrIdx, 'ascii');
     if (dataIdx >= 4 && dataIdx + 12 < covrEnd) {
       const dataSize = buffer.readUInt32BE(dataIdx - 4);
       const imgStart = dataIdx + 12;
       const imgEnd = Math.min(covrEnd, dataIdx - 4 + dataSize);
       const imgSlice = buffer.subarray(imgStart, imgEnd);
-      const mime = detectImageMimeFromBuffer(imgSlice);
+      let mime = detectImageMimeFromBuffer(imgSlice);
+      let finalSlice = imgSlice;
+      if (!mime) {
+        for (let k = 0; k + 12 < Math.min(imgSlice.length, 64); k += 1) {
+          const probe = detectImageMimeFromBuffer(imgSlice.subarray(k));
+          if (probe) {
+            mime = probe;
+            finalSlice = imgSlice.subarray(k);
+            break;
+          }
+        }
+      }
       if (mime) {
-        result.coverBuffer = Buffer.from(imgSlice);
+        result.coverBuffer = Buffer.from(finalSlice);
         result.coverMime = mime;
+        break;
       }
     }
+    searchFrom = covrIdx + 4;
   }
   return result;
 }
 
-export function extractAudioMetadata(buffer: Buffer, fileName: string): ExtractedAudioMeta {
+export function extractAudioMetadata(
+  buffer: Buffer,
+  fileName: string,
+  totalFileSize?: number,
+  durationSec?: number
+): ExtractedAudioMeta {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
-  if (ext === 'flac') {
-    return parseFlac(buffer);
+  let result: ExtractedAudioMeta = {};
+  if (ext === 'flac' || (buffer.length >= 4 && buffer.toString('ascii', 0, 4) === 'fLaC')) {
+    result = parseFlac(buffer);
+  } else if (ext === 'm4a' || ext === 'mp4' || ext === 'aac' || ext === 'alac') {
+    result = parseMp4Covr(buffer);
+  } else if (buffer.length >= 10 && buffer.toString('ascii', 0, 3) === 'ID3') {
+    result = parseId3v2(buffer);
+  } else {
+    const id3Offset = buffer.indexOf('ID3', 0, 'ascii');
+    if (id3Offset >= 0 && id3Offset + 10 < buffer.length) {
+      result = parseId3v2(buffer.subarray(id3Offset));
+    }
   }
-  if (ext === 'm4a' || ext === 'mp4' || ext === 'aac') {
-    return parseMp4Covr(buffer);
-  }
-  // Check ID3v2 header (common in MP3, WAV, AIFF)
-  if (buffer.length >= 10 && buffer.toString('ascii', 0, 3) === 'ID3') {
-    return parseId3v2(buffer);
-  }
-  return {};
+
+  const spec = parseAudioTechnicalSpec(
+    new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+    fileName,
+    totalFileSize || buffer.length,
+    durationSec
+  );
+  if (spec.sampleRate) result.sampleRate = spec.sampleRate;
+  if (spec.bitDepth) result.bitDepth = spec.bitDepth;
+  if (spec.bitrateKbps) result.bitrateKbps = spec.bitrateKbps;
+  if (spec.isLossless !== undefined) result.isLossless = spec.isLossless;
+  if (spec.durationSec) result.durationSec = spec.durationSec;
+
+  return result;
 }
 
 export async function lookupOnlineCoverUrl(title: string, artist: string): Promise<string | undefined> {
