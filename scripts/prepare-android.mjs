@@ -1696,13 +1696,17 @@ function main() {
       );
     }
 
+    const rawVersionCode = Number.parseInt(process.env.APK_VERSION_CODE || '1', 10);
+    const apkVersionCode = Number.isFinite(rawVersionCode) && rawVersionCode > 0 ? rawVersionCode : 1;
+    const apkVersionName = (process.env.APK_VERSION_NAME || '1.0.0').replace(/["\\]/g, '').trim() || '1.0.0';
+
     gradle = gradle.replace(
-      /\bversionCode\s+\d+/,
-      'versionCode (System.getenv("APK_VERSION_CODE") ?: "1").toInteger()'
+      /\bversionCode\s+[^\r\n]+/,
+      `versionCode ${apkVersionCode}`
     );
     gradle = gradle.replace(
-      /\bversionName\s+"[^"]*"/,
-      'versionName (System.getenv("APK_VERSION_NAME") ?: "1.0.0")'
+      /\bversionName\s+[^\r\n]+/,
+      `versionName "${apkVersionName}"`
     );
 
     if (!gradle.includes('signingConfigs {')) {
@@ -1728,7 +1732,8 @@ function main() {
         /buildTypes\s*\{\s*release\s*\{/,
         `buildTypes {
         release {
-            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+            def relKsPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (relKsPath && file(relKsPath).exists()) {
                 signingConfig signingConfigs.release
             }`
       );
