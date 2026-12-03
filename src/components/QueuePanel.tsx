@@ -1,5 +1,6 @@
 import { memo, type CSSProperties } from 'react';
 import { Heart, Music2, RefreshCw, Search } from 'lucide-react';
+import { useProgressiveSlice } from '../hooks/useViewport';
 import type { FormatFilter, Track } from '../types/music';
 import { formatBitAndKhz, formatTime } from '../utils/format';
 import { MarqueeText } from './MarqueeText';
@@ -73,6 +74,13 @@ export const QueuePanel = memo(function QueuePanel({
     Boolean(tracksError) && queueFilter !== 'offline' && filteredQueueTracks.length > 0;
   const showFullErrorState =
     Boolean(tracksError) && queueFilter !== 'offline' && filteredQueueTracks.length === 0;
+  const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
+    filteredQueueTracks.length,
+    `${queueFilter}:${formatFilter}:${searchQuery}`,
+    45,
+    45
+  );
+  const visibleQueueTracks = filteredQueueTracks.slice(0, visibleCount);
 
   return (
     <section
@@ -276,72 +284,85 @@ export const QueuePanel = memo(function QueuePanel({
             )}
           </div>
         ) : (
-          filteredQueueTracks.map((track, idx) => {
-            const isActive = currentTrackId === track.id;
-            const isFav = favorites.includes(track.id);
-            const bitKhz = formatBitAndKhz(track);
-            return (
-              <div
-                key={track.id}
-                className={`tnhac-list-row px-5 py-3 flex items-center gap-3 transition-colors ${
-                  isActive ? 'bg-sky-50/80' : 'hover:bg-slate-50/80'
-                }`}
-              >
-                <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
-                  {isActive && isPlaying ? '▶' : String(idx + 1).padStart(2, '0')}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => onPlayTrack(track)}
-                  className="min-w-0 flex-1 overflow-hidden text-left space-y-0.5"
+          <>
+            {visibleQueueTracks.map((track, idx) => {
+              const isActive = currentTrackId === track.id;
+              const isFav = favorites.includes(track.id);
+              const bitKhz = formatBitAndKhz(track);
+              return (
+                <div
+                  key={track.id}
+                  className={`tnhac-list-row px-5 py-3 flex items-center gap-3 transition-colors ${
+                    isActive ? 'bg-sky-50/80' : 'hover:bg-slate-50/80'
+                  }`}
                 >
-                  {isActive ? (
-                    <MarqueeText
-                      text={track.title}
-                      className="text-sm font-semibold text-sky-700"
-                    />
-                  ) : (
-                    <p className="text-sm font-medium text-slate-900 truncate">{track.title}</p>
-                  )}
-                  <div className="flex items-center gap-1 min-w-0 text-xs text-slate-500">
+                  <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
+                    {isActive && isPlaying ? '▶' : String(idx + 1).padStart(2, '0')}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack(track)}
+                    className="min-w-0 flex-1 overflow-hidden text-left space-y-0.5"
+                  >
                     {isActive ? (
-                      <MarqueeText text={track.artist} className="min-w-0 shrink" />
+                      <MarqueeText
+                        text={track.title}
+                        className="text-sm font-semibold text-sky-700"
+                      />
                     ) : (
-                      <span className="min-w-0 truncate">{track.artist}</span>
+                      <p className="text-sm font-medium text-slate-900 truncate">{track.title}</p>
                     )}
-                    <span className="font-mono shrink-0">· {track.format}</span>
-                    {bitKhz && (
-                      <span className="font-mono text-sky-700 shrink-0">· {bitKhz}</span>
-                    )}
-                    <span className="shrink-0">
-                      ·{' '}
-                      {track.source === 'b2'
-                        ? 'Backblaze B2'
-                        : track.source === 'offline'
-                          ? 'Offline'
-                          : 'Máy chủ'}
-                    </span>
-                  </div>
-                </button>
+                    <div className="flex items-center gap-1 min-w-0 text-xs text-slate-500">
+                      {isActive ? (
+                        <MarqueeText text={track.artist} className="min-w-0 shrink" />
+                      ) : (
+                        <span className="min-w-0 truncate">{track.artist}</span>
+                      )}
+                      <span className="font-mono shrink-0">· {track.format}</span>
+                      {bitKhz && (
+                        <span className="font-mono text-sky-700 shrink-0">· {bitKhz}</span>
+                      )}
+                      <span className="shrink-0">
+                        ·{' '}
+                        {track.source === 'b2'
+                          ? 'Backblaze B2'
+                          : track.source === 'offline'
+                            ? 'Offline'
+                            : 'Máy chủ'}
+                      </span>
+                    </div>
+                  </button>
 
-                <span className="text-xs font-mono text-slate-400 shrink-0">
-                  {track.duration > 0 ? formatTime(track.duration) : track.format}
-                </span>
+                  <span className="text-xs font-mono text-slate-400 shrink-0">
+                    {track.duration > 0 ? formatTime(track.duration) : track.format}
+                  </span>
 
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite(track.id)}
+                    aria-label="Yêu thích"
+                    className="p-1.5 text-slate-400 hover:text-rose-600 transition-colors shrink-0"
+                  >
+                    <Heart
+                      className={`w-3.5 h-3.5 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`}
+                    />
+                  </button>
+                </div>
+              );
+            })}
+            {hasMore && (
+              <div ref={sentinelRef} className="p-3 text-center">
                 <button
                   type="button"
-                  onClick={() => onToggleFavorite(track.id)}
-                  aria-label="Yêu thích"
-                  className="p-1.5 text-slate-400 hover:text-rose-600 transition-colors shrink-0"
+                  onClick={showMore}
+                  className="text-xs font-semibold text-sky-700 hover:underline"
                 >
-                  <Heart
-                    className={`w-3.5 h-3.5 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`}
-                  />
+                  Tải thêm ({filteredQueueTracks.length - visibleCount} bài còn lại)
                 </button>
               </div>
-            );
-          })
+            )}
+          </>
         )}
       </div>
     </section>

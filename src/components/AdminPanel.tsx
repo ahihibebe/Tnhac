@@ -11,7 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { memo, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { B2ConfigStatus, Track } from '../types/music';
 import {
   getServerBaseUrl,
@@ -36,7 +36,7 @@ interface AdminPanelProps {
   onServerUrlUpdated?: () => void;
 }
 
-export function AdminPanel({
+export const AdminPanel = memo(function AdminPanel({
   adminToken,
   adminUsername,
   tracks,
@@ -1118,4 +1118,4 @@ export function AdminPanel({
       )}
     </div>
   );
-}
+});

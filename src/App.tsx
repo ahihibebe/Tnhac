@@ -1,26 +1,31 @@
 import {
   AudioLines,
   Cast,
-  Cloud,
-  FolderSearch,
+  Check,
+  ChevronDown,
+  Disc3,
+  Guitar,
   HardDrive,
   Heart,
+  Image,
   ListMusic,
+  Mic,
   Music2,
   Pause,
   Play,
   Repeat,
   Repeat1,
-  Search,
   Settings,
   Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Trash2,
+  Sparkles,
+  Speaker,
   Users,
   Volume2,
   VolumeX,
+  Waves,
 } from 'lucide-react';
 import {
   useCallback,
@@ -34,9 +39,11 @@ import {
 import { AdminPanel } from './components/AdminPanel';
 import { AppearanceDrawer } from './components/AppearanceDrawer';
 import { CastModal } from './components/CastModal';
+import { LibraryPanel } from './components/LibraryPanel';
 import { LyricsPanel } from './components/LyricsPanel';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
+import { OfflinePanel } from './components/OfflinePanel';
 import { QueuePanel } from './components/QueuePanel';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer } from './components/TTPodVisualizer';
@@ -67,8 +74,6 @@ import {
 import {
   formatBitAndKhz,
   formatFileSize,
-  formatGb,
-  formatMbAndGb,
   formatTime,
   isHiFiTrack,
   isHiResAudio,
@@ -103,6 +108,13 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
 const FAVORITES_STORAGE_KEY = 'ttpod_white_favorites_v1';
 
+const VISUALIZER_OPTIONS: Array<{ id: VisualizerMode; label: string }> = [
+  { id: 'bars', label: 'Sóng cột' },
+  { id: 'wave', label: 'Sóng lượn' },
+  { id: 'disc', label: 'Đĩa xoay' },
+  { id: 'cover', label: 'Ảnh bìa' },
+];
+
 const EQ_PRESETS: Record<EqPresetId, { label: string; gains: number[] }> = {
   flat: { label: 'Mặc định', gains: [0, 0, 0, 0, 0] },
   bass: { label: 'Bass ấm', gains: [5, 3, 0, -1, 1] },
@@ -112,6 +124,42 @@ const EQ_PRESETS: Record<EqPresetId, { label: string; gains: number[] }> = {
 };
 
 const EQ_FREQUENCIES = [60, 230, 910, 3600, 14000];
+
+function VisualizerModeIcon({
+  mode,
+  className = 'w-3.5 h-3.5',
+}: {
+  mode: VisualizerMode;
+  className?: string;
+}) {
+  if (mode === 'bars') {
+    return (
+      <svg viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
+        <rect x="1.5" y="7" width="2.4" height="7.5" rx="1" />
+        <rect x="5" y="2.5" width="2.4" height="12" rx="1" />
+        <rect x="8.5" y="5" width="2.4" height="9.5" rx="1" />
+        <rect x="12" y="8.5" width="2.4" height="6" rx="1" />
+      </svg>
+    );
+  }
+  if (mode === 'wave') return <Waves className={className} />;
+  if (mode === 'disc') return <Disc3 className={className} />;
+  return <Image className={className} />;
+}
+
+function EqPresetIcon({
+  preset,
+  className = 'w-3.5 h-3.5',
+}: {
+  preset: EqPresetId;
+  className?: string;
+}) {
+  if (preset === 'bass') return <Speaker className={className} />;
+  if (preset === 'crystal') return <Sparkles className={className} />;
+  if (preset === 'acoustic') return <Guitar className={className} />;
+  if (preset === 'vocal') return <Mic className={className} />;
+  return <SlidersHorizontal className={className} />;
+}
 
 const FORMAT_FILTER_OPTIONS: Array<{ id: FormatFilter; label: string }> = [
   { id: 'all', label: 'Tất cả định dạng' },
@@ -244,7 +292,29 @@ export default function App() {
   // Visualizer & EQ state
   const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars');
   const [eqPreset, setEqPreset] = useState<EqPresetId>('flat');
+  const eqPresetRef = useRef<EqPresetId>(eqPreset);
+  eqPresetRef.current = eqPreset;
+  const [openToolbarMenu, setOpenToolbarMenu] = useState<'visualizer' | 'eq' | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [showLyrics, setShowLyrics] = useState(false);
+
+  useEffect(() => {
+    if (!openToolbarMenu) return;
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (toolbarRef.current && !toolbarRef.current.contains(ev.target as Node)) {
+        setOpenToolbarMenu(null);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpenToolbarMenu(null);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openToolbarMenu]);
 
   // Search, Filters & Favorites
   const [searchQuery, setSearchQuery] = useState('');
@@ -491,7 +561,7 @@ export default function App() {
           idx === 0 ? 'lowshelf' : idx === EQ_FREQUENCIES.length - 1 ? 'highshelf' : 'peaking';
         filter.frequency.value = freq;
         filter.Q.value = 1.1;
-        filter.gain.value = EQ_PRESETS[eqPreset].gains[idx] || 0;
+        filter.gain.value = EQ_PRESETS[eqPresetRef.current].gains[idx] || 0;
         return filter;
       });
 
@@ -513,7 +583,7 @@ export default function App() {
     if (audioCtxRef.current.state === 'suspended') {
       audioCtxRef.current.resume().catch(() => {});
     }
-  }, [eqPreset, useCorsFallback]);
+  }, [useCorsFallback]);
 
   useEffect(() => {
     const gains = EQ_PRESETS[eqPreset].gains;
@@ -1124,8 +1194,8 @@ export default function App() {
     }
   };
 
-  const handleClearOffline = () => {
-    offlineTracks.forEach((t) => {
+  const handleClearOffline = useCallback(() => {
+    offlineTracksRef.current.forEach((t) => {
       if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
       if (t.fallbackObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.fallbackObjectUrl);
       if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
@@ -1134,7 +1204,7 @@ export default function App() {
     setOfflineScanStats(null);
     clearOfflineIdb().catch(() => {});
     setOfflineMessage('Đã xóa danh sách nhạc Offline tạm thời.');
-  };
+  }, []);
 
   const surfaceStyle: CSSProperties = useMemo(() => {
     const alpha = Math.max(0.35, Math.min(1, appearance.surfaceOpacity / 100));
@@ -1143,13 +1213,35 @@ export default function App() {
     };
   }, [appearance.surfaceOpacity]);
 
-  const handleTracksUpdated = (nextTracks: Track[], nextB2?: B2ConfigStatus) => {
-    setTracks(nextTracks);
-    if (nextB2) setB2Status(nextB2);
-    if (nextTracks.length > 0 && !nextTracks.some((t) => t.id === currentTrackId)) {
-      setCurrentTrackId(nextTracks[0].id);
-    }
-  };
+  const handleTracksUpdated = useCallback(
+    (nextTracks: Track[], nextB2?: B2ConfigStatus) => {
+      setTracks(nextTracks);
+      if (nextB2) setB2Status(nextB2);
+      if (nextTracks.length > 0 && !nextTracks.some((t) => t.id === currentTrackId)) {
+        setCurrentTrackId(nextTracks[0].id);
+      }
+    },
+    [currentTrackId]
+  );
+
+  const handleSelectTrackToPlay = useCallback(
+    (track: Track) => {
+      playTrack(track);
+      setSettingsOpen(false);
+      setActiveTab('player');
+    },
+    [playTrack]
+  );
+
+  const handleAdminLoginSuccess = useCallback((token: string, user: string) => {
+    setAdminToken(token);
+    setAdminUsername(user);
+  }, []);
+
+  const handleAdminLogout = useCallback(() => {
+    setAdminToken(null);
+    setAdminUsername(null);
+  }, []);
 
   const onlineUsedBytes = useMemo(() => {
     if (b2Status.storage) return b2Status.storage.usedBytes;
@@ -1334,7 +1426,10 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('offline')}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setActiveTab('offline');
+                }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'offline' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
@@ -1388,54 +1483,166 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="flex-1 max-w-[1320px] w-full mx-auto px-4 sm:px-6 py-6">
-          {activeTab === 'player' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          {/* Keep player mounted (hidden off-tab) for instant 0ms switch-back */}
+          <div className={activeTab === 'player' ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch' : 'hidden'}>
               {/* Focal Stage: TTPod Spectrum & Player Controls */}
               <section
                 style={surfaceStyle}
                 className="lg:col-span-7 rounded-2xl border border-slate-200/80 p-4 sm:p-7 flex flex-col justify-between gap-5 shadow-xs"
               >
-                {/* Top Visualizer & EQ Single-Row Toolbar */}
-                <div className="flex items-center justify-between gap-2">
-                  {/* Visualizer Mode Selector */}
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <AudioLines className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <select
-                      aria-label="Chế độ sóng nhạc"
-                      value={visualizerMode}
-                      onChange={(e) => setVisualizerMode(e.target.value as VisualizerMode)}
-                      className="max-w-full text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-sky-600"
+                {/* Top Compact Visualizer & EQ Single-Row Toolbar */}
+                <div ref={toolbarRef} className="flex items-center justify-between gap-2">
+                  {/* Compact Visualizer Mode Selector */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="listbox"
+                      aria-expanded={openToolbarMenu === 'visualizer'}
+                      aria-label="Chọn kiểu sóng nhạc"
+                      onClick={() =>
+                        setOpenToolbarMenu((prev) => (prev === 'visualizer' ? null : 'visualizer'))
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        openToolbarMenu === 'visualizer'
+                          ? 'border-sky-600 bg-sky-50 text-sky-700'
+                          : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
+                      }`}
                     >
-                      <option value="bars">Sóng: Sóng cột</option>
-                      <option value="wave">Sóng: Sóng lượn</option>
-                      <option value="disc">Sóng: Đĩa xoay</option>
-                      <option value="cover">Sóng: Ảnh bìa</option>
-                    </select>
+                      <VisualizerModeIcon
+                        mode={visualizerMode}
+                        className="w-3.5 h-3.5 text-sky-600 shrink-0"
+                      />
+                      <span>
+                        {VISUALIZER_OPTIONS.find((opt) => opt.id === visualizerMode)?.label ||
+                          'Sóng cột'}
+                      </span>
+                      <ChevronDown
+                        className={`w-3 h-3 text-slate-400 transition-transform ${
+                          openToolbarMenu === 'visualizer' ? 'rotate-180 text-sky-600' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {openToolbarMenu === 'visualizer' && (
+                      <div
+                        role="listbox"
+                        aria-label="Kiểu sóng nhạc"
+                        className="absolute left-0 top-full mt-1.5 z-30 min-w-[144px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                      >
+                        {VISUALIZER_OPTIONS.map((opt) => {
+                          const active = visualizerMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onClick={() => {
+                                setVisualizerMode(opt.id);
+                                setOpenToolbarMenu(null);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                active
+                                  ? 'bg-sky-50 text-sky-700 font-semibold'
+                                  : 'text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <VisualizerModeIcon
+                                  mode={opt.id}
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    active ? 'text-sky-600' : 'text-slate-400'
+                                  }`}
+                                />
+                                <span>{opt.label}</span>
+                              </span>
+                              {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  {/* 5-Band EQ Selector */}
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <select
-                      aria-label="Chế độ âm thanh Equalizer"
-                      value={eqPreset}
-                      onChange={(e) => setEqPreset(e.target.value as EqPresetId)}
-                      className="max-w-full text-xs font-medium text-slate-700 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-sky-600"
+                  {/* Compact 5-Band EQ Selector */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-haspopup="listbox"
+                      aria-expanded={openToolbarMenu === 'eq'}
+                      aria-label="Chọn chế độ âm thanh Equalizer"
+                      onClick={() => setOpenToolbarMenu((prev) => (prev === 'eq' ? null : 'eq'))}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        openToolbarMenu === 'eq'
+                          ? 'border-sky-600 bg-sky-50 text-sky-700'
+                          : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
+                      }`}
                     >
-                      {Object.entries(EQ_PRESETS).map(([id, preset]) => (
-                        <option key={id} value={id}>
-                          EQ: {preset.label}
-                        </option>
-                      ))}
-                    </select>
+                      <EqPresetIcon
+                        preset={eqPreset}
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          eqPreset === 'flat' ? 'text-slate-500' : 'text-sky-600'
+                        }`}
+                      />
+                      <span>{EQ_PRESETS[eqPreset].label}</span>
+                      <ChevronDown
+                        className={`w-3 h-3 text-slate-400 transition-transform ${
+                          openToolbarMenu === 'eq' ? 'rotate-180 text-sky-600' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {openToolbarMenu === 'eq' && (
+                      <div
+                        role="listbox"
+                        aria-label="Chế độ Equalizer"
+                        className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                      >
+                        {(
+                          Object.entries(EQ_PRESETS) as Array<
+                            [EqPresetId, { label: string; gains: number[] }]
+                          >
+                        ).map(([id, preset]) => {
+                          const active = eqPreset === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onClick={() => {
+                                setEqPreset(id);
+                                setOpenToolbarMenu(null);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                active
+                                  ? 'bg-sky-50 text-sky-700 font-semibold'
+                                  : 'text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <EqPresetIcon
+                                  preset={id}
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    active ? 'text-sky-600' : 'text-slate-400'
+                                  }`}
+                                />
+                                <span>{preset.label}</span>
+                              </span>
+                              {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                {/* Real-time TTPod Spectrum / Waveform Canvas */}
+                {/* Real-time TTPod Spectrum / Waveform Canvas (paused automatically when off-tab) */}
                 <div className="rounded-2xl border border-slate-100 bg-slate-50/40 px-2 py-2">
                   <TTPodVisualizer
                     analyser={analyserState}
-                    isPlaying={isPlaying}
+                    isPlaying={isPlaying && activeTab === 'player'}
                     mode={visualizerMode}
                     track={currentTrack}
                     appearance={appearance}
@@ -1478,7 +1685,7 @@ export default function App() {
                     <MarioSeekbar
                       currentTime={currentTime}
                       duration={duration}
-                      isPlaying={isPlaying}
+                      isPlaying={isPlaying && activeTab === 'player'}
                       isEnded={trackEnded}
                       hasTrack={Boolean(currentTrack)}
                       onSeek={handleSeek}
@@ -1711,642 +1918,57 @@ export default function App() {
                 onGoToOfflineTab={handleGoToOfflineTab}
                 onOpenServerSettings={handleOpenServerSettings}
               />
-            </div>
-          )}
+          </div>
 
           {activeTab === 'library' && (
-            <section
-              style={surfaceStyle}
-              className="rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs"
-            >
-              <div className="px-6 py-5 border-b border-slate-100 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h1 className="text-xl font-bold text-slate-900">Kho nhạc cá nhân</h1>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Nhạc Online: {tracks.length} bài · Nhạc Offline: {offlineTracks.length} bài
-                      {b2Status.configured ? ` · Backblaze B2 (${b2Status.bucketName})` : ''}
-                    </p>
-                    <p className="text-xs font-mono text-sky-700 mt-1">
-                      Lưu trữ Nhạc Online: Đã dùng {formatMbAndGb(onlineUsedBytes)} / {formatGb(onlineQuotaBytes)} · Còn trống {formatGb(onlineRemainingBytes)}
-                    </p>
-                  </div>
-
-                  {/* Online / Offline Tabs */}
-                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/60">
-                    <button
-                      type="button"
-                      onClick={() => setLibrarySourceTab('all')}
-                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        librarySourceTab === 'all'
-                          ? 'bg-white text-sky-700 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Tất cả ({allTracks.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLibrarySourceTab('online')}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        librarySourceTab === 'online'
-                          ? 'bg-white text-sky-700 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Cloud className="w-3.5 h-3.5" />
-                      <span>Online ({tracks.length})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLibrarySourceTab('offline')}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        librarySourceTab === 'offline'
-                          ? 'bg-white text-sky-700 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <HardDrive className="w-3.5 h-3.5" />
-                      <span>Offline ({offlineTracks.length})</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Search Input + Format Filter Menu underneath */}
-                <div className="space-y-2.5">
-                  <div className="relative max-w-md">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Tìm kiếm bài hát, ca sĩ, album..."
-                      className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                    />
-                  </div>
-
-                  {/* Format Filter Strip directly under search */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-slate-400 mr-1">Định dạng:</span>
-                    {(librarySourceTab === 'offline' ? OFFLINE_FORMAT_FILTER_OPTIONS : FORMAT_FILTER_OPTIONS).map((fmt) => (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={() => setFormatFilter(fmt.id)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                          formatFilter === fmt.id
-                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        {fmt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Offline Scanner Bar (visible in Offline tab or when scanning) */}
-                {(librarySourceTab === 'offline' || offlineTracks.length > 0) && (
-                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <p className="text-sm font-semibold text-slate-900">
-                          Quét nhạc Offline trên máy & thư mục Download
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {offlineMessage ||
-                            'Quét nhanh thư mục Download để phát trực tiếp không cần tải lên mạng.'}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          disabled={scanningOffline}
-                          onClick={handleScanDownloadsFolder}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <FolderSearch className="w-3.5 h-3.5" />
-                          <span>
-                            {scanningOffline ? 'Đang quét nhanh...' : 'Quét thư mục Download'}
-                          </span>
-                        </button>
-
-                        {offlineTracks.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={handleClearOffline}
-                            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Xóa Offline</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {scanningOffline && offlineScanStats && (
-                      <div className="space-y-1.5 pt-1 border-t border-slate-200/70">
-                        <div className="flex items-center justify-between text-xs text-sky-800 font-medium">
-                          <span className="truncate">
-                            {offlineScanStats.phase === 'discovering'
-                              ? `Đang dò tệp trong ${offlineScanStats.folderName} (${offlineScanStats.scanned})...`
-                              : `Đang thêm trực tiếp vào danh sách: ${offlineScanStats.scanned}/${Math.max(
-                                  offlineScanStats.total,
-                                  offlineScanStats.scanned
-                                )} bài`}
-                          </span>
-                          <span className="font-mono shrink-0 ml-2">
-                            Hi-Res: {offlineScanStats.hiResCount} · Lossless:{' '}
-                            {offlineScanStats.losslessCount}
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                          <div
-                            className="h-full bg-sky-600 transition-all duration-150"
-                            style={{
-                              width: `${
-                                offlineScanStats.total > 0
-                                  ? Math.min(
-                                      100,
-                                      Math.round(
-                                        (offlineScanStats.scanned / offlineScanStats.total) * 100
-                                      )
-                                    )
-                                  : 35
-                              }%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {filteredLibraryTracks.length === 0 ? (
-                <div className="p-12 text-center space-y-3">
-                  <Music2 className="w-8 h-8 text-slate-300 mx-auto" />
-                  <p className="text-sm text-slate-500">
-                    {librarySourceTab === 'offline'
-                      ? 'Chưa có bài hát Offline nào. Bấm "Quét thư mục Download" ở trên để quét nhạc trên máy.'
-                      : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {/* Mobile 2-line list */}
-                  <div className="sm:hidden divide-y divide-slate-100">
-                    {filteredLibraryTracks.map((track, idx) => {
-                      const isActive = currentTrack?.id === track.id;
-                      const bitKhz = formatBitAndKhz(track);
-                      return (
-                        <button
-                          key={track.id}
-                          type="button"
-                          onClick={() => {
-                            playTrack(track);
-                            setActiveTab('player');
-                          }}
-                          className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
-                            isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
-                          }`}
-                        >
-                          <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
-                            {String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
-                            <TrackCoverImage
-                              track={track}
-                              appearance={appearance}
-                              alt={track.title}
-                              className="w-full h-full object-cover"
-                            />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p
-                              className={`text-sm truncate ${
-                                isActive
-                                  ? 'text-sky-700 font-semibold'
-                                  : 'text-slate-900 font-medium'
-                              }`}
-                            >
-                              {track.title}
-                            </p>
-                            <p className="text-xs text-slate-500 truncate">
-                              {track.artist}
-                              <span aria-hidden="true"> · </span>
-                              <span className="font-mono">{track.format}</span>
-                              {bitKhz ? (
-                                <>
-                                  <span aria-hidden="true"> · </span>
-                                  <span className="font-mono text-sky-700">{bitKhz}</span>
-                                </>
-                              ) : null}
-                              <span aria-hidden="true"> · </span>
-                              <span>
-                                {track.source === 'b2'
-                                  ? 'B2'
-                                  : track.source === 'offline'
-                                    ? 'Offline'
-                                    : 'Máy chủ'}
-                              </span>
-                            </p>
-                          </div>
-                          <span className="text-xs font-mono text-slate-400 shrink-0">
-                            {formatFileSize(track.fileSize)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Desktop Table */}
-                  <div className="hidden sm:block overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
-                          <th className="py-3 pl-6 pr-3 w-12">#</th>
-                          <th className="py-3 px-3">Bài hát</th>
-                          <th className="py-3 px-3">Ca sĩ</th>
-                          <th className="py-3 px-3 hidden md:table-cell">Album</th>
-                          <th className="py-3 px-3 hidden sm:table-cell">Nguồn</th>
-                          <th className="py-3 px-3 text-right">Định dạng</th>
-                          <th className="py-3 pl-3 pr-6 text-right">Dung lượng</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-sm">
-                        {filteredLibraryTracks.map((track, idx) => {
-                          const isActive = currentTrack?.id === track.id;
-                          return (
-                            <tr
-                              key={track.id}
-                              onClick={() => {
-                                playTrack(track);
-                                setActiveTab('player');
-                              }}
-                              className={`cursor-pointer transition-colors ${
-                                isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
-                              }`}
-                            >
-                              <td className="py-3 pl-6 pr-3 font-mono text-xs text-slate-400">
-                                {String(idx + 1).padStart(2, '0')}
-                              </td>
-                              <td className="py-3 px-3 font-medium text-slate-900">
-                                <div className="flex items-center gap-3">
-                                  <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
-                                    <TrackCoverImage
-                                      track={track}
-                                      appearance={appearance}
-                                      alt={track.title}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  </div>
-                                  <span className={isActive ? 'text-sky-700 font-semibold' : ''}>
-                                    {track.title}
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="py-3 px-3 text-slate-600">{track.artist}</td>
-                              <td className="py-3 px-3 text-slate-500 hidden md:table-cell">
-                                {track.album}
-                              </td>
-                              <td className="py-3 px-3 text-xs text-slate-500 hidden sm:table-cell">
-                                {track.source === 'b2'
-                                  ? 'Online · Backblaze B2'
-                                  : track.source === 'offline'
-                                    ? 'Offline · Trên máy'
-                                    : 'Online · Máy chủ'}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono text-xs text-slate-500">
-                                {(() => {
-                                  const bitKhz = formatBitAndKhz(track);
-                                  return (
-                                    <>
-                                      {track.format}
-                                      {bitKhz ? ` · ${bitKhz}` : ''}
-                                    </>
-                                  );
-                                })()}
-                              </td>
-                              <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500">
-                                {formatFileSize(track.fileSize)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-            </section>
+            <LibraryPanel
+              surfaceStyle={surfaceStyle}
+              allTracksCount={allTracks.length}
+              onlineTracksCount={tracks.length}
+              offlineTracksCount={offlineTracks.length}
+              filteredLibraryTracks={filteredLibraryTracks}
+              currentTrackId={currentTrack?.id}
+              b2Status={b2Status}
+              onlineUsedBytes={onlineUsedBytes}
+              onlineQuotaBytes={onlineQuotaBytes}
+              onlineRemainingBytes={onlineRemainingBytes}
+              librarySourceTab={librarySourceTab}
+              onLibrarySourceTabChange={setLibrarySourceTab}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              formatFilter={formatFilter}
+              onFormatFilterChange={setFormatFilter}
+              formatOptions={FORMAT_FILTER_OPTIONS}
+              offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+              offlineMessage={offlineMessage}
+              scanningOffline={scanningOffline}
+              offlineScanStats={offlineScanStats}
+              appearance={appearance}
+              onScanDownloadsFolder={handleScanDownloadsFolder}
+              onClearOffline={handleClearOffline}
+              onSelectTrackToPlay={handleSelectTrackToPlay}
+            />
           )}
 
           {activeTab === 'offline' && (
-            <section
-              style={surfaceStyle}
-              className="rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs"
-            >
-              <div className="px-6 py-5 border-b border-slate-100 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h1 className="text-xl font-bold text-slate-900">Nhạc offline trên máy</h1>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {offlineMessage ||
-                        `${offlineTracks.length} bài hát · Quét trực tiếp thư mục Download hoặc tệp nhạc trên thiết bị`}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={scanningOffline}
-                      onClick={handleScanDownloadsFolder}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <FolderSearch className="w-3.5 h-3.5" />
-                      <span>{scanningOffline ? 'Đang quét nhanh...' : 'Quét thư mục Download'}</span>
-                    </button>
-
-                    {offlineTracks.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleClearOffline}
-                        className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Xóa Offline</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Visual Live Scan Progress & Format Breakdown */}
-                {(scanningOffline || offlineScanStats) && (
-                  <div className="rounded-xl border border-sky-200/80 bg-sky-50/70 p-3.5 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-sky-900 truncate">
-                          {scanningOffline
-                            ? offlineScanStats?.phase === 'discovering'
-                              ? `Đang tìm nhạc trong "${offlineScanStats.folderName}" (${offlineScanStats.scanned} tệp)...`
-                              : offlineScanStats?.phase === 'saving'
-                                ? `Đang lưu bộ nhớ đệm ${offlineScanStats.total} bài hát...`
-                                : `Đang quét nhanh "${offlineScanStats?.folderName || 'Download'}": ${
-                                    offlineScanStats?.scanned || 0
-                                  } / ${Math.max(
-                                    offlineScanStats?.total || 0,
-                                    offlineScanStats?.scanned || 0
-                                  )} bài`
-                            : `Hoàn tất quét "${offlineScanStats?.folderName || 'Download'}": ${
-                                offlineTracks.length
-                              } bài hát trong danh sách`}
-                        </p>
-                        {scanningOffline && offlineScanStats?.currentFileName && (
-                          <p className="text-[11px] font-mono text-sky-700/90 truncate mt-0.5">
-                            {offlineScanStats.currentFileName}
-                          </p>
-                        )}
-                      </div>
-                      <span className="text-xs font-mono font-bold text-sky-800 shrink-0">
-                        {offlineScanStats && offlineScanStats.total > 0
-                          ? `${Math.min(
-                              100,
-                              Math.round(
-                                (offlineScanStats.scanned / offlineScanStats.total) * 100
-                              )
-                            )}%`
-                          : scanningOffline
-                            ? '...'
-                            : '100%'}
-                      </span>
-                    </div>
-
-                    <div className="h-2 w-full rounded-full bg-sky-100 overflow-hidden">
-                      <div
-                        className="h-full bg-sky-600 transition-all duration-150"
-                        style={{
-                          width: `${
-                            !scanningOffline
-                              ? 100
-                              : offlineScanStats && offlineScanStats.total > 0
-                                ? Math.min(
-                                    100,
-                                    Math.round(
-                                      (offlineScanStats.scanned / offlineScanStats.total) * 100
-                                    )
-                                  )
-                                : 35
-                          }%`,
-                        }}
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="rounded-lg bg-white/85 border border-sky-100 px-2 py-1.5">
-                        <p className="text-[10px] text-slate-500">Tổng trong danh sách</p>
-                        <p className="text-xs font-bold font-mono text-slate-900">
-                          {offlineTracks.length}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white/85 border border-sky-100 px-2 py-1.5">
-                        <p className="text-[10px] text-blue-800">Hi-Res Audio</p>
-                        <p className="text-xs font-bold font-mono text-blue-900">
-                          {offlineTracks.filter((t) => isHiResAudio(t)).length}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-white/85 border border-sky-100 px-2 py-1.5">
-                        <p className="text-[10px] text-sky-700">Hi-Fi / Lossless</p>
-                        <p className="text-xs font-bold font-mono text-sky-800">
-                          {offlineTracks.filter((t) => isHiFiTrack(t)).length}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Search Input + Format Filter Strip */}
-                <div className="space-y-2.5">
-                  <div className="relative max-w-md">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Tìm bài hát offline theo tên, ca sĩ..."
-                      className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-slate-400 mr-1">Định dạng:</span>
-                    {OFFLINE_FORMAT_FILTER_OPTIONS.map((fmt) => (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={() => setFormatFilter(fmt.id)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                          formatFilter === fmt.id
-                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        {fmt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {filteredOfflineTracks.length === 0 ? (
-                <div className="p-12 text-center space-y-3">
-                  <HardDrive className="w-8 h-8 text-slate-300 mx-auto" />
-                  <p className="text-sm text-slate-500">
-                    {offlineTracks.length === 0
-                      ? 'Chưa có bài hát Offline nào. Bấm "Quét thư mục Download" hoặc "Chọn tệp nhạc" ở trên để nghe nhạc có sẵn trên máy.'
-                      : 'Không có bài hát Offline nào khớp với bộ lọc hiện tại.'}
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {/* Mobile 2-line list */}
-                  <div className="sm:hidden divide-y divide-slate-100">
-                    {filteredOfflineTracks.map((track, idx) => {
-                      const isActive = currentTrack?.id === track.id;
-                      const bitKhz = formatBitAndKhz(track);
-                      return (
-                        <button
-                          key={track.id}
-                          type="button"
-                          onClick={() => {
-                            playTrack(track);
-                            setActiveTab('player');
-                          }}
-                          className={`tnhac-list-row w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
-                            isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
-                          }`}
-                        >
-                          <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
-                            {String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <div className="relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
-                            <TrackCoverImage
-                              track={track}
-                              appearance={appearance}
-                              alt={track.title}
-                              className="w-full h-full object-cover"
-                            />
-                            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
-                              {track.format}
-                            </span>
-                          </div>
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            {isActive ? (
-                              <MarqueeText
-                                text={track.title}
-                                className="text-sm text-sky-700 font-semibold"
-                              />
-                            ) : (
-                              <p className="text-sm text-slate-900 font-medium truncate">
-                                {track.title}
-                              </p>
-                            )}
-                            <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-500">
-                              <span className="min-w-0 truncate">{track.artist}</span>
-                              {bitKhz ? (
-                                <span className="font-mono text-[11px] text-sky-700 shrink-0">
-                                  {bitKhz}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <span className="text-xs font-mono text-slate-400 shrink-0">
-                            {formatFileSize(track.fileSize)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Desktop Table */}
-                  <div className="hidden sm:block overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
-                          <th className="py-3 pl-6 pr-3 w-12">#</th>
-                          <th className="py-3 px-3">Bài hát</th>
-                          <th className="py-3 px-3">Ca sĩ</th>
-                          <th className="py-3 px-3 hidden md:table-cell">Thư mục</th>
-                          <th className="py-3 px-3 text-right">Định dạng</th>
-                          <th className="py-3 pl-3 pr-6 text-right">Dung lượng</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-sm">
-                        {filteredOfflineTracks.map((track, idx) => {
-                          const isActive = currentTrack?.id === track.id;
-                          const bitKhz = formatBitAndKhz(track);
-                          return (
-                            <tr
-                              key={track.id}
-                              onClick={() => {
-                                playTrack(track);
-                                setActiveTab('player');
-                              }}
-                              className={`tnhac-list-row cursor-pointer transition-colors ${
-                                isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
-                              }`}
-                            >
-                              <td className="py-3 pl-6 pr-3 font-mono text-xs text-slate-400">
-                                {String(idx + 1).padStart(2, '0')}
-                              </td>
-                              <td className="py-3 px-3 font-medium text-slate-900">
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <div className="relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
-                                    <TrackCoverImage
-                                      track={track}
-                                      appearance={appearance}
-                                      alt={track.title}
-                                      className="w-full h-full object-cover"
-                                    />
-                                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
-                                      {track.format}
-                                    </span>
-                                  </div>
-                                  {isActive ? (
-                                    <MarqueeText
-                                      text={track.title}
-                                      className="max-w-[240px] lg:max-w-[320px] text-sky-700 font-semibold"
-                                    />
-                                  ) : (
-                                    <span className="max-w-[240px] lg:max-w-[320px] truncate">
-                                      {track.title}
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="py-3 px-3 text-slate-600 max-w-[160px] lg:max-w-[220px] truncate">
-                                {track.artist}
-                              </td>
-                              <td className="py-3 px-3 text-slate-500 hidden md:table-cell">
-                                {track.album}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono text-xs text-slate-500">
-                                {track.format}
-                                {bitKhz ? ` · ${bitKhz}` : ''}
-                              </td>
-                              <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500">
-                                {formatFileSize(track.fileSize)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-            </section>
+            <OfflinePanel
+              surfaceStyle={surfaceStyle}
+              offlineTracks={offlineTracks}
+              filteredOfflineTracks={filteredOfflineTracks}
+              currentTrackId={currentTrack?.id}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              formatFilter={formatFilter}
+              onFormatFilterChange={setFormatFilter}
+              offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+              offlineMessage={offlineMessage}
+              scanningOffline={scanningOffline}
+              offlineScanStats={offlineScanStats}
+              appearance={appearance}
+              onScanDownloadsFolder={handleScanDownloadsFolder}
+              onClearOffline={handleClearOffline}
+              onSelectTrackToPlay={handleSelectTrackToPlay}
+            />
           )}
 
           {activeTab === 'admin' && (
@@ -2356,19 +1978,10 @@ export default function App() {
               tracks={tracks}
               b2Status={b2Status}
               surfaceStyle={surfaceStyle}
-              onLoginSuccess={(token, user) => {
-                setAdminToken(token);
-                setAdminUsername(user);
-              }}
-              onLogout={() => {
-                setAdminToken(null);
-                setAdminUsername(null);
-              }}
+              onLoginSuccess={handleAdminLoginSuccess}
+              onLogout={handleAdminLogout}
               onTracksUpdated={handleTracksUpdated}
-              onSelectTrackToPlay={(track) => {
-                playTrack(track);
-                setActiveTab('player');
-              }}
+              onSelectTrackToPlay={handleSelectTrackToPlay}
               onServerUrlUpdated={fetchTracks}
             />
           )}
@@ -2502,52 +2115,56 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Cài đặt Drawer (Ảnh nền & Trong suốt + Quản trị) */}
-      <AppearanceDrawer
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        settings={appearance}
-        onChange={setAppearance}
-        adminAuthenticated={Boolean(adminToken)}
-        adminUsername={adminUsername}
-        b2Status={b2Status}
-        onOpenAdmin={() => setActiveTab('admin')}
-      />
+      {/* Cài đặt Drawer (mounted only when open) */}
+      {settingsOpen && (
+        <AppearanceDrawer
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          settings={appearance}
+          onChange={setAppearance}
+          adminAuthenticated={Boolean(adminToken)}
+          adminUsername={adminUsername}
+          b2Status={b2Status}
+          onOpenAdmin={() => setActiveTab('admin')}
+        />
+      )}
 
-      {/* DLNA/UPnP & Multi-device Wi-Fi Sync Modal */}
-      <CastModal
-        open={castModalOpen}
-        onClose={() => setCastModalOpen(false)}
-        currentTrack={currentTrack}
-        dlnaDevices={dlna.devices}
-        dlnaScanning={dlna.scanning}
-        dlnaCasting={dlna.casting}
-        dlnaActiveDevice={dlna.activeDevice}
-        dlnaMessage={dlna.dlnaMessage}
-        dlnaError={dlna.dlnaError}
-        onScanDlna={dlna.scanDevices}
-        onCastDlna={(dev) => {
-          if (currentTrack) dlna.castTrack(dev, currentTrack);
-        }}
-        onControlDlna={dlna.controlPlayback}
-        deviceName={sync.deviceName}
-        onChangeDeviceName={sync.setDeviceName}
-        syncConnected={sync.connected}
-        syncConnecting={sync.connecting}
-        syncRoomCode={sync.roomCode}
-        syncRole={sync.role}
-        syncPeers={sync.peers}
-        syncRttMs={sync.rttMs}
-        syncError={sync.syncError}
-        syncModeLabel={sync.syncModeLabel}
-        discoveredLanRooms={sync.discoveredLanRooms}
-        onRefreshLanRooms={sync.refreshLanRooms}
-        onJoinSyncRoom={sync.joinRoom}
-        onLeaveSyncRoom={sync.leaveRoom}
-        p2pStatus={p2p.p2pStatus}
-        p2pProgress={p2p.p2pProgress}
-        p2pMessage={p2p.p2pMessage}
-      />
+      {/* DLNA/UPnP & Multi-device Wi-Fi Sync Modal (mounted only when open) */}
+      {castModalOpen && (
+        <CastModal
+          open={castModalOpen}
+          onClose={() => setCastModalOpen(false)}
+          currentTrack={currentTrack}
+          dlnaDevices={dlna.devices}
+          dlnaScanning={dlna.scanning}
+          dlnaCasting={dlna.casting}
+          dlnaActiveDevice={dlna.activeDevice}
+          dlnaMessage={dlna.dlnaMessage}
+          dlnaError={dlna.dlnaError}
+          onScanDlna={dlna.scanDevices}
+          onCastDlna={(dev) => {
+            if (currentTrack) dlna.castTrack(dev, currentTrack);
+          }}
+          onControlDlna={dlna.controlPlayback}
+          deviceName={sync.deviceName}
+          onChangeDeviceName={sync.setDeviceName}
+          syncConnected={sync.connected}
+          syncConnecting={sync.connecting}
+          syncRoomCode={sync.roomCode}
+          syncRole={sync.role}
+          syncPeers={sync.peers}
+          syncRttMs={sync.rttMs}
+          syncError={sync.syncError}
+          syncModeLabel={sync.syncModeLabel}
+          discoveredLanRooms={sync.discoveredLanRooms}
+          onRefreshLanRooms={sync.refreshLanRooms}
+          onJoinSyncRoom={sync.joinRoom}
+          onLeaveSyncRoom={sync.leaveRoom}
+          p2pStatus={p2p.p2pStatus}
+          p2pProgress={p2p.p2pProgress}
+          p2pMessage={p2p.p2pMessage}
+        />
+      )}
     </div>
   );
 }
