@@ -108,8 +108,20 @@ jobs:
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
+      - name: Check Signing Keystore Secret
+        id: keystore_cfg
+        shell: bash
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${SECRET_KEYSTORE_B64:-}" ]; then
+            echo "has_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secret=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Restore Release Keystore Cache
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        if: steps.keystore_cfg.outputs.has_secret != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.android/tnhac-release.keystore
