@@ -36,6 +36,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AppearanceDrawer } from './components/AppearanceDrawer';
 import { CastModal } from './components/CastModal';
 import { LyricsPanel } from './components/LyricsPanel';
+import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer } from './components/TTPodVisualizer';
@@ -226,6 +227,7 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [trackEnded, setTrackEnded] = useState(false);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
   const [showVolumePopover, setShowVolumePopover] = useState(false);
@@ -616,6 +618,7 @@ export default function App() {
   const playTrack = useCallback(
     (track: Track) => {
       setAudioError('');
+      setTrackEnded(false);
       setUseCorsFallback(false);
       setCurrentTrackId(track.id);
       if (plainAudioRef.current) {
@@ -670,6 +673,7 @@ export default function App() {
     if (!useCorsFallback) ensureAudioGraph();
 
     if (audioEl.paused) {
+      setTrackEnded(false);
       const streamUrl = getTrackAudioUrl(currentTrack);
       if (streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
         audioEl.src = streamUrl;
@@ -705,6 +709,7 @@ export default function App() {
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
+    setTrackEnded(false);
     if (shuffle && allTracks.length > 1) {
       const candidates = allTracks.filter((t) => t.id !== currentTrack?.id);
       const randomTrack = candidates[Math.floor(Math.random() * candidates.length)];
@@ -718,6 +723,7 @@ export default function App() {
 
   const handlePrev = useCallback(() => {
     if (allTracks.length === 0) return;
+    setTrackEnded(false);
     const audioEl = getActiveAudioEl();
     if (audioEl && audioEl.currentTime > 3) {
       audioEl.currentTime = 0;
@@ -732,6 +738,9 @@ export default function App() {
     (timeSec: number) => {
       const audioEl = getActiveAudioEl();
       if (!audioEl) return;
+      if (duration > 0 && timeSec < duration - 0.35) {
+        setTrackEnded(false);
+      }
       audioEl.currentTime = timeSec;
       setCurrentTime(timeSec);
       if (sync.connected && !suppressingSyncBroadcastRef.current) {
@@ -742,7 +751,7 @@ export default function App() {
         });
       }
     },
-    [currentTrack, getActiveAudioEl, sync]
+    [currentTrack, duration, getActiveAudioEl, sync]
   );
 
   // Automatic playback error diagnosis & recovery (CORS fallback, B2 cap JSON error, Direct B2, LAN->WebRTC->WS-tunnel fallback)
@@ -1133,10 +1142,12 @@ export default function App() {
           if (repeatMode === 'off') {
             const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
             if (idx === allTracks.length - 1 && !shuffle) {
+              setTrackEnded(true);
               setIsPlaying(false);
               return;
             }
           }
+          setTrackEnded(true);
           handleNext();
         }}
         onError={(e) => {
@@ -1166,6 +1177,15 @@ export default function App() {
             plainAudioRef.current.play().catch(() => {});
             return;
           }
+          if (repeatMode === 'off') {
+            const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
+            if (idx === allTracks.length - 1 && !shuffle) {
+              setTrackEnded(true);
+              setIsPlaying(false);
+              return;
+            }
+          }
+          setTrackEnded(true);
           handleNext();
         }}
         onError={(e) => {
@@ -1397,21 +1417,19 @@ export default function App() {
 
                 {/* Seekbar + Centered Track Info + Single-Row 7 Transport Controls */}
                 <div className="space-y-4 pt-2 border-t border-slate-100">
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs font-mono text-slate-500 w-11 text-right">
+                  <div className="flex items-end gap-3">
+                    <span className="text-xs font-mono text-slate-500 w-11 text-right pb-0.5">
                       {formatTime(currentTime)}
                     </span>
-                    <input
-                      type="range"
-                      aria-label="Thanh tiến trình bài hát"
-                      min={0}
-                      max={duration > 0 ? duration : 100}
-                      step={0.1}
-                      value={Math.min(currentTime, duration > 0 ? duration : 100)}
-                      onChange={(e) => handleSeek(Number(e.target.value))}
-                      className="flex-1 ttpod-range"
+                    <MarioSeekbar
+                      currentTime={currentTime}
+                      duration={duration}
+                      isPlaying={isPlaying}
+                      isEnded={trackEnded}
+                      hasTrack={Boolean(currentTrack)}
+                      onSeek={handleSeek}
                     />
-                    <span className="text-xs font-mono text-slate-500 w-11">
+                    <span className="text-xs font-mono text-slate-500 w-11 pb-0.5">
                       {formatTime(duration)}
                     </span>
                   </div>

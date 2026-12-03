@@ -136,20 +136,20 @@ export function TTPodVisualizer({
 
           const grad = ctx.createLinearGradient(0, baselineY - maxBarHeight, 0, baselineY);
           if (hasVisibleCover) {
-            grad.addColorStop(0, '#e0f2fe');
-            grad.addColorStop(0.45, '#38bdf8');
-            grad.addColorStop(1, '#0284c7');
+            grad.addColorStop(0, 'rgba(125, 211, 252, 0.6)');
+            grad.addColorStop(0.5, 'rgba(14, 165, 233, 0.6)');
+            grad.addColorStop(1, 'rgba(2, 132, 199, 0.6)');
           } else {
-            grad.addColorStop(0, '#0284c7');
-            grad.addColorStop(0.55, '#0ea5e9');
-            grad.addColorStop(1, '#7dd3fc');
+            grad.addColorStop(0, 'rgba(2, 132, 199, 0.6)');
+            grad.addColorStop(0.55, 'rgba(14, 165, 233, 0.6)');
+            grad.addColorStop(1, 'rgba(125, 211, 252, 0.6)');
           }
 
           ctx.save();
           ctx.shadowColor = hasVisibleCover
-            ? 'rgba(56, 189, 248, 0.85)'
-            : 'rgba(255, 255, 255, 0.75)';
-          ctx.shadowBlur = hasVisibleCover ? 10 : 5;
+            ? 'rgba(56, 189, 248, 0.45)'
+            : 'rgba(255, 255, 255, 0.5)';
+          ctx.shadowBlur = hasVisibleCover ? 6 : 4;
           ctx.fillStyle = grad;
           const radius = Math.min(3, barWidth / 2);
           ctx.beginPath();
@@ -158,18 +158,18 @@ export function TTPodVisualizer({
           ctx.restore();
 
           ctx.fillStyle = hasVisibleCover
-            ? 'rgba(125, 211, 252, 0.35)'
-            : 'rgba(14, 165, 233, 0.2)';
+            ? 'rgba(56, 189, 248, 0.24)'
+            : 'rgba(14, 165, 233, 0.16)';
           ctx.fillRect(x, baselineY + 3, barWidth, Math.min(12, barH * 0.16));
 
           const peakY = baselineY - peaksRef.current[i] - 4;
           ctx.save();
           if (hasVisibleCover) {
-            ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
-            ctx.shadowBlur = 6;
-            ctx.fillStyle = '#f0f9ff';
+            ctx.shadowColor = 'rgba(186, 230, 253, 0.75)';
+            ctx.shadowBlur = 4;
+            ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
           } else {
-            ctx.fillStyle = '#0369a1';
+            ctx.fillStyle = 'rgba(3, 105, 161, 0.72)';
           }
           ctx.beginPath();
           ctx.roundRect(x, Math.max(4, peakY), barWidth, 2.5, 1.25);
