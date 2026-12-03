@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { AppearanceSettings, Track } from '../types/music';
 import { resolveApiUrl } from '../utils/api';
 
@@ -51,7 +51,7 @@ interface TrackCoverImageProps {
   defaultStyleEnabled?: boolean;
 }
 
-export function TrackCoverImage({
+export const TrackCoverImage = memo(function TrackCoverImage({
   track,
   coverUrl,
   appearance,
@@ -110,6 +110,8 @@ export function TrackCoverImage({
     <img
       src={activeSrc}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       style={defaultStyle}
       onError={() => {
@@ -122,4 +124,4 @@ export function TrackCoverImage({
       className={className}
     />
   );
-}
+});

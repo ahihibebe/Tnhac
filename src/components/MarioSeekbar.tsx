@@ -1,3 +1,5 @@
+import { memo } from 'react';
+
 interface MarioSeekbarProps {
   currentTime: number;
   duration: number;
@@ -7,7 +9,7 @@ interface MarioSeekbarProps {
   onSeek: (timeSec: number) => void;
 }
 
-export function MarioSeekbar({
+export const MarioSeekbar = memo(function MarioSeekbar({
   currentTime,
   duration,
   isPlaying,
@@ -283,4 +285,4 @@ export function MarioSeekbar({
       />
     </div>
   );
-}
+});

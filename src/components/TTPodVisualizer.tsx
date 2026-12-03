@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
 import { TrackCoverImage } from './TrackCoverImage';
 
@@ -20,7 +20,7 @@ interface TTPodVisualizerProps {
   audioBadge?: VisualizerAudioBadge | null;
 }
 
-export function TTPodVisualizer({
+export const TTPodVisualizer = memo(function TTPodVisualizer({
   analyser,
   isPlaying,
   mode,
@@ -51,26 +51,12 @@ export function TTPodVisualizer({
     if (!ctx) return;
 
     let rafId = 0;
+    let idleFramesRemaining = isPlaying ? Infinity : 28;
     const freqData = new Uint8Array(analyser ? analyser.frequencyBinCount : 128);
     const timeData = new Uint8Array(analyser ? analyser.frequencyBinCount : 128);
 
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const nextW = Math.max(1, Math.floor(rect.width * dpr));
-      const nextH = Math.max(1, Math.floor(rect.height * dpr));
-      if (canvas.width !== nextW || canvas.height !== nextH) {
-        canvas.width = nextW;
-        canvas.height = nextH;
-      }
-    };
-
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
-
-    const renderFrame = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const drawFrame = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const width = canvas.width / dpr;
       const height = canvas.height / dpr;
 
@@ -90,7 +76,7 @@ export function TTPodVisualizer({
 
       if (mode === 'bars') {
         const hasVisibleCover = coverOpacityRef.current > 0.12;
-        const barCount = Math.min(52, Math.max(28, Math.floor(width / 14)));
+        const barCount = Math.min(48, Math.max(24, Math.floor(width / 14)));
         const gap = Math.max(3, Math.floor(width * 0.005));
         const totalGap = gap * (barCount - 1);
         const barWidth = Math.max(4, (width - 16 - totalGap) / barCount);
@@ -107,7 +93,20 @@ export function TTPodVisualizer({
         ctx.lineTo(startX + barWidth * barCount + totalGap, baselineY + 1);
         ctx.stroke();
 
+        // Hoist gradient outside loop (1 allocation per frame instead of 48)
+        const barGrad = ctx.createLinearGradient(0, baselineY - maxBarHeight, 0, baselineY);
+        if (hasVisibleCover) {
+          barGrad.addColorStop(0, 'rgba(125, 211, 252, 0.6)');
+          barGrad.addColorStop(0.5, 'rgba(14, 165, 233, 0.6)');
+          barGrad.addColorStop(1, 'rgba(2, 132, 199, 0.6)');
+        } else {
+          barGrad.addColorStop(0, 'rgba(2, 132, 199, 0.6)');
+          barGrad.addColorStop(0.55, 'rgba(14, 165, 233, 0.6)');
+          barGrad.addColorStop(1, 'rgba(125, 211, 252, 0.6)');
+        }
+
         const binLimit = Math.floor(freqData.length * 0.72);
+        const radius = Math.min(3, barWidth / 2);
 
         for (let i = 0; i < barCount; i += 1) {
           const binIdx = Math.min(
@@ -115,7 +114,7 @@ export function TTPodVisualizer({
             Math.floor(Math.pow(i / barCount, 1.15) * binLimit)
           );
           const rawVal = analyser && isPlaying ? freqData[binIdx] / 255 : 0;
-          const idleVal = 0.03 + 0.025 * Math.sin(phaseRef.current * 1.4 + i * 0.25);
+          const idleVal = 0.03 + 0.018 * Math.sin(phaseRef.current * 1.4 + i * 0.25);
           const target = isPlaying ? Math.max(0.03, rawVal) : idleVal;
 
           smoothBarsRef.current[i] =
@@ -134,28 +133,10 @@ export function TTPodVisualizer({
           const x = startX + i * (barWidth + gap);
           const y = baselineY - barH;
 
-          const grad = ctx.createLinearGradient(0, baselineY - maxBarHeight, 0, baselineY);
-          if (hasVisibleCover) {
-            grad.addColorStop(0, 'rgba(125, 211, 252, 0.6)');
-            grad.addColorStop(0.5, 'rgba(14, 165, 233, 0.6)');
-            grad.addColorStop(1, 'rgba(2, 132, 199, 0.6)');
-          } else {
-            grad.addColorStop(0, 'rgba(2, 132, 199, 0.6)');
-            grad.addColorStop(0.55, 'rgba(14, 165, 233, 0.6)');
-            grad.addColorStop(1, 'rgba(125, 211, 252, 0.6)');
-          }
-
-          ctx.save();
-          ctx.shadowColor = hasVisibleCover
-            ? 'rgba(56, 189, 248, 0.45)'
-            : 'rgba(255, 255, 255, 0.5)';
-          ctx.shadowBlur = hasVisibleCover ? 6 : 4;
-          ctx.fillStyle = grad;
-          const radius = Math.min(3, barWidth / 2);
+          ctx.fillStyle = barGrad;
           ctx.beginPath();
           ctx.roundRect(x, y, barWidth, Math.max(2, barH), [radius, radius, 1, 1]);
           ctx.fill();
-          ctx.restore();
 
           ctx.fillStyle = hasVisibleCover
             ? 'rgba(56, 189, 248, 0.24)'
@@ -163,18 +144,12 @@ export function TTPodVisualizer({
           ctx.fillRect(x, baselineY + 3, barWidth, Math.min(12, barH * 0.16));
 
           const peakY = baselineY - peaksRef.current[i] - 4;
-          ctx.save();
-          if (hasVisibleCover) {
-            ctx.shadowColor = 'rgba(186, 230, 253, 0.75)';
-            ctx.shadowBlur = 4;
-            ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
-          } else {
-            ctx.fillStyle = 'rgba(3, 105, 161, 0.72)';
-          }
+          ctx.fillStyle = hasVisibleCover
+            ? 'rgba(224, 242, 254, 0.85)'
+            : 'rgba(3, 105, 161, 0.72)';
           ctx.beginPath();
           ctx.roundRect(x, Math.max(4, peakY), barWidth, 2.5, 1.25);
           ctx.fill();
-          ctx.restore();
         }
       } else if (mode === 'wave') {
         const midY = height * 0.52;
@@ -196,7 +171,7 @@ export function TTPodVisualizer({
 
         layers.forEach((layer, layerIdx) => {
           ctx.beginPath();
-          const steps = 80;
+          const steps = 64;
           for (let s = 0; s <= steps; s += 1) {
             const ratio = s / steps;
             const x = ratio * width;
@@ -215,13 +190,9 @@ export function TTPodVisualizer({
             else ctx.lineTo(x, y);
           }
 
-          ctx.save();
-          ctx.shadowColor = 'rgba(255, 255, 255, 0.75)';
-          ctx.shadowBlur = 4;
           ctx.strokeStyle = layer.color;
           ctx.lineWidth = layerIdx === 2 ? 2.4 : 1.5;
           ctx.stroke();
-          ctx.restore();
 
           ctx.lineTo(width, midY);
           ctx.lineTo(0, midY);
@@ -234,15 +205,14 @@ export function TTPodVisualizer({
         const cy = height / 2;
         const baseRadius = Math.min(width, height) * 0.31;
         const maxSpike = Math.min(width, height) * 0.14;
-        const bars = 64;
+        const bars = 56;
 
-        ctx.save();
-        ctx.shadowColor = 'rgba(255, 255, 255, 0.75)';
-        ctx.shadowBlur = 4;
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
         for (let i = 0; i < bars; i += 1) {
           const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
           const binIdx = Math.min(freqData.length - 1, Math.floor((i / bars) * (freqData.length * 0.6)));
-          const val = analyser && isPlaying ? freqData[binIdx] / 255 : 0.06 + 0.03 * Math.sin(phaseRef.current + i * 0.3);
+          const val = analyser && isPlaying ? freqData[binIdx] / 255 : 0.06 + 0.02 * Math.sin(phaseRef.current + i * 0.3);
           const len = 6 + val * maxSpike;
 
           const x1 = cx + Math.cos(angle) * (baseRadius + 6);
@@ -251,24 +221,53 @@ export function TTPodVisualizer({
           const y2 = cy + Math.sin(angle) * (baseRadius + 6 + len);
 
           ctx.strokeStyle = i % 2 === 0 ? '#0284c7' : '#38bdf8';
-          ctx.lineWidth = 2.5;
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
           ctx.stroke();
         }
-        ctx.restore();
       }
 
       ctx.restore();
-      rafId = requestAnimationFrame(renderFrame);
     };
 
-    rafId = requestAnimationFrame(renderFrame);
+    const scheduleNext = () => {
+      if (isPlaying) {
+        rafId = requestAnimationFrame(tick);
+      } else if (idleFramesRemaining > 0) {
+        idleFramesRemaining -= 1;
+        rafId = requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const tick = () => {
+      drawFrame();
+      scheduleNext();
+    };
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const nextW = Math.max(1, Math.floor(rect.width * dpr));
+      const nextH = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
+        if (!isPlaying && rafId === 0) {
+          drawFrame();
+        }
+      }
+    };
+
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    rafId = requestAnimationFrame(tick);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
   }, [analyser, isPlaying, mode]);
@@ -292,7 +291,7 @@ export function TTPodVisualizer({
           ) : null}
 
           <span
-            className={`inline-flex items-center gap-1 rounded-lg border bg-white/95 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-mono shadow-xs backdrop-blur-xs whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 rounded-lg border bg-white/95 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-mono shadow-xs whitespace-nowrap ${
               audioBadge.isHiRes
                 ? 'border-green-500/80'
                 : audioBadge.isLossless
@@ -348,8 +347,8 @@ export function TTPodVisualizer({
             style={{ opacity: coverOpacity }}
           >
             <div
-              className={`w-full h-full transition-all duration-300 ${
-                mode === 'bars' ? 'scale-[1.03] blur-[2px] brightness-[0.78] saturate-90' : ''
+              className={`w-full h-full ${
+                mode === 'bars' ? 'scale-[1.03] blur-[1.5px] brightness-[0.80] saturate-90' : ''
               }`}
             >
               <TrackCoverImage
@@ -388,4 +387,4 @@ export function TTPodVisualizer({
       )}
     </div>
   );
-}
+});

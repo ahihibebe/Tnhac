@@ -22,6 +22,11 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  .tnhac-list-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 62px;
+  }
 }
 
 /* Crisp custom range inputs */

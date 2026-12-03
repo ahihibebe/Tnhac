@@ -7,7 +7,7 @@
 
 - **Tải trực tiếp APK mới nhất:** [TNhac-release.apk](../../releases/latest/download/TNhac-release.apk)
 - **Trang phát hành (Releases):** [Xem danh sách phiên bản APK](../../releases)
-- *(Link phiên bản, dung lượng và mã SHA-256 sẽ tự động cập nhật ngay sau mỗi lần GitHub Actions build thành công)*
+- *(Nút tải luôn trỏ tới bản Release APK mới nhất trên trang chủ Repo; xem chi tiết phiên bản, dung lượng và mã SHA-256 tại trang Releases)*
 <!-- APK_RELEASE_END -->
 
 ---

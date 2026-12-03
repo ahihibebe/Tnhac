@@ -85,9 +85,19 @@ export async function readJsonResponse<T = Record<string, unknown>>(res: Respons
       // fall through
     }
   }
+  const trimmed = text.trim().toLowerCase();
+  const isHtmlFallback =
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html');
+  if (isHtmlFallback && isCapacitorNative() && !getServerBaseUrl()) {
+    throw new Error('Chưa cấu hình Địa chỉ máy chủ (chỉ cần khi dùng Nhạc Online).');
+  }
   const hint = diagnoseServerUrlHint(res.url || getServerBaseUrl());
   throw new Error(
-    `Máy chủ phản hồi không phải dữ liệu JSON (${res.status}). ${hint || 'Kiểm tra lại Địa chỉ máy chủ.'}`
+    isHtmlFallback
+      ? `Địa chỉ máy chủ đang trả về trang web thay vì API JSON (${res.status}). ${hint || 'Kiểm tra lại Địa chỉ máy chủ trong Cài đặt.'}`
+      : `Máy chủ phản hồi không phải dữ liệu JSON (${res.status}). ${hint || 'Kiểm tra lại Địa chỉ máy chủ.'}`
   );
 }
 

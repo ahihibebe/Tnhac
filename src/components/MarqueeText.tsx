@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 
 interface MarqueeTextProps {
   text: string;
@@ -28,7 +28,35 @@ function subscribeResize(cb: () => void): () => void {
   };
 }
 
-export function MarqueeText({ text, className = '', center = false }: MarqueeTextProps) {
+const visibilityCallbacks = new WeakMap<Element, (visible: boolean) => void>();
+let sharedIntersectionObserver: IntersectionObserver | null = null;
+
+function observeVisibility(el: Element, cb: (visible: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {};
+  if (!sharedIntersectionObserver) {
+    sharedIntersectionObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const handler = visibilityCallbacks.get(entry.target);
+          if (handler) handler(entry.isIntersecting);
+        }
+      },
+      { rootMargin: '80px 0px' }
+    );
+  }
+  visibilityCallbacks.set(el, cb);
+  sharedIntersectionObserver.observe(el);
+  return () => {
+    visibilityCallbacks.delete(el);
+    sharedIntersectionObserver?.unobserve(el);
+  };
+}
+
+export const MarqueeText = memo(function MarqueeText({
+  text,
+  className = '',
+  center = false,
+}: MarqueeTextProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLSpanElement | null>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
@@ -37,16 +65,8 @@ export function MarqueeText({ text, className = '', center = false }: MarqueeTex
 
   useEffect(() => {
     const containerEl = containerRef.current;
-    if (!containerEl || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry) setInView(entry.isIntersecting);
-      },
-      { rootMargin: '80px 0px' }
-    );
-    io.observe(containerEl);
-    return () => io.disconnect();
+    if (!containerEl) return;
+    return observeVisibility(containerEl, setInView);
   }, []);
 
   useEffect(() => {
@@ -111,4 +131,4 @@ export function MarqueeText({ text, className = '', center = false }: MarqueeTex
       </div>
     </div>
   );
-}
+});

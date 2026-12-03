@@ -1694,7 +1694,55 @@ function main() {
         'dependencies {',
         'dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"'
       );
-      fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+    }
+
+    gradle = gradle.replace(
+      /\bversionCode\s+\d+/,
+      'versionCode (System.getenv("APK_VERSION_CODE") ?: "1").toInteger()'
+    );
+    gradle = gradle.replace(
+      /\bversionName\s+"[^"]*"/,
+      'versionName (System.getenv("APK_VERSION_NAME") ?: "1.0.0")'
+    );
+
+    if (!gradle.includes('signingConfigs {')) {
+      gradle = gradle.replace(
+        '    buildTypes {',
+        `    signingConfigs {
+        release {
+            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (ksPath && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {`
+      );
+    }
+
+    if (!gradle.includes('signingConfig signingConfigs.release')) {
+      gradle = gradle.replace(
+        /buildTypes\s*\{\s*release\s*\{/,
+        `buildTypes {
+        release {
+            if (System.getenv("ANDROID_KEYSTORE_PATH")) {
+                signingConfig signingConfigs.release
+            }`
+      );
+    }
+
+    fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+  }
+
+  const proguardPath = path.join(androidDir, 'app', 'proguard-rules.pro');
+  if (fs.existsSync(proguardPath)) {
+    let proguard = fs.readFileSync(proguardPath, 'utf8');
+    if (!proguard.includes('com.tnhac.player')) {
+      proguard += '\n-keep class com.tnhac.player.** { *; }\n';
+      fs.writeFileSync(proguardPath, proguard, 'utf8');
     }
   }
 

@@ -1,4 +1,4 @@
-name: Build TNhac Android APK
+name: Build & Release TNhac Android APK
 
 on:
   workflow_dispatch:
@@ -6,6 +6,11 @@ on:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -103,30 +108,123 @@ jobs:
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
+      - name: Restore Release Keystore Cache
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/tnhac-release.keystore
+          key: tnhac-release-keystore-v1-${{ github.run_id }}
+          restore-keys: |
+            tnhac-release-keystore-v1-
+
+      - name: Setup Release Keystore & Version
+        shell: bash
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          KEYSTORE_PATH="$HOME/.android/tnhac-release.keystore"
+          mkdir -p "$HOME/.android"
+
+          if [ -n "${SECRET_KEYSTORE_B64:-}" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            KEYSTORE_PASS="${SECRET_KEYSTORE_PASS:-tnhac-release-store}"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-tnhac}"
+            KEY_PASS="${SECRET_KEY_PASS:-$KEYSTORE_PASS}"
+          else
+            KEYSTORE_PASS="tnhac-release-store"
+            KEY_ALIAS="tnhac"
+            KEY_PASS="tnhac-release-store"
+            if [ ! -f "$KEYSTORE_PATH" ]; then
+              echo "Generating persistent release keystore..."
+              keytool -genkeypair -v \
+                -keystore "$KEYSTORE_PATH" \
+                -storetype PKCS12 \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -alias "$KEY_ALIAS" \
+                -storepass "$KEYSTORE_PASS" \
+                -keypass "$KEY_PASS" \
+                -dname "CN=TNhac, OU=Player, O=TNhac, L=HCM, S=VN, C=VN"
+            else
+              echo "Reusing cached release keystore for seamless upgrade installs."
+            fi
+          fi
+
+          APK_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          APK_VERSION_NAME="${RELEASE_TAG#v}"
+
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+            echo "APK_VERSION_CODE=$APK_VERSION_CODE"
+            echo "APK_VERSION_NAME=$APK_VERSION_NAME"
+            echo "RELEASE_TAG=$RELEASE_TAG"
+          } >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle
+        env:
+          VITE_API_BASE_URL: ${{ vars.TNHAC_SERVER_URL }}
         run: npm run build
 
       - name: Prepare Capacitor Android project & OfflineMusicPlugin
         run: node scripts/prepare-android.mjs
 
-      - name: Build Debug APK
+      - name: Build Signed Release APK
         working-directory: android
         run: |
           if [ ! -f local.properties ] && [ -n "${ANDROID_HOME:-}" ]; then
             printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           fi
-          chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+          chmod +x gradlew && ./gradlew assembleRelease --no-daemon
 
-      - name: Copy APK artifact
+      - name: Package & Verify Release APK
         run: |
+          set -euo pipefail
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/TNhac-debug.apk
+          cp android/app/build/outputs/apk/release/app-release.apk release-apk/TNhac-release.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs release-apk/TNhac-release.apk
+          fi
+
+      - name: Publish Release APK to Repo Homepage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK_FILE="release-apk/TNhac-release.apk"
+          SHA256="$(sha256sum "$APK_FILE" | awk '{print $1}')"
+          SIZE_MB="$(awk -v b="$(stat -c%s "$APK_FILE")" 'BEGIN { printf "%.2f MB", b/1048576 }')"
+          NOTES=$(printf '## TNhac Android APK (%s)\n\n- **Phiên bản:** `%s` (versionCode `%s`)\n- **Tệp APK:** `TNhac-release.apk` (%s)\n- **SHA-256:** `%s`\n- **Cài đè nâng cấp:** Đã ký bằng Release Keystore đồng bộ và tăng `versionCode` tự động để cài đè giữ nguyên dữ liệu. *(Nếu máy đang cài bản debug cũ khác chữ ký, chỉ cần gỡ bản debug cũ 1 lần đầu.)*\n' "$RELEASE_TAG" "$APK_VERSION_NAME" "$APK_VERSION_CODE" "$SIZE_MB" "$SHA256")
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber
+            gh release edit "$RELEASE_TAG" --title "TNhac ${RELEASE_TAG}" --notes "$NOTES" --latest
+          else
+            gh release create "$RELEASE_TAG" "$APK_FILE" \
+              --title "TNhac ${RELEASE_TAG}" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --latest
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: TNhac-APK
-          path: release-apk/TNhac-debug.apk
+          path: release-apk/TNhac-release.apk
