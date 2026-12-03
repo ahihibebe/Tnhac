@@ -104,12 +104,7 @@ jobs:
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps --no-audit --no-fund
-          fi
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle
         run: npm run build
