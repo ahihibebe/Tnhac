@@ -148,6 +148,9 @@ export function useMultiDeviceSync({
   const clockOffsetRef = useRef<number>(0);
   const roleRef = useRef<'host' | 'guest'>('guest');
   roleRef.current = role;
+  const wasNativeLanRef = useRef<boolean>(false);
+  const discoveredLanRoomsRef = useRef<NativeLanSyncRoomInfo[]>([]);
+  discoveredLanRoomsRef.current = discoveredLanRooms;
 
   const onRemoteStateRef = useRef(onRemoteState);
   onRemoteStateRef.current = onRemoteState;
@@ -198,7 +201,7 @@ export function useMultiDeviceSync({
     return false;
   }, [clientId]);
 
-  const leaveRoom = useCallback(() => {
+  const clearRoomTransportState = useCallback((stopNative: boolean) => {
     if (pingTimerRef.current) {
       window.clearInterval(pingTimerRef.current);
       pingTimerRef.current = null;
@@ -219,12 +222,16 @@ export function useMultiDeviceSync({
       wsRef.current = null;
     }
     if (lanRoomBaseUrlRef.current) {
-      fetch(`${lanRoomBaseUrlRef.current}/sync-room/leave`, {
+      const prevBase = lanRoomBaseUrlRef.current;
+      lanRoomBaseUrlRef.current = '';
+      fetch(`${prevBase}/sync-room/leave`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clientId }),
       }).catch(() => {});
-      lanRoomBaseUrlRef.current = '';
+    }
+    if (stopNative && wasNativeLanRef.current) {
+      wasNativeLanRef.current = false;
       stopNativeLanSyncRoom().catch(() => {});
     }
     setConnected(false);
@@ -234,25 +241,33 @@ export function useMultiDeviceSync({
     setSyncModeLabel('');
   }, [clientId]);
 
+  const leaveRoom = useCallback(() => {
+    clearRoomTransportState(true);
+  }, [clearRoomTransportState]);
+
   useEffect(() => {
     return () => {
-      leaveRoom();
+      clearRoomTransportState(true);
     };
-  }, [leaveRoom]);
+  }, [clearRoomTransportState]);
 
-  const resolveSyncWsUrl = useCallback(async (): Promise<{
+  const resolveSyncWsUrl = useCallback(async (timeoutMs = 1500): Promise<{
     wsUrl: string | null;
     lanHostRoom?: NativeLanSyncRoomInfo;
     discoveredRooms: NativeLanSyncRoomInfo[];
   }> => {
     const manualBase = getServerBaseUrl();
     if (manualBase) {
-      const parsed = new URL(manualBase);
-      const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-      return {
-        wsUrl: `${proto}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}/ws/sync`,
-        discoveredRooms: [],
-      };
+      try {
+        const parsed = new URL(manualBase);
+        const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        return {
+          wsUrl: `${proto}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}/ws/sync`,
+          discoveredRooms: [],
+        };
+      } catch {
+        // Fall through to native / browser discovery if URL malformed
+      }
     }
 
     if (!isCapacitorNative() && typeof window !== 'undefined') {
@@ -264,15 +279,19 @@ export function useMultiDeviceSync({
     }
 
     // On Native APK without manual Server URL: auto-discover Node server or APK host on same Wi-Fi!
-    const discovery = await discoverNativeLanSyncRooms(1500);
+    const discovery = await discoverNativeLanSyncRooms(timeoutMs);
     setDiscoveredLanRooms(discovery.rooms);
 
     if (discovery.serverUrls.length > 0) {
-      const parsed = new URL(discovery.serverUrls[0]);
-      return {
-        wsUrl: `ws://${parsed.host}/ws/sync`,
-        discoveredRooms: discovery.rooms,
-      };
+      try {
+        const parsed = new URL(discovery.serverUrls[0]);
+        return {
+          wsUrl: `ws://${parsed.host}/ws/sync`,
+          discoveredRooms: discovery.rooms,
+        };
+      } catch {
+        // ignore invalid server url
+      }
     }
 
     return {
@@ -283,7 +302,7 @@ export function useMultiDeviceSync({
 
   const refreshLanRooms = useCallback(async () => {
     if (isCapacitorNative()) {
-      const discovery = await discoverNativeLanSyncRooms(1400);
+      const discovery = await discoverNativeLanSyncRooms(1500);
       setDiscoveredLanRooms(discovery.rooms);
       return discovery.rooms;
     }
@@ -308,7 +327,8 @@ export function useMultiDeviceSync({
 
   const startLanHttpRoomPolling = useCallback(
     (baseUrl: string, cleanCode: string, desiredRole: 'host' | 'guest', cleanName: string) => {
-      lanRoomBaseUrlRef.current = baseUrl.replace(/\/+$/, '');
+      const normalizedBase = baseUrl.replace(/\/+$/, '');
+      lanRoomBaseUrlRef.current = normalizedBase;
       lanLastSeqRef.current = 0;
 
       const joinPayload = {
@@ -318,13 +338,23 @@ export function useMultiDeviceSync({
         role: desiredRole,
       };
 
-      fetch(`${lanRoomBaseUrlRef.current}/sync-room/join`, {
+      fetch(`${normalizedBase}/sync-room/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(joinPayload),
       })
-        .then((r) => r.json())
-        .then((data) => {
+        .then(async (r) => {
+          const data = (await r.json().catch(() => ({}))) as {
+            ok?: boolean;
+            error?: string;
+            roomCode?: string;
+            role?: 'host' | 'guest';
+            peers?: SyncPeerInfo[];
+            state?: RoomPlaybackState;
+          };
+          if (!r.ok || data.ok === false) {
+            throw new Error(data.error || `Không tìm thấy phòng "${cleanCode}" trên máy phát.`);
+          }
           setConnecting(false);
           setConnected(true);
           setRoomCode(data.roomCode || cleanCode);
@@ -335,9 +365,19 @@ export function useMultiDeviceSync({
             onRemoteStateRef.current(data.state, 'join_sync', Date.now());
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          if (lanPollTimerRef.current) {
+            window.clearInterval(lanPollTimerRef.current);
+            lanPollTimerRef.current = null;
+          }
+          lanRoomBaseUrlRef.current = '';
+          setConnected(false);
           setConnecting(false);
-          setSyncError('Không thể kết nối phòng Wi-Fi trực tiếp.');
+          setSyncError(
+            err instanceof Error && err.message
+              ? err.message
+              : 'Không thể kết nối phòng Wi-Fi trực tiếp.'
+          );
         });
 
       lanPollTimerRef.current = window.setInterval(async () => {
@@ -348,9 +388,15 @@ export function useMultiDeviceSync({
           );
           if (!res.ok) return;
           const data = (await res.json()) as {
+            active?: boolean;
             peers?: SyncPeerInfo[];
             events?: Array<{ seq: number; type: string; fromClientId?: string; payload: Record<string, unknown> }>;
           };
+          if (desiredRole === 'guest' && data.active === false) {
+            clearRoomTransportState(false);
+            setSyncError('Máy phát đã đóng phòng nghe chung.');
+            return;
+          }
           if (Array.isArray(data.peers)) {
             setPeers(data.peers);
           }
@@ -380,7 +426,79 @@ export function useMultiDeviceSync({
         }
       }, 320);
     },
-    [clientId]
+    [clearRoomTransportState, clientId]
+  );
+
+  const connectLanFallback = useCallback(
+    async (
+      cleanCode: string,
+      desiredRole: 'host' | 'guest',
+      cleanName: string,
+      preDiscoveredRooms: NativeLanSyncRoomInfo[]
+    ): Promise<boolean> => {
+      if (!isCapacitorNative()) return false;
+      if (desiredRole === 'host') {
+        wasNativeLanRef.current = true;
+        const started = await startNativeLanSyncRoom({
+          roomCode: cleanCode,
+          hostName: cleanName,
+          clientId,
+        });
+        if (started?.ok && started.hostUrl) {
+          startLanHttpRoomPolling(started.hostUrl, cleanCode, 'host', cleanName);
+          return true;
+        }
+        wasNativeLanRef.current = false;
+        return false;
+      }
+
+      const freshRooms =
+        preDiscoveredRooms.length > 0
+          ? preDiscoveredRooms
+          : (await discoverNativeLanSyncRooms(1500)).rooms;
+      if (freshRooms.length > 0) {
+        setDiscoveredLanRooms(freshRooms);
+      }
+
+      let matched = freshRooms.find((r) => r.roomCode.toUpperCase() === cleanCode);
+      if (!matched) {
+        const cached = discoveredLanRoomsRef.current.find(
+          (r) => r.roomCode.toUpperCase() === cleanCode && Boolean(r.hostUrl)
+        );
+        if (cached?.hostUrl) {
+          try {
+            const infoRes = await fetch(`${cached.hostUrl.replace(/\/+$/, '')}/sync-room/info`);
+            if (infoRes.ok) {
+              const info = (await infoRes.json()) as { ok?: boolean; roomCode?: string };
+              if (info.ok && String(info.roomCode || '').toUpperCase() === cleanCode) {
+                matched = cached;
+              }
+            }
+          } catch {
+            // cached host no longer reachable
+          }
+        }
+      }
+
+      if (matched?.hostUrl) {
+        startLanHttpRoomPolling(matched.hostUrl, matched.roomCode, 'guest', cleanName);
+        return true;
+      }
+
+      setConnecting(false);
+      if (freshRooms.length > 0) {
+        const avail = freshRooms.map((r) => r.roomCode).join(', ');
+        setSyncError(
+          `Không tìm thấy phòng "${cleanCode}" trên Wi-Fi. Đang có phòng: ${avail}.`
+        );
+      } else {
+        setSyncError(
+          `Chưa tìm thấy phòng "${cleanCode}" trên cùng Wi-Fi. Hãy đảm bảo máy phát đã mở phòng này trước.`
+        );
+      }
+      return false;
+    },
+    [clientId, startLanHttpRoomPolling]
   );
 
   const joinRoom = useCallback(
@@ -390,11 +508,15 @@ export function useMultiDeviceSync({
         .replace(/[^A-Z0-9]/g, '')
         .slice(0, 8);
       if (!cleanCode) {
-        setSyncError('Vui lòng nhập mã phòng (ví dụ: TNHAC1).');
+        setSyncError('Vui lòng nhập mã phòng hoặc bấm "Tạo phòng mới".');
         return;
       }
 
-      leaveRoom();
+      clearRoomTransportState(false);
+      if (isCapacitorNative() && wasNativeLanRef.current) {
+        wasNativeLanRef.current = false;
+        await stopNativeLanSyncRoom();
+      }
       setSyncError('');
       setConnecting(true);
 
@@ -404,41 +526,25 @@ export function useMultiDeviceSync({
           : await detectRealMachineName();
       if (cleanName !== deviceName) setDeviceName(cleanName);
 
-      const { wsUrl, discoveredRooms } = await resolveSyncWsUrl();
+      const { wsUrl, discoveredRooms } = await resolveSyncWsUrl(
+        desiredRole === 'host' ? 900 : 1600
+      );
 
       // If Capacitor APK has no Node server URL, use built-in APK Wi-Fi LAN Sync room!
       if (!wsUrl) {
-        if (desiredRole === 'host') {
-          const started = await startNativeLanSyncRoom({
-            roomCode: cleanCode,
-            hostName: cleanName,
-            clientId,
-          });
-          if (started?.ok && started.hostUrl) {
-            startLanHttpRoomPolling(started.hostUrl, cleanCode, 'host', cleanName);
-            return;
-          }
-        } else {
-          const matched =
-            discoveredRooms.find((r) => r.roomCode === cleanCode) || discoveredRooms[0];
-          if (matched?.hostUrl) {
-            startLanHttpRoomPolling(matched.hostUrl, matched.roomCode, 'guest', cleanName);
-            return;
-          }
+        const ok = await connectLanFallback(cleanCode, desiredRole, cleanName, discoveredRooms);
+        if (!ok && desiredRole === 'host') {
+          setConnecting(false);
+          setSyncError('Không thể khởi tạo phòng Wi-Fi LAN trên thiết bị.');
         }
-
-        setConnecting(false);
-        setSyncError(
-          desiredRole === 'guest'
-            ? `Chưa tìm thấy phòng "${cleanCode}" trên cùng Wi-Fi. Hãy đảm bảo máy phát đã mở phòng này trước.`
-            : 'Không thể khởi tạo phòng Wi-Fi LAN trên thiết bị.'
-        );
         return;
       }
 
       try {
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
+        let joinedThisSocket = false;
+        let erroredBeforeJoin = false;
 
         ws.onopen = () => {
           ws.send(
@@ -479,7 +585,21 @@ export function useMultiDeviceSync({
             return;
           }
 
+          if (type === 'sync:error') {
+            erroredBeforeJoin = true;
+            setConnecting(false);
+            setConnected(false);
+            setSyncError(String(msg.message || `Không tìm thấy phòng "${cleanCode}".`));
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+
           if (type === 'sync:joined') {
+            joinedThisSocket = true;
             setConnecting(false);
             setConnected(true);
             setRoomCode(String(msg.roomCode || cleanCode));
@@ -521,17 +641,24 @@ export function useMultiDeviceSync({
           }
         };
 
-        ws.onerror = () => {
+        ws.onerror = async () => {
+          if (joinedThisSocket || erroredBeforeJoin) return;
+          if (isCapacitorNative()) {
+            const ok = await connectLanFallback(cleanCode, desiredRole, cleanName, discoveredRooms);
+            if (ok) return;
+          }
           setConnecting(false);
           setSyncError('Không thể kết nối máy chủ đồng bộ phòng nghe chung.');
         };
 
         ws.onclose = () => {
-          setConnected(false);
-          setConnecting(false);
           if (pingTimerRef.current) {
             window.clearInterval(pingTimerRef.current);
             pingTimerRef.current = null;
+          }
+          if (!lanRoomBaseUrlRef.current) {
+            setConnected(false);
+            setConnecting(false);
           }
         };
       } catch {
@@ -540,12 +667,12 @@ export function useMultiDeviceSync({
       }
     },
     [
+      clearRoomTransportState,
       clientId,
+      connectLanFallback,
       deviceName,
-      leaveRoom,
       resolveSyncWsUrl,
       setDeviceName,
-      startLanHttpRoomPolling,
     ]
   );
 

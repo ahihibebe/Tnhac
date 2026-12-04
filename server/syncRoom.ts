@@ -225,8 +225,18 @@ export function attachSyncWebSocketServer(httpServer: HttpServer, httpPort = 300
             ? msg.deviceName.trim().slice(0, 64)
             : 'Thiết bị TNhac';
 
+        const requestedRole = msg.role === 'host' ? 'host' : 'guest';
         let room = rooms.get(code);
         if (!room) {
+          if (requestedRole === 'guest') {
+            sendWsJson(ws, {
+              type: 'sync:error',
+              code: 'ROOM_NOT_FOUND',
+              roomCode: code,
+              message: `Không tìm thấy phòng "${code}" đang mở. Hãy kiểm tra lại mã hoặc bấm "Tạo phòng mới".`,
+            });
+            return;
+          }
           room = {
             code,
             peers: new Map(),
@@ -240,7 +250,6 @@ export function attachSyncWebSocketServer(httpServer: HttpServer, httpPort = 300
           rooms.set(code, room);
         }
 
-        const requestedRole = msg.role === 'host' ? 'host' : 'guest';
         const hasHost = Array.from(room.peers.values()).some((p) => p.role === 'host');
         let assignedRole: 'host' | 'guest' = 'guest';
         if (room.peers.size === 0 || requestedRole === 'host' || !hasHost) {

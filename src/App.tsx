@@ -80,12 +80,14 @@ import {
   isLosslessAudio,
 } from './utils/format';
 import {
+  addNativeMediaControlListener,
   clearOfflineIdb,
   filesToOfflineTracks,
   getOfflineTrackBlob,
   loadOfflineTracksFromIdb,
   rebindNativeProxyTracks,
   scanDirectoryWithPicker,
+  setNativeBackgroundPlaybackState,
   type OfflineScanProgress,
 } from './utils/offlineScanner';
 
@@ -342,10 +344,16 @@ export default function App() {
   const [analyserState, setAnalyserState] = useState<AnalyserNode | null>(null);
   const directBlobCacheRef = useRef<Map<string, string>>(new Map());
   const suppressingSyncBroadcastRef = useRef(false);
+  const useCorsFallbackRef = useRef(useCorsFallback);
+  useCorsFallbackRef.current = useCorsFallback;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const playAttemptIdRef = useRef(0);
+  const endedHandledAttemptRef = useRef(-1);
 
   const getActiveAudioEl = useCallback(() => {
-    return useCorsFallback ? plainAudioRef.current : audioRef.current;
-  }, [useCorsFallback]);
+    return useCorsFallbackRef.current ? plainAudioRef.current : audioRef.current;
+  }, []);
 
   // Combined catalog (Online/Server + Scanned Offline + Remote synced)
   const allTracks = useMemo(() => {
@@ -743,27 +751,228 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [sync, isPlaying, currentTrack, getActiveAudioEl]);
 
+  // Automatic playback error diagnosis & recovery (CORS fallback, B2 cap JSON error, Direct B2, LAN->WebRTC->WS-tunnel fallback)
+  const diagnoseAndHandleAudioFailure = useCallback(
+    async (failedEl: HTMLAudioElement, isPlainElement: boolean, targetTrackOverride?: Track | null) => {
+      const targetTrack = targetTrackOverride ?? currentTrack;
+      if (!targetTrack) {
+        setIsPlaying(false);
+        return;
+      }
+
+      const playOnPlainFallback = async (url: string): Promise<boolean> => {
+        if (!plainAudioRef.current) return false;
+        try {
+          setUseCorsFallback(true);
+          useCorsFallbackRef.current = true;
+          if (audioRef.current && audioRef.current !== plainAudioRef.current) {
+            audioRef.current.pause();
+          }
+          plainAudioRef.current.dataset.trackId = targetTrack.id;
+          plainAudioRef.current.src = url;
+          plainAudioRef.current.volume = volume;
+          plainAudioRef.current.muted = muted;
+          await plainAudioRef.current.play();
+          setAudioError('');
+          setIsPlaying(true);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      // 1. Offline track streamed from Host over LAN HTTP failed -> fallback to WebRTC / WS tunnel
+      if (
+        targetTrack.source === 'offline' &&
+        targetTrack.hostClientId &&
+        targetTrack.remoteStreamUrl &&
+        !targetTrack.remoteStreamUrl.startsWith('blob:')
+      ) {
+        try {
+          const fallbackUrl = await p2p.requestOfflineTrackFromPeer(
+            targetTrack,
+            targetTrack.hostClientId,
+            true
+          );
+          setRemoteTracks((prev) =>
+            prev.map((t) => (t.id === targetTrack.id ? { ...t, remoteStreamUrl: fallbackUrl } : t))
+          );
+          failedEl.dataset.trackId = targetTrack.id;
+          failedEl.src = fallbackUrl;
+          await failedEl.play();
+          setAudioError('');
+          setIsPlaying(true);
+          return;
+        } catch (err) {
+          setIsPlaying(false);
+          setAudioError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể giải mã hoặc nhận tệp nhạc offline qua Wi-Fi.'
+          );
+          return;
+        }
+      }
+
+      // 1b. Local offline track recovery: plain <audio>, fallbackObjectUrl, lanStreamUrl, or fresh IDB blob
+      if (targetTrack.source === 'offline') {
+        if (!isPlainElement) {
+          const currentUrl = getTrackAudioUrl(targetTrack);
+          if (currentUrl && (await playOnPlainFallback(currentUrl))) {
+            return;
+          }
+        }
+
+        const candidates: string[] = [];
+        if (targetTrack.fallbackObjectUrl) candidates.push(targetTrack.fallbackObjectUrl);
+        if (targetTrack.lanStreamUrl) candidates.push(targetTrack.lanStreamUrl);
+        for (const candidateUrl of candidates) {
+          if (failedEl.src === candidateUrl) continue;
+          try {
+            failedEl.dataset.trackId = targetTrack.id;
+            failedEl.src = candidateUrl;
+            await failedEl.play();
+            setAudioError('');
+            setIsPlaying(true);
+            return;
+          } catch {
+            // Try next candidate
+          }
+        }
+
+        // Rehydrate fresh blob URL from IndexedDB if blob/local proxy URL failed
+        try {
+          const blob = await getOfflineTrackBlob(targetTrack);
+          if (blob) {
+            const freshUrl = URL.createObjectURL(blob);
+            setOfflineTracks((prev) =>
+              prev.map((t) =>
+                t.id === targetTrack.id ? { ...t, localObjectUrl: freshUrl } : t
+              )
+            );
+            if (!isPlainElement && (await playOnPlainFallback(freshUrl))) {
+              return;
+            }
+            failedEl.dataset.trackId = targetTrack.id;
+            failedEl.src = freshUrl;
+            failedEl.volume = volume;
+            failedEl.muted = muted;
+            await failedEl.play();
+            setAudioError('');
+            setIsPlaying(true);
+            return;
+          }
+        } catch {
+          // Continue to offline error message
+        }
+
+        setIsPlaying(false);
+        const offlineCode = failedEl.error?.code;
+        setAudioError(
+          `Không thể phát tệp nhạc offline "${targetTrack.fileName || targetTrack.title}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét thư mục Download" lại.`
+        );
+        return;
+      }
+
+      // 2. Online B2 / server stream: try Direct B2 blob fallback if configured
+      if (targetTrack.source === 'b2') {
+        const directCreds = loadDirectB2Credentials();
+        if (directCreds && !directBlobCacheRef.current.has(targetTrack.id)) {
+          try {
+            const blobUrl = await directB2FetchAudioBlobUrl(directCreds, targetTrack);
+            directBlobCacheRef.current.set(targetTrack.id, blobUrl);
+            failedEl.dataset.trackId = targetTrack.id;
+            failedEl.src = blobUrl;
+            await failedEl.play();
+            setAudioError('');
+            setIsPlaying(true);
+            return;
+          } catch {
+            // continue to server diagnostics
+          }
+        }
+      }
+
+      // 3. CORS-free plain <audio> fallback when crossOrigin="anonymous" or background AudioContext blocks playback
+      if (!isPlainElement && plainAudioRef.current) {
+        try {
+          const streamUrl = getTrackAudioUrl(targetTrack);
+          const checkRes = await fetch(streamUrl, {
+            method: 'HEAD',
+            signal: AbortSignal.timeout(3000),
+          }).catch(() => null);
+          if (checkRes && !checkRes.ok) {
+            const errProbe = await fetch(streamUrl, {
+              headers: { Range: 'bytes=0-0' },
+              signal: AbortSignal.timeout(3000),
+            }).catch(() => null);
+            if (errProbe && !errProbe.ok) {
+              const errData = await readJsonResponse<{ error?: string }>(errProbe).catch(() => ({
+                error: undefined,
+              }));
+              setIsPlaying(false);
+              setAudioError(
+                errData.error ||
+                  `Không thể phát bài hát này (mã HTTP ${errProbe.status}). Hãy kiểm tra Backblaze B2.`
+              );
+              return;
+            }
+          }
+          if (await playOnPlainFallback(streamUrl)) {
+            return;
+          }
+        } catch {
+          // continue to error display
+        }
+      }
+
+      setIsPlaying(false);
+      const code = failedEl.error?.code;
+      setAudioError(
+        `Không thể phát bài hát này${code ? ` (code=${code})` : ''}. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.`
+      );
+    },
+    [currentTrack, getTrackAudioUrl, muted, p2p, volume]
+  );
+
+  const diagnoseFailureRef = useRef(diagnoseAndHandleAudioFailure);
+  diagnoseFailureRef.current = diagnoseAndHandleAudioFailure;
+
   const playTrack = useCallback(
-    (track: Track) => {
+    async (track: Track) => {
+      const attemptId = ++playAttemptIdRef.current;
       setAudioError('');
       setTrackEnded(false);
-      setUseCorsFallback(false);
       setCurrentTrackId(track.id);
-      if (plainAudioRef.current) {
-        plainAudioRef.current.pause();
-        plainAudioRef.current.removeAttribute('src');
-      }
-      const audioEl = audioRef.current;
-      if (!audioEl) return;
+      setCurrentTime(0);
+      setDuration(track.duration || 0);
 
-      ensureAudioGraph();
       const streamUrl = getTrackAudioUrl(track);
-      if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
-        audioEl.src = streamUrl;
+      if (!streamUrl) {
+        setIsPlaying(false);
+        return;
       }
-      audioEl
-        .play()
-        .then(() => {
+
+      const isHidden = typeof document !== 'undefined' && document.hidden;
+      const playDirectlyOnPlain = async () => {
+        const plainEl = plainAudioRef.current;
+        if (!plainEl) return;
+        if (audioRef.current) {
+          audioRef.current.pause();
+        }
+        setUseCorsFallback(true);
+        useCorsFallbackRef.current = true;
+        plainEl.volume = volume;
+        plainEl.muted = muted;
+        plainEl.dataset.trackId = track.id;
+        if (plainEl.src !== streamUrl && !plainEl.src.endsWith(streamUrl)) {
+          plainEl.src = streamUrl;
+        } else {
+          plainEl.currentTime = 0;
+        }
+        try {
+          await plainEl.play();
+          if (playAttemptIdRef.current !== attemptId) return;
           setIsPlaying(true);
           if (sync.connected && !suppressingSyncBroadcastRef.current) {
             sync.broadcastCommand('play', {
@@ -772,23 +981,99 @@ export default function App() {
               isPlaying: true,
             });
           }
-        })
-        .catch(() => {
-          setIsPlaying(false);
-        });
+        } catch (err) {
+          if (playAttemptIdRef.current !== attemptId) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          diagnoseFailureRef.current(plainEl, true, track);
+        }
+      };
+
+      // If screen is off and already using native plain <audio>, stay on plain <audio> cleanly
+      if (isHidden && useCorsFallbackRef.current && plainAudioRef.current) {
+        await playDirectlyOnPlain();
+        return;
+      }
+
+      setUseCorsFallback(false);
+      useCorsFallbackRef.current = false;
+      if (plainAudioRef.current) {
+        plainAudioRef.current.pause();
+        plainAudioRef.current.removeAttribute('src');
+        delete plainAudioRef.current.dataset.trackId;
+      }
+
+      const audioEl = audioRef.current;
+      if (!audioEl) return;
+
+      ensureAudioGraph();
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        await Promise.race([
+          audioCtxRef.current.resume().catch(() => {}),
+          new Promise<void>((r) => window.setTimeout(r, 140)),
+        ]);
+        if (playAttemptIdRef.current !== attemptId) return;
+        const postResumeState = audioCtxRef.current?.state as AudioContextState | undefined;
+        // If Android WebView refuses to resume AudioContext while screen is off, route through plain <audio>
+        if (
+          typeof document !== 'undefined' &&
+          document.hidden &&
+          postResumeState &&
+          postResumeState !== 'running' &&
+          plainAudioRef.current
+        ) {
+          await playDirectlyOnPlain();
+          return;
+        }
+      }
+
+      audioEl.dataset.trackId = track.id;
+      if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
+        audioEl.src = streamUrl;
+      } else {
+        audioEl.currentTime = 0;
+      }
+
+      try {
+        await audioEl.play();
+        if (playAttemptIdRef.current !== attemptId) return;
+        if (
+          typeof document !== 'undefined' &&
+          document.hidden &&
+          audioCtxRef.current &&
+          audioCtxRef.current.state === 'suspended' &&
+          plainAudioRef.current
+        ) {
+          audioEl.pause();
+          await playDirectlyOnPlain();
+          return;
+        }
+        setIsPlaying(true);
+        if (sync.connected && !suppressingSyncBroadcastRef.current) {
+          sync.broadcastCommand('play', {
+            track,
+            currentTime: 0,
+            isPlaying: true,
+          });
+        }
+      } catch (err) {
+        if (playAttemptIdRef.current !== attemptId) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        diagnoseFailureRef.current(audioEl, false, track);
+      }
     },
-    [ensureAudioGraph, getTrackAudioUrl, sync]
+    [ensureAudioGraph, getTrackAudioUrl, muted, sync, volume]
   );
 
   useEffect(() => {
     const activeEl = getActiveAudioEl();
     if (!activeEl || !currentTrack) return;
+    if (activeEl.dataset.trackId === currentTrack.id && activeEl.src) return;
     const streamUrl = getTrackAudioUrl(currentTrack);
-    if (
-      streamUrl &&
-      (!activeEl.src || (activeEl.src !== streamUrl && !activeEl.src.endsWith(streamUrl)))
-    ) {
-      activeEl.src = streamUrl;
+    if (streamUrl) {
+      activeEl.dataset.trackId = currentTrack.id;
+      if (activeEl.src !== streamUrl && !activeEl.src.endsWith(streamUrl)) {
+        activeEl.src = streamUrl;
+      }
       setCurrentTime(0);
       setDuration(currentTrack.duration || 0);
     }
@@ -798,11 +1083,12 @@ export default function App() {
     const audioEl = getActiveAudioEl();
     if (!audioEl || !currentTrack) return;
     setAudioError('');
-    if (!useCorsFallback) ensureAudioGraph();
+    if (!useCorsFallbackRef.current) ensureAudioGraph();
 
     if (audioEl.paused) {
       setTrackEnded(false);
       const streamUrl = getTrackAudioUrl(currentTrack);
+      audioEl.dataset.trackId = currentTrack.id;
       if (streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
         audioEl.src = streamUrl;
       }
@@ -819,8 +1105,7 @@ export default function App() {
           }
         })
         .catch(() => {
-          setAudioError('Trình duyệt chặn phát tự động hoặc luồng âm thanh gặp sự cố.');
-          setIsPlaying(false);
+          diagnoseFailureRef.current(audioEl, useCorsFallbackRef.current, currentTrack);
         });
     } else {
       audioEl.pause();
@@ -833,7 +1118,7 @@ export default function App() {
         });
       }
     }
-  }, [currentTrack, ensureAudioGraph, getActiveAudioEl, getTrackAudioUrl, sync, useCorsFallback]);
+  }, [currentTrack, ensureAudioGraph, getActiveAudioEl, getTrackAudioUrl, sync]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -882,174 +1167,171 @@ export default function App() {
     [currentTrack, duration, getActiveAudioEl, sync]
   );
 
-  // Automatic playback error diagnosis & recovery (CORS fallback, B2 cap JSON error, Direct B2, LAN->WebRTC->WS-tunnel fallback)
-  const diagnoseAndHandleAudioFailure = useCallback(
-    async (failedEl: HTMLAudioElement, isPlainElement: boolean) => {
-      setIsPlaying(false);
-      if (!currentTrack) return;
+  const handleTrackEnded = useCallback(() => {
+    const attemptKey = playAttemptIdRef.current;
+    if (endedHandledAttemptRef.current === attemptKey) return;
+    endedHandledAttemptRef.current = attemptKey;
 
-      // 1. Offline track streamed from Host over LAN HTTP failed -> fallback to WebRTC / WS tunnel
-      if (
-        currentTrack.source === 'offline' &&
-        currentTrack.hostClientId &&
-        currentTrack.remoteStreamUrl &&
-        !currentTrack.remoteStreamUrl.startsWith('blob:')
-      ) {
-        try {
-          const fallbackUrl = await p2p.requestOfflineTrackFromPeer(
-            currentTrack,
-            currentTrack.hostClientId,
-            true
-          );
-          setRemoteTracks((prev) =>
-            prev.map((t) => (t.id === currentTrack.id ? { ...t, remoteStreamUrl: fallbackUrl } : t))
-          );
-          failedEl.src = fallbackUrl;
-          await failedEl.play();
-          setAudioError('');
-          setIsPlaying(true);
-          return;
-        } catch (err) {
-          setAudioError(
-            err instanceof Error
-              ? err.message
-              : 'Không thể giải mã hoặc nhận tệp nhạc offline qua Wi-Fi.'
-          );
-          return;
-        }
-      }
-
-      // 1b. Local offline track recovery: try fallbackObjectUrl, lanStreamUrl, fresh IDB blob, or plain <audio>
-      if (currentTrack.source === 'offline') {
-        const candidates: string[] = [];
-        if (currentTrack.fallbackObjectUrl) candidates.push(currentTrack.fallbackObjectUrl);
-        if (currentTrack.lanStreamUrl) candidates.push(currentTrack.lanStreamUrl);
-        for (const candidateUrl of candidates) {
-          if (failedEl.src === candidateUrl) continue;
-          try {
-            failedEl.src = candidateUrl;
-            await failedEl.play();
-            setAudioError('');
-            setIsPlaying(true);
-            return;
-          } catch {
-            // Try next candidate
-          }
-        }
-
-        // Rehydrate fresh blob URL from IndexedDB if blob/local proxy URL failed
-        try {
-          const blob = await getOfflineTrackBlob(currentTrack);
-          if (blob) {
-            const freshUrl = URL.createObjectURL(blob);
-            setOfflineTracks((prev) =>
-              prev.map((t) =>
-                t.id === currentTrack.id ? { ...t, localObjectUrl: freshUrl } : t
-              )
-            );
-            const targetEl = !isPlainElement && plainAudioRef.current ? plainAudioRef.current : failedEl;
-            if (!isPlainElement && plainAudioRef.current) {
-              setUseCorsFallback(true);
-            }
-            targetEl.src = freshUrl;
-            targetEl.volume = volume;
-            targetEl.muted = muted;
-            await targetEl.play();
-            setAudioError('');
-            setIsPlaying(true);
-            return;
-          }
-        } catch {
-          // Continue to plain audio fallback
-        }
-
-        if (!isPlainElement && plainAudioRef.current) {
-          const streamUrl = getTrackAudioUrl(currentTrack);
-          if (streamUrl) {
-            try {
-              setUseCorsFallback(true);
-              plainAudioRef.current.src = streamUrl;
-              plainAudioRef.current.volume = volume;
-              plainAudioRef.current.muted = muted;
-              await plainAudioRef.current.play();
-              setAudioError('');
-              setIsPlaying(true);
-              return;
-            } catch {
-              // Fall through to offline error message
-            }
-          }
-        }
-
-        const offlineCode = failedEl.error?.code;
-        setAudioError(
-          `Không thể phát tệp nhạc offline "${currentTrack.fileName || currentTrack.title}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét thư mục Download" lại.`
-        );
+    const activeEl = getActiveAudioEl();
+    if (repeatMode === 'one' && activeEl) {
+      endedHandledAttemptRef.current = -1;
+      activeEl.currentTime = 0;
+      activeEl.play().catch(() => {
+        if (currentTrack) playTrack(currentTrack);
+      });
+      return;
+    }
+    if (repeatMode === 'off') {
+      const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
+      if (idx === allTracks.length - 1 && !shuffle) {
+        setTrackEnded(true);
+        setIsPlaying(false);
         return;
       }
+    }
+    setTrackEnded(true);
+    handleNext();
+  }, [allTracks, currentTrack, getActiveAudioEl, handleNext, playTrack, repeatMode, shuffle]);
 
-      // 2. Online B2 / server stream: try Direct B2 blob fallback if configured
-      if (currentTrack.source === 'b2') {
-        const directCreds = loadDirectB2Credentials();
-        if (directCreds && !directBlobCacheRef.current.has(currentTrack.id)) {
-          try {
-            const blobUrl = await directB2FetchAudioBlobUrl(directCreds, currentTrack);
-            directBlobCacheRef.current.set(currentTrack.id, blobUrl);
-            failedEl.src = blobUrl;
-            await failedEl.play();
-            setAudioError('');
-            setIsPlaying(true);
-            return;
-          } catch {
-            // continue to server diagnostics
-          }
-        }
+  const handleTrackEndedRef = useRef(handleTrackEnded);
+  handleTrackEndedRef.current = handleTrackEnded;
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
+  const handlePrevRef = useRef(handlePrev);
+  handlePrevRef.current = handlePrev;
+  const handleSeekRef = useRef(handleSeek);
+  handleSeekRef.current = handleSeek;
+  const togglePlayPauseRef = useRef(togglePlayPause);
+  togglePlayPauseRef.current = togglePlayPause;
+
+  // Recover missed ended events / suspended AudioContext when returning from background
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.hidden) return;
+      if (isPlayingRef.current && audioCtxRef.current?.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
       }
+      const activeEl = getActiveAudioEl();
+      if (activeEl && isPlayingRef.current && activeEl.ended) {
+        handleTrackEndedRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [getActiveAudioEl]);
 
-      // 3. CORS-free plain <audio> fallback when crossOrigin="anonymous" blocks playback
-      if (!isPlainElement && plainAudioRef.current) {
+  // Web MediaSession + Native Android ForegroundService/WakeLock/MediaSession sync
+  useEffect(() => {
+    if (!currentTrack) {
+      setNativeBackgroundPlaybackState({
+        playing: false,
+        title: 'TNhac',
+        artist: 'Chưa chọn bài hát',
+      });
+      return;
+    }
+
+    const activeEl = getActiveAudioEl();
+    const pos = activeEl && Number.isFinite(activeEl.currentTime) ? activeEl.currentTime : 0;
+    const dur =
+      activeEl && Number.isFinite(activeEl.duration) && activeEl.duration > 0
+        ? activeEl.duration
+        : currentTrack.duration || 0;
+
+    setNativeBackgroundPlaybackState({
+      playing: isPlaying,
+      title: currentTrack.title || 'TNhac',
+      artist: currentTrack.artist || 'Nghệ sĩ',
+      album: currentTrack.album || 'TNhac',
+      durationSec: dur,
+      positionSec: pos,
+    });
+
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        const coverSrc =
+          currentTrack.coverUrl &&
+          (/^(https?:|data:)/i.test(currentTrack.coverUrl) || currentTrack.coverUrl.startsWith('/'))
+            ? resolveApiUrl(currentTrack.coverUrl)
+            : undefined;
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: currentTrack.title || 'TNhac',
+          artist: currentTrack.artist || 'Nghệ sĩ',
+          album: currentTrack.album || 'TNhac',
+          artwork: coverSrc ? [{ src: coverSrc, sizes: '512x512' }] : [],
+        });
+        navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+        if (dur > 0 && navigator.mediaSession.setPositionState) {
+          navigator.mediaSession.setPositionState({
+            duration: dur,
+            playbackRate: 1,
+            position: Math.min(dur, Math.max(0, pos)),
+          });
+        }
+      } catch {
+        // Ignore MediaMetadata errors on older WebViews
+      }
+    }
+  }, [currentTrack, isPlaying, getActiveAudioEl]);
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      const ms = navigator.mediaSession;
+      const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
         try {
-          const streamUrl = getTrackAudioUrl(currentTrack);
-          const checkRes = await fetch(streamUrl, {
-            method: 'HEAD',
-            signal: AbortSignal.timeout(3000),
-          }).catch(() => null);
-          if (checkRes && !checkRes.ok) {
-            const errProbe = await fetch(streamUrl, {
-              headers: { Range: 'bytes=0-0' },
-              signal: AbortSignal.timeout(3000),
-            }).catch(() => null);
-            if (errProbe && !errProbe.ok) {
-              const errData = await readJsonResponse<{ error?: string }>(errProbe).catch(() => ({
-                error: undefined,
-              }));
-              setAudioError(
-                errData.error ||
-                  `Không thể phát bài hát này (mã HTTP ${errProbe.status}). Hãy kiểm tra Backblaze B2.`
-              );
-              return;
-            }
-          }
-          setUseCorsFallback(true);
-          plainAudioRef.current.src = streamUrl;
-          plainAudioRef.current.volume = volume;
-          plainAudioRef.current.muted = muted;
-          await plainAudioRef.current.play();
-          setAudioError('');
-          setIsPlaying(true);
-          return;
+          ms.setActionHandler(action, handler);
         } catch {
-          // continue to error display
+          // Ignore unsupported action
         }
-      }
+      };
+      safeSet('play', () => {
+        const el = getActiveAudioEl();
+        if (el && el.paused) togglePlayPauseRef.current();
+      });
+      safeSet('pause', () => {
+        const el = getActiveAudioEl();
+        if (el && !el.paused) togglePlayPauseRef.current();
+      });
+      safeSet('previoustrack', () => handlePrevRef.current());
+      safeSet('nexttrack', () => handleNextRef.current());
+      safeSet('seekto', (details) => {
+        if (typeof details.seekTime === 'number') {
+          handleSeekRef.current(details.seekTime);
+        }
+      });
+      safeSet('seekbackward', (details) => {
+        const el = getActiveAudioEl();
+        if (el) handleSeekRef.current(Math.max(0, el.currentTime - (details.seekOffset || 10)));
+      });
+      safeSet('seekforward', (details) => {
+        const el = getActiveAudioEl();
+        if (el) handleSeekRef.current(el.currentTime + (details.seekOffset || 10));
+      });
+    }
 
-      const code = failedEl.error?.code;
-      setAudioError(
-        `Không thể phát bài hát này${code ? ` (code=${code})` : ''}. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.`
-      );
-    },
-    [currentTrack, getTrackAudioUrl, muted, p2p, volume]
-  );
+    let cleanupNative = () => {};
+    addNativeMediaControlListener((action, seekSec) => {
+      if (action === 'play') {
+        const el = getActiveAudioEl();
+        if (el && el.paused) togglePlayPauseRef.current();
+      } else if (action === 'pause') {
+        const el = getActiveAudioEl();
+        if (el && !el.paused) togglePlayPauseRef.current();
+      } else if (action === 'next') {
+        handleNextRef.current();
+      } else if (action === 'prev') {
+        handlePrevRef.current();
+      } else if (action === 'seek' && typeof seekSec === 'number') {
+        handleSeekRef.current(seekSec);
+      }
+    }).then((fn) => {
+      cleanupNative = fn;
+    });
+
+    return () => {
+      cleanupNative();
+    };
+  }, [getActiveAudioEl]);
 
   const toggleFavorite = useCallback((trackId: string) => {
     setFavorites((prev) =>
@@ -1285,7 +1567,7 @@ export default function App() {
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
-        preload="metadata"
+        preload="auto"
         onTimeUpdate={(e) => {
           if (!useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
         }}
@@ -1296,26 +1578,12 @@ export default function App() {
           }
         }}
         onEnded={() => {
-          if (useCorsFallback) return;
-          if (repeatMode === 'one' && audioRef.current) {
-            audioRef.current.currentTime = 0;
-            audioRef.current.play().catch(() => {});
-            return;
-          }
-          if (repeatMode === 'off') {
-            const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-            if (idx === allTracks.length - 1 && !shuffle) {
-              setTrackEnded(true);
-              setIsPlaying(false);
-              return;
-            }
-          }
-          setTrackEnded(true);
-          handleNext();
+          if (useCorsFallbackRef.current) return;
+          handleTrackEndedRef.current();
         }}
         onError={(e) => {
-          if (!useCorsFallback) {
-            diagnoseAndHandleAudioFailure(e.currentTarget, false);
+          if (!useCorsFallbackRef.current) {
+            diagnoseFailureRef.current(e.currentTarget, false);
           }
         }}
       />
@@ -1323,7 +1591,7 @@ export default function App() {
       {/* CORS-free Fallback Audio Element */}
       <audio
         ref={plainAudioRef}
-        preload="metadata"
+        preload="auto"
         onTimeUpdate={(e) => {
           if (useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
         }}
@@ -1334,26 +1602,12 @@ export default function App() {
           }
         }}
         onEnded={() => {
-          if (!useCorsFallback) return;
-          if (repeatMode === 'one' && plainAudioRef.current) {
-            plainAudioRef.current.currentTime = 0;
-            plainAudioRef.current.play().catch(() => {});
-            return;
-          }
-          if (repeatMode === 'off') {
-            const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-            if (idx === allTracks.length - 1 && !shuffle) {
-              setTrackEnded(true);
-              setIsPlaying(false);
-              return;
-            }
-          }
-          setTrackEnded(true);
-          handleNext();
+          if (!useCorsFallbackRef.current) return;
+          handleTrackEndedRef.current();
         }}
         onError={(e) => {
-          if (useCorsFallback) {
-            diagnoseAndHandleAudioFailure(e.currentTarget, true);
+          if (useCorsFallbackRef.current) {
+            diagnoseFailureRef.current(e.currentTarget, true);
           }
         }}
       />

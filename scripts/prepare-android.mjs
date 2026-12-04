@@ -68,10 +68,12 @@ import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -86,6 +88,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.lang.ref.WeakReference;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -134,15 +137,28 @@ public class OfflineMusicPlugin extends Plugin {
     private final List<JSONObject> lanEvents = new ArrayList<>();
     private final AtomicLong lanEventSeq = new AtomicLong(0);
     private DatagramSocket discoveryResponderSocket;
+    private final Object responderLock = new Object();
+    private final AtomicInteger responderGen = new AtomicInteger(0);
+    private static volatile WeakReference<OfflineMusicPlugin> activeInstance = new WeakReference<>(null);
 
     @Override
     public void load() {
         super.load();
+        activeInstance = new WeakReference<>(this);
         startLocalHttpServer();
     }
 
     @Override
     protected void handleOnDestroy() {
+        OfflineMusicPlugin cur = activeInstance.get();
+        if (cur == this) {
+            activeInstance = new WeakReference<>(null);
+        }
+        try {
+            Intent stopIntent = new Intent(getContext(), MusicPlaybackService.class);
+            stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
+            getContext().stopService(stopIntent);
+        } catch (Exception ignored) {}
         stopLanSyncRoomInternal();
         serverRunning = false;
         if (httpServerSocket != null) {
@@ -154,10 +170,63 @@ public class OfflineMusicPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
+    public static void dispatchMediaAction(String action, long seekMs) {
+        OfflineMusicPlugin plugin = activeInstance.get();
+        if (plugin == null) return;
+        JSObject data = new JSObject();
+        data.put("action", action);
+        if (seekMs >= 0) {
+            data.put("seekSec", seekMs / 1000.0);
+        }
+        plugin.notifyListeners("mediaControlAction", data);
+    }
+
+    @PluginMethod
+    public void setBackgroundPlaybackState(PluginCall call) {
+        boolean playing = Boolean.TRUE.equals(call.getBoolean("playing", false));
+        String title = call.getString("title", "TNhac");
+        String artist = call.getString("artist", "Trình phát nhạc Hi-Res");
+        String album = call.getString("album", "TNhac");
+        double durationSec = call.getDouble("durationSec", 0.0);
+        double positionSec = call.getDouble("positionSec", 0.0);
+
+        try {
+            Context ctx = getContext().getApplicationContext();
+            Intent svc = new Intent(ctx, MusicPlaybackService.class);
+            svc.setAction(MusicPlaybackService.ACTION_UPDATE);
+            svc.putExtra("playing", playing);
+            svc.putExtra("title", title);
+            svc.putExtra("artist", artist);
+            svc.putExtra("album", album);
+            svc.putExtra("durationMs", (long) Math.max(0.0, durationSec * 1000.0));
+            svc.putExtra("positionMs", (long) Math.max(0.0, positionSec * 1000.0));
+
+            if (playing) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ctx.startForegroundService(svc);
+                } else {
+                    ctx.startService(svc);
+                }
+            } else if (MusicPlaybackService.isRunning()) {
+                ctx.startService(svc);
+            }
+        } catch (Exception ignored) {}
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
     private synchronized void startLocalHttpServer() {
         if (serverRunning && httpPort > 0) return;
         try {
-            httpServerSocket = new ServerSocket(0, 64, InetAddress.getByName("0.0.0.0"));
+            try {
+                httpServerSocket = new ServerSocket();
+                httpServerSocket.setReuseAddress(true);
+                httpServerSocket.bind(new InetSocketAddress(InetAddress.getByName("0.0.0.0"), 38472), 64);
+            } catch (IOException busy) {
+                httpServerSocket = new ServerSocket(0, 64, InetAddress.getByName("0.0.0.0"));
+            }
             httpPort = httpServerSocket.getLocalPort();
             serverRunning = true;
             executor.submit(() -> {
@@ -198,6 +267,40 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private String getLanIpv4Address() {
+        String generalLan = null;
+        String fallbackSiteLocal = null;
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                String ifName = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                boolean isCellularOrVpn = ifName.startsWith("rmnet") || ifName.startsWith("ccmni")
+                        || ifName.startsWith("tun") || ifName.startsWith("ppp")
+                        || ifName.startsWith("dummy") || ifName.startsWith("v4-");
+                boolean isPreferredWifi = ifName.startsWith("wlan") || ifName.startsWith("ap")
+                        || ifName.startsWith("swlan") || ifName.startsWith("softap")
+                        || ifName.startsWith("wifi") || ifName.startsWith("eth");
+
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
+                        String host = addr.getHostAddress();
+                        if (isPreferredWifi) {
+                            return host;
+                        }
+                        if (!isCellularOrVpn && generalLan == null) {
+                            generalLan = host;
+                        }
+                        if (fallbackSiteLocal == null) {
+                            fallbackSiteLocal = host;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
         try {
             WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
@@ -212,20 +315,8 @@ public class OfflineMusicPlugin extends Plugin {
             }
         } catch (Exception ignored) {}
 
-        try {
-            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            while (interfaces != null && interfaces.hasMoreElements()) {
-                NetworkInterface nif = interfaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress addr = addrs.nextElement();
-                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
-                        return addr.getHostAddress();
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
+        if (generalLan != null) return generalLan;
+        if (fallbackSiteLocal != null) return fallbackSiteLocal;
         return "127.0.0.1";
     }
 
@@ -760,9 +851,12 @@ public class OfflineMusicPlugin extends Plugin {
 
     private void stopLanSyncRoomInternal() {
         lanRoomActive = false;
-        if (discoveryResponderSocket != null) {
-            try { discoveryResponderSocket.close(); } catch (Exception ignored) {}
-            discoveryResponderSocket = null;
+        responderGen.incrementAndGet();
+        synchronized (responderLock) {
+            if (discoveryResponderSocket != null) {
+                try { discoveryResponderSocket.close(); } catch (Exception ignored) {}
+                discoveryResponderSocket = null;
+            }
         }
         synchronized (syncLock) {
             lanPeers.clear();
@@ -772,15 +866,27 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private void startLanRoomDiscoveryResponder() {
+        final int myGen = responderGen.incrementAndGet();
         executor.submit(() -> {
             WifiManager.MulticastLock lock = acquireMulticastLock();
+            DatagramSocket sock = null;
             try {
-                discoveryResponderSocket = new DatagramSocket(DISCOVERY_PORT);
-                discoveryResponderSocket.setReuseAddress(true);
+                synchronized (responderLock) {
+                    if (responderGen.get() != myGen || !lanRoomActive) return;
+                    if (discoveryResponderSocket != null) {
+                        try { discoveryResponderSocket.close(); } catch (Exception ignored) {}
+                        discoveryResponderSocket = null;
+                    }
+                    sock = new DatagramSocket(null);
+                    sock.setReuseAddress(true);
+                    sock.setBroadcast(true);
+                    sock.bind(new InetSocketAddress(DISCOVERY_PORT));
+                    discoveryResponderSocket = sock;
+                }
                 byte[] buf = new byte[1024];
-                while (lanRoomActive && !discoveryResponderSocket.isClosed()) {
+                while (lanRoomActive && responderGen.get() == myGen && !sock.isClosed()) {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                    discoveryResponderSocket.receive(pkt);
+                    sock.receive(pkt);
                     String msg = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
                     if (!msg.startsWith(DISCOVER_TOKEN)) continue;
 
@@ -794,10 +900,18 @@ public class OfflineMusicPlugin extends Plugin {
                     reply.put("peerCount", lanPeers.size());
                     byte[] out = reply.toString().getBytes(StandardCharsets.UTF_8);
                     DatagramPacket resp = new DatagramPacket(out, out.length, pkt.getAddress(), pkt.getPort());
-                    discoveryResponderSocket.send(resp);
+                    sock.send(resp);
                 }
             } catch (Exception ignored) {
             } finally {
+                if (sock != null) {
+                    synchronized (responderLock) {
+                        if (discoveryResponderSocket == sock) {
+                            discoveryResponderSocket = null;
+                        }
+                    }
+                    try { sock.close(); } catch (Exception ignored) {}
+                }
                 releaseMulticastLock(lock);
             }
         });
@@ -811,35 +925,77 @@ public class OfflineMusicPlugin extends Plugin {
             JSArray serverUrls = new JSArray();
             Set<String> seenRooms = new HashSet<>();
             Set<String> seenServers = new HashSet<>();
+            Set<String> gatewayCandidates = new HashSet<>();
             WifiManager.MulticastLock lock = acquireMulticastLock();
 
             try (DatagramSocket sock = new DatagramSocket()) {
                 sock.setBroadcast(true);
-                sock.setSoTimeout(Math.max(500, Math.min(timeoutMs, 4000)));
+                sock.setSoTimeout(260);
                 byte[] query = DISCOVER_TOKEN.getBytes(StandardCharsets.UTF_8);
 
                 List<InetAddress> targets = new ArrayList<>();
-                targets.add(InetAddress.getByName("255.255.255.255"));
+                Set<String> seenTargets = new HashSet<>();
+                InetAddress bcastAll = InetAddress.getByName("255.255.255.255");
+                targets.add(bcastAll);
+                seenTargets.add(bcastAll.getHostAddress());
+
                 Enumeration<NetworkInterface> nifs = NetworkInterface.getNetworkInterfaces();
                 while (nifs != null && nifs.hasMoreElements()) {
                     NetworkInterface nif = nifs.nextElement();
                     if (!nif.isUp() || nif.isLoopback()) continue;
+                    String ifName = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                    boolean isCellularOrVpn = ifName.startsWith("rmnet") || ifName.startsWith("ccmni")
+                            || ifName.startsWith("tun") || ifName.startsWith("ppp")
+                            || ifName.startsWith("dummy") || ifName.startsWith("v4-");
                     for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
-                        if (ia.getBroadcast() != null) {
-                            targets.add(ia.getBroadcast());
+                        InetAddress bc = ia.getBroadcast();
+                        if (bc != null && seenTargets.add(bc.getHostAddress())) {
+                            targets.add(bc);
+                        }
+                        InetAddress addr = ia.getAddress();
+                        if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress() && !isCellularOrVpn) {
+                            byte[] raw = addr.getAddress();
+                            short prefix = ia.getNetworkPrefixLength();
+                            if (bc == null && prefix > 0 && prefix < 32) {
+                                int ipInt = ((raw[0] & 0xff) << 24) | ((raw[1] & 0xff) << 16)
+                                        | ((raw[2] & 0xff) << 8) | (raw[3] & 0xff);
+                                int mask = (int) (0xffffffffL << (32 - prefix));
+                                int derived = ipInt | ~mask;
+                                String derivedStr = String.format(Locale.US, "%d.%d.%d.%d",
+                                        (derived >> 24) & 0xff, (derived >> 16) & 0xff,
+                                        (derived >> 8) & 0xff, derived & 0xff);
+                                if (seenTargets.add(derivedStr)) {
+                                    targets.add(InetAddress.getByName(derivedStr));
+                                }
+                            }
+                            // Hotspot host is almost always .1 on the Wi-Fi subnet
+                            if ((raw[3] & 0xff) != 1) {
+                                String gwIp = String.format(Locale.US, "%d.%d.%d.1",
+                                        raw[0] & 0xff, raw[1] & 0xff, raw[2] & 0xff);
+                                gatewayCandidates.add(gwIp);
+                                if (seenTargets.add(gwIp)) {
+                                    targets.add(InetAddress.getByName(gwIp));
+                                }
+                            }
                         }
                     }
                 }
 
-                for (InetAddress target : targets) {
-                    try {
-                        sock.send(new DatagramPacket(query, query.length, target, DISCOVERY_PORT));
-                    } catch (Exception ignored) {}
-                }
-
-                long deadline = System.currentTimeMillis() + Math.max(600, timeoutMs);
+                long start = System.currentTimeMillis();
+                long deadline = start + Math.max(700, Math.min(timeoutMs, 4000));
+                int pulsesSent = 0;
                 byte[] recvBuf = new byte[4096];
+
                 while (System.currentTimeMillis() < deadline) {
+                    long elapsed = System.currentTimeMillis() - start;
+                    if (pulsesSent == 0 || (pulsesSent == 1 && elapsed >= 220) || (pulsesSent == 2 && elapsed >= 480)) {
+                        for (InetAddress target : targets) {
+                            try {
+                                sock.send(new DatagramPacket(query, query.length, target, DISCOVERY_PORT));
+                            } catch (Exception ignored) {}
+                        }
+                        pulsesSent++;
+                    }
                     try {
                         DatagramPacket pkt = new DatagramPacket(recvBuf, recvBuf.length);
                         sock.receive(pkt);
@@ -880,13 +1036,49 @@ public class OfflineMusicPlugin extends Plugin {
                                 rooms.put(jsRoom);
                             }
                         }
-                    } catch (IOException timeoutOrErr) {
+                    } catch (SocketTimeoutException ignored) {
+                        // Continue loop to send next UDP pulse / listen until deadline
+                    } catch (IOException err) {
                         break;
                     } catch (Exception ignored) {}
                 }
             } catch (Exception ignored) {
             } finally {
                 releaseMulticastLock(lock);
+            }
+
+            // Unicast HTTP fallback for Android Hotspot AP isolation blocking UDP broadcasts
+            if (rooms.length() == 0 && !gatewayCandidates.isEmpty()) {
+                for (String gwIp : gatewayCandidates) {
+                    String candidateBase = "http://" + gwIp + ":38472";
+                    try {
+                        HttpURLConnection conn = (HttpURLConnection) new URL(candidateBase + "/sync-room/info").openConnection();
+                        conn.setConnectTimeout(350);
+                        conn.setReadTimeout(350);
+                        if (conn.getResponseCode() == 200) {
+                            try (InputStream is = conn.getInputStream()) {
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                byte[] b = new byte[1024];
+                                int n;
+                                while ((n = is.read(b)) != -1) baos.write(b, 0, n);
+                                JSONObject info = new JSONObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                                if (info.optBoolean("ok", false)) {
+                                    String code = info.optString("roomCode", "");
+                                    String hUrl = info.optString("hostUrl", candidateBase);
+                                    if (!code.isEmpty() && seenRooms.add(code + "@" + hUrl)) {
+                                        JSObject jsRoom = new JSObject();
+                                        jsRoom.put("roomCode", code);
+                                        jsRoom.put("hostName", info.optString("hostName", "Thiết bị TNhac"));
+                                        jsRoom.put("hostUrl", hUrl);
+                                        jsRoom.put("peerCount", info.optInt("peerCount", 1));
+                                        rooms.put(jsRoom);
+                                    }
+                                }
+                            }
+                        }
+                        conn.disconnect();
+                    } catch (Exception ignored) {}
+                }
             }
 
             JSObject res = new JSObject();
@@ -1238,15 +1430,48 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private void handleSyncRoomHttp(OutputStream out, String method, String path, Map<String, String> params, String bodyText) throws IOException {
+        if ("/sync-room/info".equals(path) && "GET".equals(method)) {
+            JSONObject resp = new JSONObject();
+            synchronized (syncLock) {
+                try {
+                    resp.put("ok", lanRoomActive && !lanRoomCode.isEmpty());
+                    resp.put("roomCode", lanRoomCode);
+                    resp.put("hostName", lanHostName);
+                    resp.put("hostUrl", "http://" + getLanIpv4Address() + ":" + httpPort);
+                    resp.put("peerCount", lanPeers.size());
+                } catch (Exception ignored) {}
+            }
+            sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
+                    resp.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
         if ("/sync-room/join".equals(path) && "POST".equals(method)) {
             try {
                 JSONObject req = new JSONObject(bodyText.isEmpty() ? "{}" : bodyText);
                 String clientId = req.optString("clientId", "guest-" + System.currentTimeMillis());
                 String name = req.optString("deviceName", "Thiết bị TNhac");
                 String reqRole = req.optString("role", "guest");
+                String reqRoomCode = req.optString("roomCode", "").trim().toUpperCase(Locale.ROOT);
 
                 JSONObject resp = new JSONObject();
                 synchronized (syncLock) {
+                    if (!lanRoomActive || lanRoomCode.isEmpty()) {
+                        JSONObject err = new JSONObject();
+                        err.put("ok", false);
+                        err.put("error", "Phòng chưa được mở trên thiết bị phát.");
+                        sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
+                                err.toString().getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    if (!"host".equals(reqRole) && !reqRoomCode.isEmpty() && !reqRoomCode.equalsIgnoreCase(lanRoomCode)) {
+                        JSONObject err = new JSONObject();
+                        err.put("ok", false);
+                        err.put("error", "Không tìm thấy phòng \\"" + reqRoomCode + "\\" (đang mở: " + lanRoomCode + ").");
+                        sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
+                                err.toString().getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
                     String assignedRole = "host".equals(reqRole) ? "host" : "guest";
                     JSONObject peer = new JSONObject();
                     peer.put("clientId", clientId);
@@ -1277,6 +1502,7 @@ public class OfflineMusicPlugin extends Plugin {
             JSONObject resp = new JSONObject();
             synchronized (syncLock) {
                 try {
+                    resp.put("active", lanRoomActive);
                     resp.put("roomCode", lanRoomCode);
                     resp.put("hostName", lanHostName);
                     resp.put("peers", new JSONArray(lanPeers.values()));
@@ -1623,6 +1849,335 @@ public class OfflineMusicPlugin extends Plugin {
 }
 `;
 
+const MUSIC_PLAYBACK_SERVICE_JAVA = `package com.tnhac.player;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+public class MusicPlaybackService extends Service {
+    public static final String ACTION_UPDATE = "com.tnhac.player.ACTION_UPDATE";
+    public static final String ACTION_PLAY = "com.tnhac.player.ACTION_PLAY";
+    public static final String ACTION_PAUSE = "com.tnhac.player.ACTION_PAUSE";
+    public static final String ACTION_NEXT = "com.tnhac.player.ACTION_NEXT";
+    public static final String ACTION_PREV = "com.tnhac.player.ACTION_PREV";
+    public static final String ACTION_STOP = "com.tnhac.player.ACTION_STOP";
+
+    private static final String CHANNEL_ID = "tnhac_playback_channel";
+    private static final int NOTIFICATION_ID = 38470;
+
+    private MediaSession mediaSession;
+    private PowerManager.WakeLock cpuWakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    private static volatile boolean serviceRunning = false;
+    private boolean isForeground = false;
+    private boolean currentPlaying = false;
+    private String currentTitle = "TNhac";
+    private String currentArtist = "Trình phát nhạc";
+    private String currentAlbum = "TNhac";
+    private long currentDurationMs = 0L;
+    private long currentPositionMs = 0L;
+
+    public static boolean isRunning() {
+        return serviceRunning;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        serviceRunning = true;
+        createNotificationChannel();
+        mediaSession = new MediaSession(this, "TNhacMediaSession");
+        mediaSession.setCallback(new MediaSession.Callback() {
+            @Override
+            public void onPlay() {
+                OfflineMusicPlugin.dispatchMediaAction("play", -1L);
+            }
+
+            @Override
+            public void onPause() {
+                OfflineMusicPlugin.dispatchMediaAction("pause", -1L);
+            }
+
+            @Override
+            public void onSkipToNext() {
+                OfflineMusicPlugin.dispatchMediaAction("next", -1L);
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                OfflineMusicPlugin.dispatchMediaAction("prev", -1L);
+            }
+
+            @Override
+            public void onSeekTo(long pos) {
+                OfflineMusicPlugin.dispatchMediaAction("seek", pos);
+            }
+        });
+        mediaSession.setActive(true);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            return START_NOT_STICKY;
+        }
+        String action = intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            releaseLocks();
+            stopForegroundCompat(true);
+            isForeground = false;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_PLAY.equals(action)) {
+            OfflineMusicPlugin.dispatchMediaAction("play", -1L);
+            return START_STICKY;
+        }
+        if (ACTION_PAUSE.equals(action)) {
+            OfflineMusicPlugin.dispatchMediaAction("pause", -1L);
+            return START_STICKY;
+        }
+        if (ACTION_NEXT.equals(action)) {
+            OfflineMusicPlugin.dispatchMediaAction("next", -1L);
+            return START_STICKY;
+        }
+        if (ACTION_PREV.equals(action)) {
+            OfflineMusicPlugin.dispatchMediaAction("prev", -1L);
+            return START_STICKY;
+        }
+
+        currentPlaying = intent.getBooleanExtra("playing", false);
+        String t = intent.getStringExtra("title");
+        String a = intent.getStringExtra("artist");
+        String al = intent.getStringExtra("album");
+        if (t != null && !t.isEmpty()) currentTitle = t;
+        if (a != null && !a.isEmpty()) currentArtist = a;
+        if (al != null && !al.isEmpty()) currentAlbum = al;
+        currentDurationMs = Math.max(0L, intent.getLongExtra("durationMs", 0L));
+        currentPositionMs = Math.max(0L, intent.getLongExtra("positionMs", 0L));
+
+        updateMediaSession();
+        Notification notification = buildNotification();
+
+        if (currentPlaying) {
+            acquireLocks();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            isForeground = true;
+        } else {
+            releaseLocks();
+            if (isForeground) {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.notify(NOTIFICATION_ID, notification);
+                }
+                stopForegroundCompat(false);
+                isForeground = false;
+            }
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        releaseLocks();
+        stopForegroundCompat(true);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onDestroy() {
+        serviceRunning = false;
+        releaseLocks();
+        if (mediaSession != null) {
+            mediaSession.setActive(false);
+            mediaSession.release();
+            mediaSession = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void stopForegroundCompat(boolean removeNotification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(removeNotification ? STOP_FOREGROUND_REMOVE : STOP_FOREGROUND_DETACH);
+        } else {
+            stopForeground(removeNotification);
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "Phát nhạc nền TNhac",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Giữ nhạc phát liên tục khi tắt màn hình hoặc chuyển ứng dụng");
+            channel.setShowBadge(false);
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void updateMediaSession() {
+        if (mediaSession == null) return;
+        MediaMetadata.Builder meta = new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum);
+        if (currentDurationMs > 0) {
+            meta.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
+        }
+        mediaSession.setMetadata(meta.build());
+
+        long actions = PlaybackState.ACTION_PLAY
+                | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE
+                | PlaybackState.ACTION_SKIP_TO_NEXT
+                | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                | PlaybackState.ACTION_SEEK_TO;
+        PlaybackState state = new PlaybackState.Builder()
+                .setActions(actions)
+                .setState(
+                        currentPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                        currentPositionMs,
+                        currentPlaying ? 1.0f : 0.0f
+                )
+                .build();
+        mediaSession.setPlaybackState(state);
+    }
+
+    private PendingIntent makeActionPendingIntent(String action, int reqCode) {
+        Intent i = new Intent(this, MusicPlaybackService.class);
+        i.setAction(action);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getService(this, reqCode, i, flags);
+    }
+
+    private Notification buildNotification() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch == null) {
+            launch = new Intent(this, MainActivity.class);
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                this,
+                0,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Notification.Action prevAction = new Notification.Action.Builder(
+                android.R.drawable.ic_media_previous,
+                "Bài trước",
+                makeActionPendingIntent(ACTION_PREV, 1)
+        ).build();
+
+        Notification.Action playPauseAction = new Notification.Action.Builder(
+                currentPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                currentPlaying ? "Tạm dừng" : "Phát tiếp",
+                makeActionPendingIntent(currentPlaying ? ACTION_PAUSE : ACTION_PLAY, 2)
+        ).build();
+
+        Notification.Action nextAction = new Notification.Action.Builder(
+                android.R.drawable.ic_media_next,
+                "Bài tiếp",
+                makeActionPendingIntent(ACTION_NEXT, 3)
+        ).build();
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+
+        builder.setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(currentTitle)
+                .setContentText(currentArtist)
+                .setSubText(currentPlaying ? "Đang phát nền" : "Đã tạm dừng")
+                .setContentIntent(contentIntent)
+                .setOngoing(currentPlaying)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .addAction(prevAction)
+                .addAction(playPauseAction)
+                .addAction(nextAction)
+                .setStyle(new Notification.MediaStyle()
+                        .setMediaSession(mediaSession.getSessionToken())
+                        .setShowActionsInCompactView(0, 1, 2));
+
+        return builder.build();
+    }
+
+    private void acquireLocks() {
+        try {
+            if (cpuWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TNhac:PlaybackWakeLock");
+                    cpuWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+                cpuWakeLock.acquire(6 * 60 * 60 * 1000L);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "TNhac:PlaybackWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseLocks() {
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                cpuWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+}
+`;
+
 const MAIN_ACTIVITY_JAVA = `package com.tnhac.player;
 
 import android.os.Bundle;
@@ -1652,6 +2207,10 @@ function patchAndroidManifest(manifestPath) {
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
   ];
@@ -1665,6 +2224,13 @@ function patchAndroidManifest(manifestPath) {
 
   if (!xml.includes('android:usesCleartextTraffic')) {
     xml = xml.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
+  }
+
+  if (!xml.includes('MusicPlaybackService')) {
+    xml = xml.replace(
+      '</application>',
+      `    <service\n            android:name=".MusicPlaybackService"\n            android:enabled="true"\n            android:exported="false"\n            android:foregroundServiceType="mediaPlayback" />\n    </application>`
+    );
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
@@ -1681,6 +2247,7 @@ function main() {
 
   fs.mkdirSync(javaPackagePath, { recursive: true });
   fs.writeFileSync(path.join(javaPackagePath, 'OfflineMusicPlugin.java'), OFFLINE_MUSIC_PLUGIN_JAVA, 'utf8');
+  fs.writeFileSync(path.join(javaPackagePath, 'MusicPlaybackService.java'), MUSIC_PLAYBACK_SERVICE_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MainActivity.java'), MAIN_ACTIVITY_JAVA, 'utf8');
 
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');

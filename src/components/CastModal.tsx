@@ -5,6 +5,7 @@ import {
   Play,
   Radio,
   RefreshCw,
+  Shuffle,
   Square,
   Tv,
   Users,
@@ -88,7 +89,7 @@ export function CastModal({
   p2pMessage,
 }: CastModalProps) {
   const [tab, setTab] = useState<'dlna' | 'sync'>('dlna');
-  const [roomInput, setRoomInput] = useState(syncRoomCode || 'TNHAC1');
+  const [roomInput, setRoomInput] = useState(() => syncRoomCode || '');
   const [dlnaVol, setDlnaVol] = useState(70);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -367,38 +368,80 @@ export function CastModal({
                   </div>
 
                   {/* Manual join or create room */}
-                  <div className="space-y-2 pt-2 border-t border-slate-100">
-                    <label className="block text-xs font-medium text-slate-700">Mã phòng nghe chung</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={roomInput}
-                        onChange={(e) => setRoomInput(e.target.value.toUpperCase().slice(0, 8))}
-                        placeholder="Ví dụ: TNHAC1"
-                        className="flex-1 px-3 py-2 text-sm font-mono uppercase rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-sky-600"
-                      />
+                  <div className="space-y-2.5 pt-2.5 border-t border-slate-100">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700">
+                        Mã phòng nghe chung
+                      </label>
                       <button
                         type="button"
                         disabled={syncConnecting}
-                        onClick={() => onJoinSyncRoom(roomInput, 'guest')}
-                        className="px-4 py-2 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                        onClick={() => setRoomInput(generateRoomCode())}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 hover:underline disabled:opacity-50"
+                        title="Tạo mã phòng ngẫu nhiên"
                       >
-                        {syncConnecting ? 'Đang nối...' : 'Tham gia'}
+                        <Shuffle className="w-3 h-3" />
+                        <span>Mã ngẫu nhiên</span>
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={syncConnecting}
-                      onClick={() => {
-                        const code = generateRoomCode();
-                        setRoomInput(code);
-                        onJoinSyncRoom(code, 'host');
-                      }}
-                      className="w-full py-2.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center gap-1.5"
-                    >
-                      <Radio className="w-3.5 h-3.5" />
-                      <span>Tạo phòng phát mới (Máy này làm máy phát)</span>
-                    </button>
+                    <input
+                      type="text"
+                      value={roomInput}
+                      onChange={(e) =>
+                        setRoomInput(
+                          e.target.value
+                            .toUpperCase()
+                            .replace(/[^A-Z0-9]/g, '')
+                            .slice(0, 8)
+                        )
+                      }
+                      placeholder="Nhập mã phòng (tự tạo nếu để trống)"
+                      className="w-full px-3 py-2 text-sm font-mono uppercase rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-sky-600"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={syncConnecting}
+                        onClick={() => {
+                          const clean = roomInput
+                            .trim()
+                            .toUpperCase()
+                            .replace(/[^A-Z0-9]/g, '')
+                            .slice(0, 8);
+                          const targetCode =
+                            clean ||
+                            (discoveredLanRooms.length === 1
+                              ? discoveredLanRooms[0].roomCode
+                              : '');
+                          if (targetCode && targetCode !== roomInput) {
+                            setRoomInput(targetCode);
+                          }
+                          onJoinSyncRoom(targetCode, 'guest');
+                        }}
+                        className="py-2 px-3 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Users className="w-3.5 h-3.5 shrink-0" />
+                        <span>{syncConnecting ? 'Đang nối...' : 'Tham gia'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncConnecting}
+                        onClick={() => {
+                          const clean = roomInput
+                            .trim()
+                            .toUpperCase()
+                            .replace(/[^A-Z0-9]/g, '')
+                            .slice(0, 8);
+                          const code = clean || generateRoomCode();
+                          setRoomInput(code);
+                          onJoinSyncRoom(code, 'host');
+                        }}
+                        className="py-2 px-3 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Radio className="w-3.5 h-3.5 shrink-0" />
+                        <span>Tạo phòng mới</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (

@@ -67,15 +67,25 @@ interface NativeTrackRaw {
 
 interface NativeOfflineMusicPlugin {
   addListener?: (
-    eventName: 'offlineScanProgress',
+    eventName: 'offlineScanProgress' | 'mediaControlAction',
     cb: (data: {
       scanned?: number;
       total?: number;
       folderName?: string;
       currentFileName?: string;
       batchTracks?: NativeTrackRaw[];
+      action?: string;
+      seekSec?: number;
     }) => void
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
+  setBackgroundPlaybackState?(opts: {
+    playing: boolean;
+    title: string;
+    artist: string;
+    album?: string;
+    durationSec?: number;
+    positionSec?: number;
+  }): Promise<{ ok: boolean }>;
   scanOfflineMusic(): Promise<{
     tracks: NativeTrackRaw[];
     folderName: string;
@@ -1382,5 +1392,45 @@ export async function stopNativeLanSyncRoom(): Promise<void> {
     await plugin.stopLanSyncRoom();
   } catch {
     // ignore
+  }
+}
+
+export async function setNativeBackgroundPlaybackState(opts: {
+  playing: boolean;
+  title: string;
+  artist: string;
+  album?: string;
+  durationSec?: number;
+  positionSec?: number;
+}): Promise<void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.setBackgroundPlaybackState) return;
+  try {
+    await plugin.setBackgroundPlaybackState(opts);
+  } catch {
+    // ignore
+  }
+}
+
+export async function addNativeMediaControlListener(
+  cb: (action: string, seekSec?: number) => void
+): Promise<() => void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.addListener) return () => {};
+  try {
+    const handle = await plugin.addListener('mediaControlAction', (ev) => {
+      if (ev.action) {
+        cb(ev.action, ev.seekSec);
+      }
+    });
+    return () => {
+      try {
+        Promise.resolve(handle.remove()).catch(() => {});
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    return () => {};
   }
 }
