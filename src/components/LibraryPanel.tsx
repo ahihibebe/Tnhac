@@ -182,11 +182,11 @@ export const LibraryPanel = memo(function LibraryPanel({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <p className="text-sm font-semibold text-slate-900">
-                  Quét nhạc Offline trên máy & thư mục Download
+                  Quét nhạc Offline trên máy
                 </p>
                 <p className="text-xs text-slate-500">
                   {offlineMessage ||
-                    'Quét nhanh thư mục Download để phát trực tiếp không cần tải lên mạng.'}
+                    'Quét nhanh nhạc trên thiết bị để phát trực tiếp không cần tải lên mạng.'}
                 </p>
               </div>
 
@@ -198,7 +198,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                 >
                   <FolderSearch className="w-3.5 h-3.5" />
-                  <span>{scanningOffline ? 'Đang quét nhanh...' : 'Quét thư mục Download'}</span>
+                  <span>{scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}</span>
                 </button>
 
                 {offlineTracksCount > 0 && (
@@ -255,7 +255,7 @@ export const LibraryPanel = memo(function LibraryPanel({
           <Music2 className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm text-slate-500">
             {librarySourceTab === 'offline'
-              ? 'Chưa có bài hát Offline nào. Bấm "Quét thư mục Download" ở trên để quét nhạc trên máy.'
+              ? 'Chưa có bài hát Offline nào. Bấm "Quét nhạc" ở trên để quét nhạc trên máy.'
               : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
           </p>
         </div>

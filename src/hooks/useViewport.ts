@@ -24,15 +24,24 @@ export function useProgressiveSlice(
   totalCount: number,
   resetKey: string,
   initialCount = 40,
-  stepCount = 40
+  stepCount = 40,
+  minVisibleCount = 0
 ) {
-  const [visibleCount, setVisibleCount] = useState<number>(initialCount);
+  const [visibleCount, setVisibleCount] = useState<number>(() =>
+    Math.max(initialCount, minVisibleCount)
+  );
   const sentinelElRef = useRef<HTMLDivElement | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
 
   useEffect(() => {
-    setVisibleCount(initialCount);
+    setVisibleCount(Math.max(initialCount, minVisibleCount));
   }, [resetKey, initialCount]);
+
+  useEffect(() => {
+    if (minVisibleCount > 0) {
+      setVisibleCount((prev) => Math.max(prev, minVisibleCount));
+    }
+  }, [minVisibleCount]);
 
   const showMore = useCallback(() => {
     setVisibleCount((prev) => Math.min(totalCount, prev + stepCount));

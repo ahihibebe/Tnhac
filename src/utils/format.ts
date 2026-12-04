@@ -135,9 +135,39 @@ export function isLosslessAudio(
   return isHiFiTrack(track);
 }
 
+export interface LyricWordToken {
+  time: number | null;
+  text: string;
+}
+
 export interface LyricLine {
   time: number | null;
   text: string;
+  words?: LyricWordToken[];
+}
+
+const LRC_META_TAG_REGEX = /^\[(?:ti|ar|al|au|lr|length|by|offset|re|ve|id):[^\]]*\]$/i;
+const INLINE_WORD_TIME_REGEX = /<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>/g;
+
+function parseWordTokens(text: string): LyricWordToken[] | undefined {
+  const matches = Array.from(text.matchAll(INLINE_WORD_TIME_REGEX));
+  if (matches.length === 0) return undefined;
+  const tokens: LyricWordToken[] = [];
+  for (let i = 0; i < matches.length; i += 1) {
+    const m = matches[i];
+    const startIdx = (m.index ?? 0) + m[0].length;
+    const endIdx = i + 1 < matches.length ? (matches[i + 1].index ?? text.length) : text.length;
+    const segment = text.slice(startIdx, endIdx);
+    if (!segment) continue;
+    const mins = Number(m[1]);
+    const secs = Number(m[2]);
+    const ms = Number((m[3] || '0').padEnd(3, '0').slice(0, 3));
+    tokens.push({
+      time: mins * 60 + secs + ms / 1000,
+      text: segment,
+    });
+  }
+  return tokens.length > 0 ? tokens : undefined;
 }
 
 export function parseLyrics(raw?: string): LyricLine[] {
@@ -149,19 +179,22 @@ export function parseLyrics(raw?: string): LyricLine[] {
   for (const row of rows) {
     const trimmed = row.trim();
     if (!trimmed) continue;
+    if (LRC_META_TAG_REGEX.test(trimmed)) continue;
     const matches = Array.from(trimmed.matchAll(timeRegex));
-    const cleanText = trimmed.replace(timeRegex, '').trim();
+    const withoutLineTags = trimmed.replace(timeRegex, '').trim();
+    const words = parseWordTokens(withoutLineTags);
+    const cleanText = withoutLineTags.replace(INLINE_WORD_TIME_REGEX, '').trim();
     if (!cleanText) continue;
 
     if (matches.length === 0) {
-      out.push({ time: null, text: cleanText });
+      out.push({ time: null, text: cleanText, words });
     } else {
       for (const m of matches) {
         const mins = Number(m[1]);
         const secs = Number(m[2]);
         const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
         const ms = Number(msStr);
-        out.push({ time: mins * 60 + secs + ms / 1000, text: cleanText });
+        out.push({ time: mins * 60 + secs + ms / 1000, text: cleanText, words });
       }
     }
   }

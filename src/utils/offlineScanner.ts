@@ -63,11 +63,22 @@ interface NativeTrackRaw {
   bitDepth?: number;
   bitrateKbps?: number;
   isLossless?: boolean;
+  lyrics?: string;
+}
+
+export interface SystemVolumeInfo {
+  volume: number; // 0..1
+  currentStep: number;
+  maxStep: number;
+  minStep?: number;
+  isMuted?: boolean;
+  isBluetooth: boolean;
+  deviceName?: string;
 }
 
 interface NativeOfflineMusicPlugin {
   addListener?: (
-    eventName: 'offlineScanProgress' | 'mediaControlAction',
+    eventName: 'offlineScanProgress' | 'mediaControlAction' | 'systemVolumeChanged',
     cb: (data: {
       scanned?: number;
       total?: number;
@@ -76,6 +87,13 @@ interface NativeOfflineMusicPlugin {
       batchTracks?: NativeTrackRaw[];
       action?: string;
       seekSec?: number;
+      volume?: number;
+      currentStep?: number;
+      maxStep?: number;
+      minStep?: number;
+      isMuted?: boolean;
+      isBluetooth?: boolean;
+      deviceName?: string;
     }) => void
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
   setBackgroundPlaybackState?(opts: {
@@ -86,6 +104,8 @@ interface NativeOfflineMusicPlugin {
     durationSec?: number;
     positionSec?: number;
   }): Promise<{ ok: boolean }>;
+  getSystemVolume?(): Promise<SystemVolumeInfo>;
+  setSystemVolume?(opts: { volume: number; showUi?: boolean }): Promise<SystemVolumeInfo>;
   scanOfflineMusic(): Promise<{
     tracks: NativeTrackRaw[];
     folderName: string;
@@ -138,6 +158,22 @@ interface NativeOfflineMusicPlugin {
     port: number;
   }>;
   stopLanSyncRoom?(): Promise<{ ok: boolean }>;
+  readLrcFile?(opts: {
+    fileName?: string;
+    title?: string;
+    artist?: string;
+  }): Promise<{ found: boolean; content?: string }>;
+  saveLrcFile?(opts: {
+    fileName?: string;
+    title?: string;
+    artist?: string;
+    content: string;
+  }): Promise<{ ok: boolean; fileName?: string; path?: string }>;
+  deleteLrcFile?(opts: {
+    fileName?: string;
+    title?: string;
+    artist?: string;
+  }): Promise<{ ok: boolean; deleted?: boolean }>;
 }
 
 interface PersistedOfflineRecord {
@@ -243,13 +279,13 @@ function parseNameAndArtist(fileName: string): { title: string; artist: string }
   const parts = base.split(' - ');
   if (parts.length >= 2) {
     return {
-      artist: parts[0].trim() || 'Nhạc trên máy',
+      artist: parts[0].trim() || 'Nghệ sĩ chưa xác định',
       title: parts.slice(1).join(' - ').trim() || base,
     };
   }
   return {
     title: base.trim() || 'Bản nhạc Offline',
-    artist: 'Nhạc trên máy',
+    artist: 'Nghệ sĩ chưa xác định',
   };
 }
 
@@ -784,6 +820,40 @@ export async function clearOfflineIdb(): Promise<void> {
   }
 }
 
+export async function updateOfflineTrackLyricsInIdb(
+  trackId: string,
+  lyrics: string
+): Promise<void> {
+  if (!trackId) return;
+  try {
+    const db = await openOfflineDb();
+    const tx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+    const store = tx.objectStore(OFFLINE_IDB_STORE);
+    const existing = await new Promise<PersistedOfflineRecord | undefined>((resolve) => {
+      const req = store.get(trackId);
+      req.onsuccess = () => resolve(req.result as PersistedOfflineRecord | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    if (existing) {
+      store.put({
+        ...existing,
+        track: {
+          ...existing.track,
+          lyrics: lyrics.trim() ? lyrics : undefined,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    }
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
 export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
   try {
     const db = await openOfflineDb();
@@ -1046,6 +1116,7 @@ function mapNativeItemsToTracks(
     bitDepth?: number;
     bitrateKbps?: number;
     isLossless?: boolean;
+    lyrics?: string;
   }>,
   lanBaseUrl: string
 ): Track[] {
@@ -1053,7 +1124,7 @@ function mapNativeItemsToTracks(
   return items.map((item) => ({
     id: item.id,
     title: fixMojibakeText(item.title) || item.fileName,
-    artist: fixMojibakeText(item.artist) || 'Nhạc trên máy',
+    artist: fixMojibakeText(item.artist) || 'Nghệ sĩ chưa xác định',
     album: fixMojibakeText(item.album) || 'Thiết bị Android',
     duration: Number(item.duration) || 0,
     format: item.format || 'AUDIO',
@@ -1068,6 +1139,7 @@ function mapNativeItemsToTracks(
     bitDepth: item.bitDepth && item.bitDepth > 0 ? Number(item.bitDepth) : undefined,
     bitrateKbps: item.bitrateKbps && item.bitrateKbps > 0 ? Number(item.bitrateKbps) : undefined,
     isLossless: typeof item.isLossless === 'boolean' ? item.isLossless : undefined,
+    lyrics: item.lyrics || undefined,
     createdAt: now,
     updatedAt: now,
   }));
@@ -1230,44 +1302,13 @@ export async function pickNativeOfflineFolder(
   }
 }
 
-export async function scanDirectoryWithPicker(
+let lastBrowserDirectoryHandle: DirectoryHandleLike | null = null;
+
+async function collectFromDirectoryHandle(
+  rootHandle: DirectoryHandleLike,
   onProgress?: (progress: OfflineScanProgress) => void
-): Promise<{
-  tracks: Track[];
-  folderName: string;
-}> {
-  if (hasNativeOfflineScanner()) {
-    const res = await scanNativeOfflineLibrary(onProgress);
-    if (res.needsPermission || res.tracks.length === 0) {
-      const picked = await pickNativeOfflineFolder(onProgress);
-      if (!picked.canceled) {
-        return { tracks: picked.tracks, folderName: picked.folderName };
-      }
-    }
-    return { tracks: res.tracks, folderName: res.folderName };
-  }
-
-  const pickerFn = (
-    window as unknown as {
-      showDirectoryPicker?: (opts?: {
-        id?: string;
-        mode?: 'read';
-        startIn?: string;
-      }) => Promise<DirectoryHandleLike>;
-    }
-  ).showDirectoryPicker;
-
-  if (!pickerFn) {
-    throw new Error('UNSUPPORTED');
-  }
-
-  const rootHandle = await pickerFn({
-    id: 'tnhac-downloads',
-    mode: 'read',
-    startIn: 'downloads',
-  });
-
-  const folderLabel = rootHandle.name || 'Download';
+): Promise<{ tracks: Track[]; folderName: string }> {
+  const folderLabel = rootHandle.name || 'Thư mục nhạc';
   const collectedFiles: File[] = [];
 
   const walk = async (dir: DirectoryHandleLike, depth = 0) => {
@@ -1302,6 +1343,83 @@ export async function scanDirectoryWithPicker(
   await walk(rootHandle);
   const tracks = await filesToOfflineTracks(collectedFiles, folderLabel, onProgress);
   return { tracks, folderName: folderLabel };
+}
+
+export async function scanDirectoryWithPicker(
+  onProgress?: (progress: OfflineScanProgress) => void
+): Promise<{
+  tracks: Track[];
+  folderName: string;
+}> {
+  if (hasNativeOfflineScanner()) {
+    const res = await scanNativeOfflineLibrary(onProgress);
+    if (res.needsPermission || res.tracks.length === 0) {
+      const picked = await pickNativeOfflineFolder(onProgress);
+      if (!picked.canceled) {
+        return { tracks: picked.tracks, folderName: picked.folderName };
+      }
+    }
+    return { tracks: res.tracks, folderName: res.folderName };
+  }
+
+  const pickerFn = (
+    window as unknown as {
+      showDirectoryPicker?: (opts?: {
+        id?: string;
+        mode?: 'read';
+        startIn?: string;
+      }) => Promise<DirectoryHandleLike>;
+    }
+  ).showDirectoryPicker;
+
+  if (!pickerFn) {
+    throw new Error('UNSUPPORTED');
+  }
+
+  const rootHandle = await pickerFn({
+    id: 'tnhac-downloads',
+    mode: 'read',
+    startIn: 'music',
+  });
+  lastBrowserDirectoryHandle = rootHandle;
+  return collectFromDirectoryHandle(rootHandle, onProgress);
+}
+
+export async function refreshOfflineTracksLibrary(
+  onProgress?: (progress: OfflineScanProgress) => void
+): Promise<{
+  tracks: Track[];
+  folderName: string;
+  replacedAll: boolean;
+}> {
+  if (hasNativeOfflineScanner()) {
+    const res = await scanNativeOfflineLibrary(onProgress);
+    return {
+      tracks: res.tracks,
+      folderName: res.folderName || 'Bộ nhớ điện thoại',
+      replacedAll: !res.needsPermission && res.tracks.length > 0,
+    };
+  }
+
+  if (lastBrowserDirectoryHandle) {
+    try {
+      const res = await collectFromDirectoryHandle(lastBrowserDirectoryHandle, onProgress);
+      return {
+        tracks: res.tracks,
+        folderName: res.folderName,
+        replacedAll: true,
+      };
+    } catch {
+      lastBrowserDirectoryHandle = null;
+    }
+  }
+
+  const saved = await loadOfflineTracksFromIdb();
+  return {
+    tracks: saved,
+    folderName: 'Bộ nhớ đệm',
+    replacedAll: false,
+  };
 }
 
 export async function discoverNativeDlnaDevices(timeoutMs = 3000): Promise<NativeDlnaDevice[]> {
@@ -1432,5 +1550,107 @@ export async function addNativeMediaControlListener(
     };
   } catch {
     return () => {};
+  }
+}
+
+export async function getNativeSystemVolume(): Promise<SystemVolumeInfo | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.getSystemVolume) return null;
+  try {
+    return await plugin.getSystemVolume();
+  } catch {
+    return null;
+  }
+}
+
+export async function setNativeSystemVolume(
+  volume: number,
+  showUi = false
+): Promise<SystemVolumeInfo | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.setSystemVolume) return null;
+  try {
+    return await plugin.setSystemVolume({
+      volume: Math.max(0, Math.min(1, volume)),
+      showUi,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function addNativeVolumeChangeListener(
+  cb: (info: SystemVolumeInfo) => void
+): Promise<() => void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.addListener) return () => {};
+  try {
+    const handle = await plugin.addListener('systemVolumeChanged', (ev) => {
+      if (typeof ev.volume === 'number') {
+        cb({
+          volume: ev.volume,
+          currentStep: Number(ev.currentStep) || 0,
+          maxStep: Math.max(1, Number(ev.maxStep) || 15),
+          minStep: typeof ev.minStep === 'number' ? ev.minStep : 0,
+          isMuted: typeof ev.isMuted === 'boolean' ? ev.isMuted : undefined,
+          isBluetooth: Boolean(ev.isBluetooth),
+          deviceName: ev.deviceName,
+        });
+      }
+    });
+    return () => {
+      try {
+        Promise.resolve(handle.remove()).catch(() => {});
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export async function readNativeLrcFile(opts: {
+  fileName?: string;
+  title?: string;
+  artist?: string;
+}): Promise<string | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.readLrcFile) return null;
+  try {
+    const res = await plugin.readLrcFile(opts);
+    return res?.found && res.content ? res.content : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveNativeLrcFile(opts: {
+  fileName?: string;
+  title?: string;
+  artist?: string;
+  content: string;
+}): Promise<{ ok: boolean; fileName?: string; path?: string } | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.saveLrcFile) return null;
+  try {
+    return await plugin.saveLrcFile(opts);
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteNativeLrcFile(opts: {
+  fileName?: string;
+  title?: string;
+  artist?: string;
+}): Promise<boolean> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.deleteLrcFile) return false;
+  try {
+    const res = await plugin.deleteLrcFile(opts);
+    return Boolean(res?.ok);
+  } catch {
+    return false;
   }
 }

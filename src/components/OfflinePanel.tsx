@@ -1,5 +1,5 @@
-import { memo, useMemo, type CSSProperties } from 'react';
-import { FolderSearch, HardDrive, Search, Trash2 } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, type CSSProperties } from 'react';
+import { FolderSearch, ListMusic, RefreshCw, Search } from 'lucide-react';
 import { useIsDesktop, useProgressiveSlice } from '../hooks/useViewport';
 import type { AppearanceSettings, FormatFilter, Track } from '../types/music';
 import { formatBitAndKhz, formatFileSize, isHiFiTrack, isHiResAudio } from '../utils/format';
@@ -33,8 +33,9 @@ interface OfflinePanelProps {
   scanningOffline: boolean;
   offlineScanStats: OfflineScanStatsLite | null;
   appearance: AppearanceSettings;
+  jumpToTrack?: { trackId: string; seq: number } | null;
   onScanDownloadsFolder: () => void;
-  onClearOffline: () => void;
+  onRefreshOffline: () => void;
   onSelectTrackToPlay: (track: Track) => void;
 }
 
@@ -52,18 +53,41 @@ export const OfflinePanel = memo(function OfflinePanel({
   scanningOffline,
   offlineScanStats,
   appearance,
+  jumpToTrack,
   onScanDownloadsFolder,
-  onClearOffline,
+  onRefreshOffline,
   onSelectTrackToPlay,
 }: OfflinePanelProps) {
   const isDesktop = useIsDesktop();
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const jumpTargetIndex = useMemo(() => {
+    if (!jumpToTrack?.trackId) return -1;
+    return filteredOfflineTracks.findIndex((t) => t.id === jumpToTrack.trackId);
+  }, [filteredOfflineTracks, jumpToTrack]);
+
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
     filteredOfflineTracks.length,
     `${formatFilter}:${searchQuery}`,
     36,
-    40
+    40,
+    jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0
   );
   const visibleTracks = filteredOfflineTracks.slice(0, visibleCount);
+
+  useEffect(() => {
+    if (!jumpToTrack?.trackId || jumpTargetIndex < 0) return;
+    const timer = window.setTimeout(() => {
+      const root = sectionRef.current;
+      if (!root) return;
+      const escapedId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(jumpToTrack.trackId)
+          : jumpToTrack.trackId.replace(/"/g, '\\"');
+      const targetEl = root.querySelector<HTMLElement>(`[data-track-id="${escapedId}"]`);
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [jumpToTrack, jumpTargetIndex, isDesktop]);
 
   const { hiResCount, hiFiCount } = useMemo(() => {
     let hiRes = 0;
@@ -77,16 +101,17 @@ export const OfflinePanel = memo(function OfflinePanel({
 
   return (
     <section
+      ref={sectionRef}
       style={surfaceStyle}
       className="rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs"
     >
       <div className="px-6 py-5 border-b border-slate-100 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">Nhạc offline trên máy</h1>
+            <h1 className="text-xl font-bold text-slate-900">Danh sách nhạc</h1>
             <p className="text-xs text-slate-500 mt-0.5">
               {offlineMessage ||
-                `${offlineTracks.length} bài hát · Quét trực tiếp thư mục Download hoặc tệp nhạc trên thiết bị`}
+                `${offlineTracks.length} bài hát · Quét trực tiếp nhạc trên thiết bị`}
             </p>
           </div>
 
@@ -98,19 +123,18 @@ export const OfflinePanel = memo(function OfflinePanel({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <FolderSearch className="w-3.5 h-3.5" />
-              <span>{scanningOffline ? 'Đang quét nhanh...' : 'Quét thư mục Download'}</span>
+              <span>{scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}</span>
             </button>
 
-            {offlineTracks.length > 0 && (
-              <button
-                type="button"
-                onClick={onClearOffline}
-                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Xóa Offline</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={scanningOffline}
+              onClick={onRefreshOffline}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${scanningOffline ? 'animate-spin' : ''}`} />
+              <span>Làm mới</span>
+            </button>
           </div>
         </div>
 
@@ -196,7 +220,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
-              placeholder="Tìm bài hát offline theo tên, ca sĩ..."
+              placeholder="Tìm bài hát trong danh sách theo tên, ca sĩ..."
               className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
             />
           </div>
@@ -223,11 +247,11 @@ export const OfflinePanel = memo(function OfflinePanel({
 
       {filteredOfflineTracks.length === 0 ? (
         <div className="p-12 text-center space-y-3">
-          <HardDrive className="w-8 h-8 text-slate-300 mx-auto" />
+          <ListMusic className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm text-slate-500">
             {offlineTracks.length === 0
-              ? 'Chưa có bài hát Offline nào. Bấm "Quét thư mục Download" hoặc "Chọn tệp nhạc" ở trên để nghe nhạc có sẵn trên máy.'
-              : 'Không có bài hát Offline nào khớp với bộ lọc hiện tại.'}
+              ? 'Danh sách chưa có bài hát nào. Bấm "Quét nhạc" ở trên để thêm nhạc trên máy.'
+              : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
           </p>
         </div>
       ) : !isDesktop ? (
@@ -238,6 +262,7 @@ export const OfflinePanel = memo(function OfflinePanel({
             return (
               <button
                 key={track.id}
+                data-track-id={track.id}
                 type="button"
                 onClick={() => onSelectTrackToPlay(track)}
                 className={`tnhac-list-row w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
@@ -314,6 +339,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 return (
                   <tr
                     key={track.id}
+                    data-track-id={track.id}
                     onClick={() => onSelectTrackToPlay(track)}
                     className={`tnhac-list-row cursor-pointer transition-colors ${
                       isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'

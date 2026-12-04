@@ -1,5 +1,8 @@
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, Loader2, Pencil, Save, Search, Trash2, X } from 'lucide-react';
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
+import { cleanTitleAndArtistForSearch } from '../utils/lyricsOnline';
+import { parseLyrics, type LyricLine } from '../utils/format';
 import { TrackCoverImage } from './TrackCoverImage';
 
 export interface VisualizerAudioBadge {
@@ -7,6 +10,12 @@ export interface VisualizerAudioBadge {
   isLossless?: boolean;
   format: string;
   specText?: string;
+}
+
+export interface VisualizerLyricsSearchState {
+  searching: boolean;
+  error?: string;
+  savedNotice?: string;
 }
 
 interface TTPodVisualizerProps {
@@ -18,6 +27,15 @@ interface TTPodVisualizerProps {
   appearance?: AppearanceSettings;
   trackTitle: string;
   audioBadge?: VisualizerAudioBadge | null;
+  currentTime?: number;
+  duration?: number;
+  getLiveCurrentTime?: () => number;
+  onSeek?: (timeSec: number) => void;
+  lyrics?: string;
+  lyricsSearchState?: VisualizerLyricsSearchState;
+  onSearchLyricsOnline?: (overrideQuery?: { title: string; artist: string }) => void;
+  onUpdateLyrics?: (newLyrics: string) => Promise<void> | void;
+  onDeleteLyrics?: () => Promise<void> | void;
 }
 
 function drawRoundedBar(
@@ -37,6 +55,80 @@ function drawRoundedBar(
   }
 }
 
+interface KaraokeWordToken {
+  word: string;
+  startTime: number;
+  endTime: number;
+}
+
+function buildLineKaraokeTokens(
+  line: LyricLine,
+  idx: number,
+  lines: LyricLine[],
+  durationSec: number
+): KaraokeWordToken[] {
+  const lineStart = line.time;
+  if (lineStart === null) return [];
+
+  let nextLineTime = durationSec > lineStart + 0.5 ? durationSec : lineStart + 4.5;
+  for (let j = idx + 1; j < lines.length; j += 1) {
+    if (lines[j].time !== null) {
+      nextLineTime = Math.max(lineStart + 0.4, lines[j].time as number);
+      break;
+    }
+  }
+
+  // Enhanced word-level LRC (<mm:ss.xx>) timing when available
+  if (line.words && line.words.length > 0) {
+    const out: KaraokeWordToken[] = [];
+    for (let wIdx = 0; wIdx < line.words.length; wIdx += 1) {
+      const seg = line.words[wIdx];
+      const segStart = seg.time ?? lineStart;
+      const nextSeg = line.words[wIdx + 1];
+      const segEnd = Math.max(
+        segStart + 0.12,
+        nextSeg?.time !== null && nextSeg?.time !== undefined ? nextSeg.time : nextLineTime
+      );
+      const subWords = seg.text.trim().split(/\s+/).filter(Boolean);
+      if (subWords.length === 0) continue;
+      if (subWords.length === 1) {
+        out.push({ word: subWords[0], startTime: segStart, endTime: segEnd });
+      } else {
+        const totalChars = subWords.reduce((s, w) => s + Math.max(1, w.length), 0);
+        let acc = 0;
+        for (const sw of subWords) {
+          const weight = Math.max(1, sw.length);
+          const sTime = segStart + (acc / totalChars) * (segEnd - segStart);
+          acc += weight;
+          const eTime = segStart + (acc / totalChars) * (segEnd - segStart);
+          out.push({ word: sw, startTime: sTime, endTime: eTime });
+        }
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  const words = line.text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const weights = words.map((w) => Math.max(1, w.length) + 0.6);
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  const rawSpan = Math.max(0.6, nextLineTime - lineStart);
+  const singSpan =
+    rawSpan <= 7
+      ? rawSpan * 0.94
+      : Math.min(rawSpan * 0.92, Math.max(2.4, totalWeight * 0.14));
+
+  let cumWeight = 0;
+  return words.map((word, wIdx) => {
+    const weight = weights[wIdx];
+    const startTime = lineStart + (cumWeight / totalWeight) * singSpan;
+    cumWeight += weight;
+    const endTime = lineStart + (cumWeight / totalWeight) * singSpan;
+    return { word, startTime, endTime };
+  });
+}
+
 export const TTPodVisualizer = memo(function TTPodVisualizer({
   analyser,
   isPlaying,
@@ -46,6 +138,15 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   appearance,
   trackTitle,
   audioBadge,
+  currentTime = 0,
+  duration = 0,
+  getLiveCurrentTime,
+  onSeek,
+  lyrics,
+  lyricsSearchState,
+  onSearchLyricsOnline,
+  onUpdateLyrics,
+  onDeleteLyrics,
 }: TTPodVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const peaksRef = useRef<number[]>(new Array(56).fill(0));
@@ -70,6 +171,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
 
   const wakeLoopRef = useRef<((idleFrames?: number) => void) | null>(null);
 
+  // Canvas Visualizer loop (automatically paused when mode === 'cover' or 'lyrics')
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -109,7 +211,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       }
 
       const activeMode = modeRef.current;
-      if (activeMode === 'cover') {
+      if (activeMode === 'cover' || activeMode === 'lyrics') {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         return;
       }
@@ -298,7 +400,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
 
       drawFrame();
 
-      if (modeRef.current === 'cover') {
+      if (modeRef.current === 'cover' || modeRef.current === 'lyrics') {
         idleFramesRemaining = 0;
         return;
       }
@@ -341,12 +443,170 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     wakeLoopRef.current?.(isPlaying ? 0 : 24);
   }, [mode, isPlaying, analyser, coverOpacity]);
 
+  // ---------------- Karaoke Lyrics Mode ----------------
+  const parsedLyrics = useMemo(() => parseLyrics(lyrics), [lyrics]);
+  const karaokeTokensByLine = useMemo(
+    () =>
+      parsedLyrics.map((line, i) =>
+        buildLineKaraokeTokens(line, i, parsedLyrics, duration)
+      ),
+    [parsedLyrics, duration]
+  );
+  const [liveTime, setLiveTime] = useState(currentTime);
+  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeLineElRef = useRef<HTMLButtonElement | null>(null);
+  const userScrollPausedUntilRef = useRef<number>(0);
+  const getLiveCurrentTimeRef = useRef(getLiveCurrentTime);
+  getLiveCurrentTimeRef.current = getLiveCurrentTime;
+
+  // Editable query fields when user retries online search manually
+  const defaultQuery = useMemo(
+    () =>
+      cleanTitleAndArtistForSearch(
+        track?.title || trackTitle,
+        track?.artist,
+        track?.fileName
+      ),
+    [track?.artist, track?.fileName, track?.title, trackTitle]
+  );
+  const [customTitle, setCustomTitle] = useState(defaultQuery.title);
+  const [customArtist, setCustomArtist] = useState(defaultQuery.artist);
+  const [editingSearch, setEditingSearch] = useState(false);
+
+  const [editingLyrics, setEditingLyrics] = useState(false);
+  const [lyricsDraft, setLyricsDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteLyrics, setConfirmDeleteLyrics] = useState(false);
+  const [copiedLyrics, setCopiedLyrics] = useState(false);
+
+  useEffect(() => {
+    setCustomTitle(defaultQuery.title);
+    setCustomArtist(defaultQuery.artist);
+    setEditingSearch(false);
+    setEditingLyrics(false);
+    setLyricsDraft('');
+    setConfirmDeleteLyrics(false);
+    setCopiedLyrics(false);
+  }, [track?.id, defaultQuery.title, defaultQuery.artist]);
+
+  useEffect(() => {
+    if (!copiedLyrics) return;
+    const t = window.setTimeout(() => setCopiedLyrics(false), 1800);
+    return () => window.clearTimeout(t);
+  }, [copiedLyrics]);
+
+  useEffect(() => {
+    if (!confirmDeleteLyrics) return;
+    const t = window.setTimeout(() => setConfirmDeleteLyrics(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmDeleteLyrics]);
+
+  const handleCopyLyrics = async () => {
+    const text = (lyrics || '').trim();
+    if (!text) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setCopiedLyrics(true);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopiedLyrics(true);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleStartEditLyrics = () => {
+    setLyricsDraft(lyrics || '');
+    setConfirmDeleteLyrics(false);
+    setEditingLyrics(true);
+  };
+
+  const handleSaveEditLyrics = async () => {
+    const cleaned = lyricsDraft.trim();
+    if (!cleaned) return;
+    setSavingEdit(true);
+    try {
+      await onUpdateLyrics?.(cleaned);
+      setEditingLyrics(false);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleConfirmDeleteLyrics = async () => {
+    setConfirmDeleteLyrics(false);
+    setEditingLyrics(false);
+    await onDeleteLyrics?.();
+  };
+
+  useEffect(() => {
+    setLiveTime(currentTime);
+  }, [currentTime]);
+
+  // Smooth 60fps time sync ONLY when viewing Lyrics mode and playing (stable loop, never resets on prop fn changes)
+  useEffect(() => {
+    if (mode !== 'lyrics' || !isPlaying || parsedLyrics.length === 0) return;
+    let rafId = 0;
+    const step = () => {
+      const reader = getLiveCurrentTimeRef.current;
+      if (reader) {
+        setLiveTime(reader());
+      }
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [mode, isPlaying, parsedLyrics.length]);
+
+  const activeLyricIndex = useMemo(() => {
+    let idx = -1;
+    for (let i = 0; i < parsedLyrics.length; i += 1) {
+      const t = parsedLyrics[i].time;
+      if (t !== null && t <= liveTime + 0.08) {
+        idx = i;
+      }
+    }
+    return idx;
+  }, [parsedLyrics, liveTime]);
+
+  // Smooth karaoke auto page/line scrolling
+  useEffect(() => {
+    if (mode !== 'lyrics' || activeLyricIndex < 0) return;
+    if (Date.now() < userScrollPausedUntilRef.current) return;
+    const container = lyricsScrollRef.current;
+    const el = activeLineElRef.current;
+    if (!container || !el) return;
+
+    const targetTop = Math.max(
+      0,
+      el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2
+    );
+    container.scrollTo({ top: targetTop, behavior: 'smooth' });
+  }, [activeLyricIndex, mode]);
+
+  const markManualScroll = () => {
+    userScrollPausedUntilRef.current = Date.now() + 2600;
+  };
+
   return (
-    <div className="relative w-full h-52 sm:h-60 flex items-center justify-center select-none">
-      {audioBadge && (
+    <div className="relative w-full h-[clamp(184px,30dvh,248px)] flex items-center justify-center select-none overflow-hidden rounded-xl">
+      {audioBadge && mode !== 'lyrics' && (
         <div
           className={`pointer-events-none absolute z-20 flex flex-col items-end gap-1 ${
-            mode === 'cover' ? 'top-4 right-5' : 'top-2 right-2'
+            mode === 'cover' ? 'top-3.5 right-4' : 'top-2 right-2'
           }`}
         >
           {audioBadge.isHiRes ? (
@@ -360,12 +620,12 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           ) : null}
 
           <span
-            className={`inline-flex items-center gap-1 rounded-lg border bg-white/95 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-mono shadow-xs whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 rounded-lg border bg-white/50 backdrop-blur-[2px] px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-mono shadow-xs whitespace-nowrap ${
               audioBadge.isHiRes
                 ? 'border-green-500/80'
                 : audioBadge.isLossless
                   ? 'border-orange-400/80'
-                  : 'border-slate-300/90'
+                  : 'border-slate-300/80'
             }`}
           >
             <span
@@ -400,10 +660,10 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       <div
         className={`pointer-events-none absolute overflow-hidden transition-all duration-150 ${
           mode === 'cover'
-            ? 'inset-x-3 inset-y-2.5 rounded-2xl border border-white/70 bg-white/40 shadow-[0_18px_36px_-10px_rgba(15,23,42,0.48),0_8px_16px_-6px_rgba(2,132,199,0.28)]'
+            ? 'inset-x-3 inset-y-2 rounded-2xl border border-white/70 bg-white/40 shadow-[0_18px_36px_-10px_rgba(15,23,42,0.48),0_8px_16px_-6px_rgba(2,132,199,0.28)]'
             : 'inset-0 rounded-xl'
         }`}
-        style={{ opacity: coverOpacity }}
+        style={{ opacity: mode === 'lyrics' ? Math.max(0.35, coverOpacity) : coverOpacity }}
       >
         <TrackCoverImage
           track={track}
@@ -415,6 +675,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         {mode === 'bars' && (
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-900/40 to-slate-900/25" />
         )}
+        {mode === 'lyrics' && (
+          <div className="absolute inset-0 bg-slate-950/72 backdrop-blur-[2px]" />
+        )}
         {mode === 'cover' && (
           <div className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/25" />
         )}
@@ -424,13 +687,15 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       <canvas
         ref={canvasRef}
         className={`relative z-10 w-full h-full block transition-opacity duration-150 ${
-          mode === 'cover' ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          mode === 'cover' || mode === 'lyrics'
+            ? 'opacity-0 pointer-events-none'
+            : 'opacity-100'
         }`}
       />
 
       {mode === 'disc' && (
         <div
-          className={`pointer-events-none absolute z-10 w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border border-slate-200 shadow-sm bg-white ${
+          className={`pointer-events-none absolute z-10 w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border border-slate-200 shadow-sm bg-white ${
             isPlaying ? 'animate-vinyl-spin' : ''
           }`}
         >
@@ -442,8 +707,301 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-4 h-4 rounded-full bg-white border border-slate-300 shadow-inner" />
+            <div className="w-3.5 h-3.5 rounded-full bg-white border border-slate-300 shadow-inner" />
           </div>
+        </div>
+      )}
+
+      {mode === 'lyrics' && (
+        <div className="absolute inset-0 z-10 flex flex-col">
+          {editingLyrics ? (
+            <div className="flex-1 flex flex-col p-3 gap-2">
+              <textarea
+                value={lyricsDraft}
+                onChange={(e) => setLyricsDraft(e.target.value)}
+                placeholder="[00:12.00] Nhập lời bài hát hoặc dán lời LRC tại đây..."
+                className="flex-1 w-full resize-none rounded-xl border border-white/25 bg-slate-900/80 px-3 py-2 text-xs font-mono text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-400 leading-relaxed"
+              />
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] text-slate-300/80 truncate">
+                  Lưu tự động thành tệp .lrc vào thư mục tnhac
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => setEditingLyrics(false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-white/20 bg-white/10 text-slate-200 hover:bg-white/20 transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Hủy</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingEdit || !lyricsDraft.trim()}
+                    onClick={handleSaveEditLyrics}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-50 transition-colors"
+                  >
+                    {savingEdit ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>Lưu lời</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : parsedLyrics.length > 0 ? (
+            <>
+              <div
+                ref={lyricsScrollRef}
+                onWheel={markManualScroll}
+                onTouchStart={markManualScroll}
+                className="relative flex-1 overflow-y-auto px-4 sm:px-8 pt-6 pb-11 text-center space-y-2 scroll-smooth"
+              >
+                {parsedLyrics.map((line, i) => {
+                  const isCurrent = i === activeLyricIndex;
+                  const isPast = activeLyricIndex > i;
+                  const wordTokens = karaokeTokensByLine[i] || [];
+                  return (
+                    <button
+                      key={`${line.time ?? 'plain'}-${i}`}
+                      ref={isCurrent ? activeLineElRef : undefined}
+                      type="button"
+                      disabled={line.time === null}
+                      onClick={() => {
+                        if (line.time !== null) {
+                          userScrollPausedUntilRef.current = 0;
+                          onSeek?.(line.time);
+                        }
+                      }}
+                      className={`block w-full text-center transition-all duration-200 px-2 py-0.5 rounded-lg leading-snug ${
+                        isCurrent
+                          ? 'text-base sm:text-lg font-bold scale-[1.03]'
+                          : isPast
+                            ? 'text-xs sm:text-sm font-medium text-slate-300/65 hover:text-white/90'
+                            : 'text-xs sm:text-sm font-medium text-slate-200/75 hover:text-white'
+                      }`}
+                    >
+                      {isCurrent && wordTokens.length > 0 ? (
+                        <span className="inline-flex flex-wrap justify-center gap-x-[0.3em] max-w-full">
+                          {wordTokens.map((tok, wIdx) => {
+                            const span = Math.max(0.05, tok.endTime - tok.startTime);
+                            const wPct =
+                              liveTime >= tok.endTime
+                                ? 100
+                                : liveTime <= tok.startTime
+                                  ? 0
+                                  : ((liveTime - tok.startTime) / span) * 100;
+
+                            if (wPct >= 100) {
+                              return (
+                                <span
+                                  key={wIdx}
+                                  className="inline-block whitespace-nowrap text-sky-300 drop-shadow-[0_1px_4px_rgba(56,189,248,0.5)]"
+                                >
+                                  {tok.word}
+                                </span>
+                              );
+                            }
+                            if (wPct <= 0) {
+                              return (
+                                <span
+                                  key={wIdx}
+                                  className="inline-block whitespace-nowrap text-white/45"
+                                >
+                                  {tok.word}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span
+                                key={wIdx}
+                                className="relative inline-block whitespace-nowrap"
+                              >
+                                <span className="text-white/45">{tok.word}</span>
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute inset-0 text-sky-300 drop-shadow-[0_1px_5px_rgba(56,189,248,0.6)]"
+                                  style={{
+                                    clipPath: `inset(0 ${(100 - wPct).toFixed(1)}% 0 0)`,
+                                  }}
+                                >
+                                  {tok.word}
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </span>
+                      ) : (
+                        <span>{line.text}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Bottom Notice + Bottom-Right Copy / Edit / Delete Icons */}
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 px-2.5 pb-2 pt-4 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent">
+                <div className="pointer-events-auto min-w-0">
+                  {copiedLyrics ? (
+                    <span className="inline-block text-[11px] font-medium text-emerald-300 truncate">
+                      Đã sao chép lời bài hát
+                    </span>
+                  ) : lyricsSearchState?.savedNotice ? (
+                    <span className="inline-block text-[11px] font-medium text-sky-200 truncate">
+                      {lyricsSearchState.savedNotice}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="pointer-events-auto ml-auto flex items-center gap-1 shrink-0">
+                  {confirmDeleteLyrics ? (
+                    <div className="flex items-center gap-1 rounded-lg border border-rose-400/50 bg-slate-950/90 px-1.5 py-1 shadow-md">
+                      <span className="text-[11px] font-medium text-rose-200 px-1">
+                        Xóa lời?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleConfirmDeleteLyrics}
+                        className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-rose-600 text-white hover:bg-rose-500 transition-colors"
+                      >
+                        Xóa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteLyrics(false)}
+                        className="px-1.5 py-0.5 text-[11px] font-medium rounded-md text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleCopyLyrics}
+                        aria-label="Sao chép lời bài hát"
+                        title="Sao chép lời"
+                        className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-slate-800 hover:text-white flex items-center justify-center transition-colors"
+                      >
+                        {copiedLyrics ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStartEditLyrics}
+                        aria-label="Chỉnh sửa lời bài hát"
+                        title="Sửa lời"
+                        className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-slate-800 hover:text-white flex items-center justify-center transition-colors"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteLyrics(true)}
+                        aria-label="Xóa lời bài hát"
+                        title="Xóa lời"
+                        className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-rose-600/85 hover:border-rose-400 hover:text-white flex items-center justify-center transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="relative flex-1 flex flex-col items-center justify-center px-4 py-3 text-center gap-2.5 overflow-y-auto">
+              <div className="space-y-0.5 max-w-sm">
+                <p className="text-sm font-semibold text-white">Chưa có lời bài hát</p>
+                <p className="text-xs text-slate-300/85 truncate">{trackTitle}</p>
+              </div>
+
+              {lyricsSearchState?.error && (
+                <p className="text-[11px] font-medium text-rose-300 max-w-xs leading-snug">
+                  {lyricsSearchState.error}
+                </p>
+              )}
+
+              {(editingSearch || lyricsSearchState?.error) && (
+                <div className="w-full max-w-xs grid grid-cols-2 gap-1.5 text-left">
+                  <input
+                    type="text"
+                    value={customTitle}
+                    onChange={(e) => setCustomTitle(e.target.value)}
+                    placeholder="Tên bài hát"
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-white/25 bg-slate-900/75 text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
+                  />
+                  <input
+                    type="text"
+                    value={customArtist}
+                    onChange={(e) => setCustomArtist(e.target.value)}
+                    placeholder="Ca sĩ (tuỳ chọn)"
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-white/25 bg-slate-900/75 text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={!track || lyricsSearchState?.searching}
+                  onClick={() =>
+                    onSearchLyricsOnline?.(
+                      editingSearch || lyricsSearchState?.error
+                        ? { title: customTitle, artist: customArtist }
+                        : undefined
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-500 text-white hover:bg-sky-400 disabled:opacity-55 shadow-sm transition-colors whitespace-nowrap"
+                >
+                  {lyricsSearchState?.searching ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Đang tìm lời...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Search className="w-3.5 h-3.5" />
+                      <span>
+                        {lyricsSearchState?.error ? 'Tìm lại lời online' : 'Tìm lời online'}
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                {!editingSearch && !lyricsSearchState?.error && (
+                  <button
+                    type="button"
+                    disabled={!track || lyricsSearchState?.searching}
+                    onClick={() => setEditingSearch(true)}
+                    className="px-2.5 py-2 text-xs font-medium rounded-xl border border-white/25 bg-white/10 text-slate-100 hover:bg-white/20 transition-colors whitespace-nowrap"
+                  >
+                    Sửa tên tìm
+                  </button>
+                )}
+              </div>
+
+              {track && (
+                <div className="absolute bottom-2 right-2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleStartEditLyrics}
+                    aria-label="Tự nhập hoặc sửa lời bài hát"
+                    title="Tự nhập lời"
+                    className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-slate-800 hover:text-white flex items-center justify-center transition-colors"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

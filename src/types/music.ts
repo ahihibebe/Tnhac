@@ -49,18 +49,28 @@ export interface B2ConfigStatus {
   storage?: OnlineStorageStats;
 }
 
-export type VisualizerMode = 'bars' | 'wave' | 'disc' | 'cover';
+export type VisualizerMode = 'bars' | 'wave' | 'disc' | 'cover' | 'lyrics';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type EqPresetId = 'flat' | 'bass' | 'crystal' | 'acoustic' | 'vocal';
 
-export type FormatFilter = 'all' | 'hifi' | 'mp3' | 'wav' | 'flac' | 'm4a' | 'ogg' | '320' | '128';
+export type FormatFilter =
+  | 'all'
+  | 'hifi'
+  | 'lossless'
+  | 'wav'
+  | 'flac'
+  | 'm4a'
+  | 'ogg'
+  | '320'
+  | '128';
 
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white
   whiteVeilOpacity: number; // 0 to 100 (% white overlay over wallpaper)
-  surfaceOpacity: number; // 45 to 100 (% opacity of cards/panels)
+  surfaceOpacity: number; // 35 to 100 (% opacity of cards/panels)
+  barOpacity: number; // 0 to 100 (% opacity of bottom tab bar & mini player)
   blurAmount: number; // 0 to 24 (px backdrop blur)
   defaultCoverUrl: string; // empty string = built-in vinyl cover
   defaultCoverOpacity: number; // 0 to 100 (% opacity of cover on visualizer/preview)

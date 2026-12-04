@@ -19,18 +19,28 @@ const OFFLINE_MUSIC_PLUGIN_JAVA = `package com.tnhac.player;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -60,6 +70,9 @@ import org.w3c.dom.NodeList;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -139,6 +152,9 @@ public class OfflineMusicPlugin extends Plugin {
     private DatagramSocket discoveryResponderSocket;
     private final Object responderLock = new Object();
     private final AtomicInteger responderGen = new AtomicInteger(0);
+    private BroadcastReceiver systemVolumeReceiver;
+    private Object audioDeviceCallback;
+    private ContentObserver systemVolumeObserver;
     private static volatile WeakReference<OfflineMusicPlugin> activeInstance = new WeakReference<>(null);
 
     @Override
@@ -146,6 +162,7 @@ public class OfflineMusicPlugin extends Plugin {
         super.load();
         activeInstance = new WeakReference<>(this);
         startLocalHttpServer();
+        registerSystemVolumeListeners();
     }
 
     @Override
@@ -154,6 +171,7 @@ public class OfflineMusicPlugin extends Plugin {
         if (cur == this) {
             activeInstance = new WeakReference<>(null);
         }
+        unregisterSystemVolumeListeners();
         try {
             Intent stopIntent = new Intent(getContext(), MusicPlaybackService.class);
             stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
@@ -168,6 +186,450 @@ public class OfflineMusicPlugin extends Plugin {
         }
         executor.shutdownNow();
         super.handleOnDestroy();
+    }
+
+    private void registerSystemVolumeListeners() {
+        try {
+            Context ctx = getContext().getApplicationContext();
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am != null && audioDeviceCallback == null) {
+                AudioDeviceCallback cb = new AudioDeviceCallback() {
+                    @Override
+                    public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                        emitSystemVolumeChanged();
+                    }
+
+                    @Override
+                    public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        emitSystemVolumeChanged();
+                    }
+                };
+                am.registerAudioDeviceCallback(cb, new Handler(Looper.getMainLooper()));
+                audioDeviceCallback = cb;
+            }
+            if (systemVolumeObserver == null) {
+                systemVolumeObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        super.onChange(selfChange);
+                        emitSystemVolumeChanged();
+                    }
+                };
+                ctx.getContentResolver().registerContentObserver(
+                        Settings.System.CONTENT_URI,
+                        true,
+                        systemVolumeObserver
+                );
+            }
+            if (systemVolumeReceiver == null) {
+                systemVolumeReceiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        emitSystemVolumeChanged();
+                    }
+                };
+                IntentFilter filter = new IntentFilter();
+                filter.addAction("android.media.VOLUME_CHANGED_ACTION");
+                filter.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+                filter.addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+                filter.addAction(AudioManager.ACTION_HEADSET_PLUG);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    ctx.registerReceiver(systemVolumeReceiver, filter, Context.RECEIVER_EXPORTED);
+                } else {
+                    ctx.registerReceiver(systemVolumeReceiver, filter);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterSystemVolumeListeners() {
+        try {
+            Context ctx = getContext().getApplicationContext();
+            if (systemVolumeObserver != null) {
+                ctx.getContentResolver().unregisterContentObserver(systemVolumeObserver);
+                systemVolumeObserver = null;
+            }
+            if (systemVolumeReceiver != null) {
+                ctx.unregisterReceiver(systemVolumeReceiver);
+                systemVolumeReceiver = null;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
+                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    am.unregisterAudioDeviceCallback((AudioDeviceCallback) audioDeviceCallback);
+                }
+                audioDeviceCallback = null;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private JSObject buildSystemVolumeStatus() {
+        JSObject ret = new JSObject();
+        double norm = 0.85;
+        int currentStep = 12;
+        int maxStep = 15;
+        int minStep = 0;
+        boolean isMuted = false;
+        boolean isBluetooth = false;
+        String deviceName = "";
+        try {
+            AudioManager am = (AudioManager) getContext().getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                currentStep = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                maxStep = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    minStep = am.getStreamMinVolume(AudioManager.STREAM_MUSIC);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    isMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+                }
+                if (currentStep <= minStep) {
+                    isMuted = true;
+                }
+                int span = Math.max(1, maxStep - minStep);
+                norm = isMuted ? 0.0 : Math.max(0.0, Math.min(1.0, (double) (currentStep - minStep) / (double) span));
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                    if (outputs != null) {
+                        for (AudioDeviceInfo dev : outputs) {
+                            int type = dev.getType();
+                            boolean btType = type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                    || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                    || type == 23 // TYPE_HEARING_AID
+                                    || type == 26 // TYPE_BLE_HEADSET
+                                    || type == 27; // TYPE_BLE_SPEAKER
+                            if (btType) {
+                                isBluetooth = true;
+                                CharSequence pname = dev.getProductName();
+                                if (pname != null) {
+                                    String candidate = pname.toString().trim();
+                                    if (!candidate.isEmpty() && !candidate.equalsIgnoreCase(Build.MODEL)) {
+                                        deviceName = candidate;
+                                    }
+                                }
+                                if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == 26 || type == 27) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!isBluetooth && (am.isBluetoothA2dpOn() || am.isBluetoothScoOn())) {
+                    isBluetooth = true;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (isBluetooth && deviceName.isEmpty()) {
+            deviceName = "Bluetooth Audio";
+        }
+        ret.put("volume", norm);
+        ret.put("currentStep", currentStep);
+        ret.put("maxStep", maxStep);
+        ret.put("minStep", minStep);
+        ret.put("isMuted", isMuted);
+        ret.put("isBluetooth", isBluetooth);
+        ret.put("deviceName", deviceName);
+        return ret;
+    }
+
+    private void emitSystemVolumeChanged() {
+        try {
+            notifyListeners("systemVolumeChanged", buildSystemVolumeStatus());
+        } catch (Exception ignored) {}
+    }
+
+    public static void notifyVolumeChanged() {
+        OfflineMusicPlugin plugin = activeInstance.get();
+        if (plugin != null) {
+            plugin.emitSystemVolumeChanged();
+        }
+    }
+
+    @PluginMethod
+    public void getSystemVolume(PluginCall call) {
+        call.resolve(buildSystemVolumeStatus());
+    }
+
+    @PluginMethod
+    public void setSystemVolume(PluginCall call) {
+        double requested = call.getDouble("volume", 0.85);
+        boolean showUi = Boolean.TRUE.equals(call.getBoolean("showUi", false));
+        double clamped = Math.max(0.0, Math.min(1.0, requested));
+        try {
+            AudioManager am = (AudioManager) getContext().getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int maxStep = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                int minStep = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? am.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+                        : 0;
+                int span = Math.max(1, maxStep - minStep);
+                int targetStep = minStep + (int) Math.round(clamped * span);
+                targetStep = Math.max(minStep, Math.min(maxStep, targetStep));
+                int flags = showUi ? AudioManager.FLAG_SHOW_UI : 0;
+                if (targetStep > minStep && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                }
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, flags);
+            }
+        } catch (Exception ignored) {}
+        JSObject status = buildSystemVolumeStatus();
+        emitSystemVolumeChanged();
+        call.resolve(status);
+    }
+
+    private static String sanitizeLrcFileName(String raw) {
+        String base = raw != null ? raw.trim() : "";
+        int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\\\'));
+        if (slash >= 0) base = base.substring(slash + 1);
+        base = base.replaceAll("[<>:\\"/\\\\\\\\|?*\\\\x00-\\\\x1f]", "_").trim();
+        base = base.replaceFirst("(?i)\\\\.(mp3|flac|wav|ogg|opus|m4a|aac|webm|mp4|alac|lrc)$", "").trim();
+        base = base.replaceAll("\\\\.+$", "").trim();
+        if (base.isEmpty()) base = "lyrics";
+        if (base.length() > 140) base = base.substring(0, 140);
+        return base + ".lrc";
+    }
+
+    private File getAppTnhacDir() {
+        File extDir = getContext().getExternalFilesDir(null);
+        File dir = new File(extDir != null ? extDir : getContext().getFilesDir(), "tnhac");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private String readTextFromFile(File f) {
+        if (f == null || !f.exists() || !f.isFile() || f.length() <= 0 || f.length() > 1024 * 1024) {
+            return null;
+        }
+        try (InputStream is = new FileInputStream(f)) {
+            byte[] buf = new byte[(int) f.length()];
+            int off = 0;
+            while (off < buf.length) {
+                int n = is.read(buf, off, buf.length - off);
+                if (n <= 0) break;
+                off += n;
+            }
+            String text = new String(buf, 0, off, StandardCharsets.UTF_8).trim();
+            return text.isEmpty() ? null : text;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String findExistingLrcContent(String fileName, String title, String artist) {
+        List<String> candidates = new ArrayList<>();
+        if (fileName != null && !fileName.trim().isEmpty()) {
+            candidates.add(sanitizeLrcFileName(fileName));
+        }
+        if (artist != null && !artist.trim().isEmpty() && title != null && !title.trim().isEmpty()) {
+            candidates.add(sanitizeLrcFileName(artist + " - " + title));
+        }
+        if (title != null && !title.trim().isEmpty()) {
+            candidates.add(sanitizeLrcFileName(title));
+        }
+
+        File appDir = getAppTnhacDir();
+        for (String name : candidates) {
+            String txt = readTextFromFile(new File(appDir, name));
+            if (txt != null) return txt;
+        }
+
+        try {
+            File extRoot = Environment.getExternalStorageDirectory();
+            if (extRoot != null) {
+                File[] dirs = new File[]{
+                        new File(extRoot, "tnhac"),
+                        new File(extRoot, "Download/tnhac"),
+                        new File(extRoot, "Documents/tnhac")
+                };
+                for (File d : dirs) {
+                    if (!d.exists() || !d.isDirectory()) continue;
+                    for (String name : candidates) {
+                        String txt = readTextFromFile(new File(d, name));
+                        if (txt != null) return txt;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri filesUri = MediaStore.Files.getContentUri("external");
+            for (String name : candidates) {
+                try (Cursor c = cr.query(
+                        filesUri,
+                        new String[]{ MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH },
+                        MediaStore.MediaColumns.DISPLAY_NAME + " = ? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                        new String[]{ name, "%tnhac%" },
+                        null
+                )) {
+                    if (c != null && c.moveToFirst()) {
+                        long id = c.getLong(0);
+                        Uri uri = ContentUris.withAppendedId(filesUri, id);
+                        try (InputStream is = cr.openInputStream(uri)) {
+                            if (is != null) {
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                byte[] buf = new byte[8192];
+                                int n;
+                                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                                String txt = new String(baos.toByteArray(), StandardCharsets.UTF_8).trim();
+                                if (!txt.isEmpty()) return txt;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    @PluginMethod
+    public void readLrcFile(PluginCall call) {
+        String fileName = call.getString("fileName", "");
+        String title = call.getString("title", "");
+        String artist = call.getString("artist", "");
+        executor.submit(() -> {
+            String found = findExistingLrcContent(fileName, title, artist);
+            JSObject ret = new JSObject();
+            if (found != null && !found.isEmpty()) {
+                ret.put("found", true);
+                ret.put("content", found);
+            } else {
+                ret.put("found", false);
+            }
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void saveLrcFile(PluginCall call) {
+        String rawFileName = call.getString("fileName", "");
+        String title = call.getString("title", "");
+        String artist = call.getString("artist", "");
+        String content = call.getString("content", "");
+        if (content == null || content.trim().isEmpty()) {
+            call.reject("Nội dung lời .lrc trống.");
+            return;
+        }
+        String baseInput = !rawFileName.trim().isEmpty()
+                ? rawFileName
+                : (!artist.trim().isEmpty() && !title.trim().isEmpty() ? artist + " - " + title : title);
+        String safeName = sanitizeLrcFileName(baseInput);
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+
+        executor.submit(() -> {
+            String displayPath = "tnhac/" + safeName;
+            boolean savedAny = false;
+
+            // 1. Always save reliable app-accessible copy in external files tnhac/
+            try {
+                File appFile = new File(getAppTnhacDir(), safeName);
+                try (FileOutputStream fos = new FileOutputStream(appFile)) {
+                    fos.write(bytes);
+                }
+                savedAny = true;
+            } catch (Exception ignored) {}
+
+            // 2. Save user-visible .lrc in public storage tnhac/ (Download/tnhac on Android 10+, /tnhac on older Android)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    ContentResolver cr = getContext().getContentResolver();
+                    Uri downloadsUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                    String relPath = Environment.DIRECTORY_DOWNLOADS + "/tnhac/";
+                    try {
+                        cr.delete(
+                                downloadsUri,
+                                MediaStore.MediaColumns.DISPLAY_NAME + " = ? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " = ?",
+                                new String[]{ safeName, relPath }
+                        );
+                    } catch (Exception ignored) {}
+
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                    Uri inserted = cr.insert(downloadsUri, values);
+                    if (inserted != null) {
+                        try (OutputStream os = cr.openOutputStream(inserted, "w")) {
+                            if (os != null) {
+                                os.write(bytes);
+                                os.flush();
+                            }
+                        }
+                        ContentValues doneVals = new ContentValues();
+                        doneVals.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                        cr.update(inserted, doneVals, null, null);
+                        displayPath = "Download/tnhac/" + safeName;
+                        savedAny = true;
+                    }
+                } catch (Exception ignored) {}
+            } else {
+                try {
+                    File pubDir = new File(Environment.getExternalStorageDirectory(), "tnhac");
+                    if (!pubDir.exists()) pubDir.mkdirs();
+                    if (pubDir.exists() && pubDir.canWrite()) {
+                        File pubFile = new File(pubDir, safeName);
+                        try (FileOutputStream fos = new FileOutputStream(pubFile)) {
+                            fos.write(bytes);
+                        }
+                        displayPath = "tnhac/" + safeName;
+                        savedAny = true;
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            if (!savedAny) {
+                call.reject("Không thể ghi tệp .lrc vào thư mục tnhac.");
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("fileName", safeName);
+            ret.put("path", displayPath);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void deleteLrcFile(PluginCall call) {
+        String rawFileName = call.getString("fileName", "");
+        String title = call.getString("title", "");
+        String artist = call.getString("artist", "");
+        executor.submit(() -> {
+            List<String> candidates = buildLrcCandidates(rawFileName, title, artist);
+            boolean deleted = false;
+            for (String lrcName : candidates) {
+                try {
+                    File appFile = new File(getAppTnhacDir(), lrcName);
+                    if (appFile.exists() && appFile.delete()) deleted = true;
+                } catch (Exception ignored) {}
+                try {
+                    File pubFile = new File(new File(Environment.getExternalStorageDirectory(), "tnhac"), lrcName);
+                    if (pubFile.exists() && pubFile.delete()) deleted = true;
+                } catch (Exception ignored) {}
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        ContentResolver cr = getContext().getContentResolver();
+                        Uri downloadsUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                        String relPath = Environment.DIRECTORY_DOWNLOADS + "/tnhac/";
+                        int rows = cr.delete(
+                                downloadsUri,
+                                MediaStore.MediaColumns.DISPLAY_NAME + " = ? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " = ?",
+                                new String[]{ lrcName, relPath }
+                        );
+                        if (rows > 0) deleted = true;
+                    } catch (Exception ignored) {}
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("deleted", deleted);
+            call.resolve(ret);
+        });
     }
 
     public static void dispatchMediaAction(String action, long seekMs) {
@@ -598,7 +1060,7 @@ public class OfflineMusicPlugin extends Plugin {
                         }
                         String artist = fixMojibake(cursor.getString(artistCol));
                         if (artist.isEmpty() || "<unknown>".equalsIgnoreCase(artist)) {
-                            artist = "Nhạc trên máy";
+                            artist = "Nghệ sĩ chưa xác định";
                         }
                         String album = fixMojibake(cursor.getString(albumCol));
                         if (album.isEmpty()) album = "Bộ nhớ điện thoại";
@@ -747,7 +1209,7 @@ public class OfflineMusicPlugin extends Plugin {
             trackMimeByUri.put(id, mime);
 
             String title = fixMojibake(name.replaceFirst("\\\\.[^.]+$", ""));
-            String artist = "Nhạc trên máy";
+            String artist = "Nghệ sĩ chưa xác định";
             double durationSec = 0;
 
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
@@ -2180,7 +2642,11 @@ public class MusicPlaybackService extends Service {
 
 const MAIN_ACTIVITY_JAVA = `package com.tnhac.player;
 
+import android.media.AudioManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.KeyEvent;
 import android.webkit.WebSettings;
 import com.getcapacitor.BridgeActivity;
 
@@ -2189,11 +2655,26 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(OfflineMusicPlugin.class);
         super.onCreate(savedInstanceState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings settings = this.bridge.getWebView().getSettings();
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setMediaPlaybackRequiresUserGesture(false);
         }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    OfflineMusicPlugin::notifyVolumeChanged,
+                    40L
+            );
+        }
+        return super.dispatchKeyEvent(event);
     }
 }
 `;
@@ -2207,6 +2688,8 @@ function patchAndroidManifest(manifestPath) {
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+    '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+    '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
     '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',

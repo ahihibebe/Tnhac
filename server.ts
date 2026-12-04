@@ -39,14 +39,17 @@ import {
 import {
   deleteCachedB2AudioFile,
   deleteLocalAudioFile,
+  deleteLrcFilesFromTnhac,
   getActiveB2Credentials,
   getCachedB2AudioPath,
   getPublicB2Status,
   getStoredB2Config,
+  loadLrcFileFromTnhac,
   loadTracks,
   resolveSafeLocalAudioPath,
   saveCachedB2AudioBuffer,
   saveLocalAudioBuffer,
+  saveLrcFileInTnhac,
   saveStoredB2Config,
   saveTracks,
   updateB2LastSyncedAt,
@@ -498,6 +501,230 @@ async function startServer() {
 
   app.get('/api/tracks/:id/stream', handleStreamTrack);
   app.head('/api/tracks/:id/stream', handleStreamTrack);
+
+  // ---------------- Lyrics Online Lookup & Local tnhac/*.lrc Storage ----------------
+
+  app.get('/api/lyrics/load', (req: Request, res: Response) => {
+    const fileName = typeof req.query.fileName === 'string' ? req.query.fileName.trim() : '';
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+    const candidates = [
+      fileName,
+      artist && title ? `${artist} - ${title}` : '',
+      title,
+    ].filter(Boolean);
+    const lyrics = loadLrcFileFromTnhac(candidates);
+    if (!lyrics) {
+      res.json({ found: false });
+      return;
+    }
+    res.json({ found: true, lyrics });
+  });
+
+  app.post('/api/lyrics/save', (req: Request, res: Response) => {
+    try {
+      const trackId = typeof req.body?.trackId === 'string' ? req.body.trackId.trim() : '';
+      const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const artist = typeof req.body?.artist === 'string' ? req.body.artist.trim() : '';
+      const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 64000) : '';
+
+      if (!content) {
+        res.status(400).json({ error: 'Nội dung lời bài hát trống.' });
+        return;
+      }
+
+      const targetName =
+        fileName || (artist && title ? `${artist} - ${title}` : title || trackId || 'lyrics');
+      const saved = saveLrcFileInTnhac(targetName, content);
+
+      if (trackId) {
+        const tracks = loadTracks();
+        const idx = tracks.findIndex((t) => t.id === trackId);
+        if (idx >= 0) {
+          tracks[idx] = {
+            ...tracks[idx],
+            lyrics: content,
+            updatedAt: new Date().toISOString(),
+          };
+          saveTracks(tracks);
+        }
+      }
+
+      res.json({
+        ok: true,
+        fileName: saved.fileName,
+        path: `tnhac/${saved.fileName}`,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Không thể lưu tệp .lrc.',
+      });
+    }
+  });
+
+  app.post('/api/lyrics/delete', (req: Request, res: Response) => {
+    try {
+      const trackId = typeof req.body?.trackId === 'string' ? req.body.trackId.trim() : '';
+      const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const artist = typeof req.body?.artist === 'string' ? req.body.artist.trim() : '';
+
+      const candidates = [
+        fileName,
+        artist && title ? `${artist} - ${title}` : '',
+        title,
+      ].filter(Boolean);
+      const deletedFile = deleteLrcFilesFromTnhac(candidates);
+
+      if (trackId) {
+        const tracks = loadTracks();
+        const idx = tracks.findIndex((t) => t.id === trackId);
+        if (idx >= 0 && tracks[idx].lyrics) {
+          tracks[idx] = {
+            ...tracks[idx],
+            lyrics: undefined,
+            updatedAt: new Date().toISOString(),
+          };
+          saveTracks(tracks);
+        }
+      }
+
+      res.json({ ok: true, deletedFile });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Không thể xóa tệp .lrc.',
+      });
+    }
+  });
+
+  app.get('/api/lyrics/search', async (req: Request, res: Response) => {
+    try {
+      const rawTitle = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+      const rawArtist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+      const rawDuration = Number(req.query.duration || 0);
+      if (!rawTitle) {
+        res.status(400).json({ error: 'Thiếu tên bài hát.' });
+        return;
+      }
+
+      const headers = { 'User-Agent': 'TNhacPlayer/1.0 (https://github.com)' };
+      const cleanTitle = rawTitle.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim() || rawTitle;
+      const cleanArtist = /^(nhạc trên máy|nghệ sĩ chưa rõ|không rõ|unknown|tnhac|thư mục download)$/i.test(rawArtist)
+        ? ''
+        : rawArtist.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+
+      let best: {
+        lyrics: string;
+        synced: boolean;
+        matchedTitle?: string;
+        matchedArtist?: string;
+      } | null = null;
+
+      if (cleanArtist) {
+        const getUrl = new URL('https://lrclib.net/api/get');
+        getUrl.searchParams.set('track_name', cleanTitle);
+        getUrl.searchParams.set('artist_name', cleanArtist);
+        if (Number.isFinite(rawDuration) && rawDuration > 5) {
+          getUrl.searchParams.set('duration', String(Math.round(rawDuration)));
+        }
+        const getRes = await fetch(getUrl.toString(), {
+          headers,
+          signal: AbortSignal.timeout(5500),
+        }).catch(() => null);
+        if (getRes?.ok) {
+          const item = (await getRes.json()) as {
+            syncedLyrics?: string;
+            plainLyrics?: string;
+            trackName?: string;
+            artistName?: string;
+          };
+          if (item.syncedLyrics?.trim()) {
+            best = {
+              lyrics: item.syncedLyrics.trim(),
+              synced: true,
+              matchedTitle: item.trackName,
+              matchedArtist: item.artistName,
+            };
+          } else if (item.plainLyrics?.trim()) {
+            best = {
+              lyrics: item.plainLyrics.trim(),
+              synced: false,
+              matchedTitle: item.trackName,
+              matchedArtist: item.artistName,
+            };
+          }
+        }
+      }
+
+      if (!best || !best.synced) {
+        const searchQueries = [
+          cleanArtist ? `${cleanArtist} ${cleanTitle}` : cleanTitle,
+          cleanTitle,
+        ];
+        for (const q of searchQueries) {
+          const sUrl = new URL('https://lrclib.net/api/search');
+          sUrl.searchParams.set('q', q);
+          const sRes = await fetch(sUrl.toString(), {
+            headers,
+            signal: AbortSignal.timeout(5500),
+          }).catch(() => null);
+          if (!sRes?.ok) continue;
+          const items = (await sRes.json()) as Array<{
+            syncedLyrics?: string;
+            plainLyrics?: string;
+            trackName?: string;
+            artistName?: string;
+            duration?: number;
+          }>;
+          if (!Array.isArray(items) || items.length === 0) continue;
+
+          const withSynced = items.filter((it) => Boolean(it.syncedLyrics?.trim()));
+          if (withSynced.length > 0) {
+            const pick =
+              rawDuration > 5
+                ? [...withSynced].sort(
+                    (a, b) =>
+                      Math.abs((a.duration || rawDuration) - rawDuration) -
+                      Math.abs((b.duration || rawDuration) - rawDuration)
+                  )[0]
+                : withSynced[0];
+            best = {
+              lyrics: pick.syncedLyrics!.trim(),
+              synced: true,
+              matchedTitle: pick.trackName,
+              matchedArtist: pick.artistName,
+            };
+            break;
+          }
+
+          if (!best) {
+            const withPlain = items.find((it) => Boolean(it.plainLyrics?.trim()));
+            if (withPlain) {
+              best = {
+                lyrics: withPlain.plainLyrics!.trim(),
+                synced: false,
+                matchedTitle: withPlain.trackName,
+                matchedArtist: withPlain.artistName,
+              };
+            }
+          }
+        }
+      }
+
+      if (!best) {
+        res.json({ found: false });
+        return;
+      }
+
+      res.json({ found: true, ...best });
+    } catch (err) {
+      res.status(502).json({
+        found: false,
+        error: err instanceof Error ? err.message : 'Tìm lời bài hát trực tuyến thất bại.',
+      });
+    }
+  });
 
   // ---------------- DLNA / UPnP & Sync Discovery Routes ----------------
 

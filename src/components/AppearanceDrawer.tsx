@@ -677,6 +677,28 @@ export function AppearanceDrawer({
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">
+                      Độ đục Tab &amp; Trình phát thu nhỏ
+                    </span>
+                    <span className="font-mono text-slate-600">{settings.barOpacity}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={settings.barOpacity}
+                    onChange={(e) =>
+                      onChange({ ...settings, barOpacity: Number(e.target.value) })
+                    }
+                    className="w-full ttpod-range"
+                  />
+                  <p className="text-xs text-slate-400">
+                    Chỉnh độ trong suốt của trình phát thu nhỏ ở danh sách và thanh tab ở cuối
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
                     <span className="font-medium text-slate-700">Độ mờ kính (Backdrop Blur)</span>
                     <span className="font-mono text-slate-600">{settings.blurAmount} px</span>
                   </div>

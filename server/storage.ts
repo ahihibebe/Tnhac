@@ -12,6 +12,7 @@ const TRACKS_FILE = path.resolve(DATA_DIR, 'tracks.json');
 const B2_CONFIG_FILE = path.resolve(DATA_DIR, 'b2-config.json');
 export const LOCAL_AUDIO_DIR = path.resolve(DATA_DIR, 'local_audio');
 export const B2_CACHE_DIR = path.resolve(DATA_DIR, 'b2_cache');
+export const TNHAC_LYRICS_DIR = path.resolve(process.cwd(), 'tnhac');
 
 interface StoredB2Config {
   keyId: string;
@@ -29,6 +30,73 @@ function ensureStorageDirs(): void {
   if (!fs.existsSync(B2_CACHE_DIR)) {
     fs.mkdirSync(B2_CACHE_DIR, { recursive: true });
   }
+  if (!fs.existsSync(TNHAC_LYRICS_DIR)) {
+    fs.mkdirSync(TNHAC_LYRICS_DIR, { recursive: true });
+  }
+}
+
+export function sanitizeLrcFileName(rawName: string): string {
+  const base = path.basename(rawName || 'lyrics.lrc')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\.+$/g, '')
+    .trim();
+  const withoutAudioExt = base.replace(/\.(mp3|flac|wav|ogg|opus|m4a|aac|webm|mp4|alac|lrc)$/i, '').trim();
+  const cleanBase = (withoutAudioExt || 'lyrics').slice(0, 140);
+  return `${cleanBase}.lrc`;
+}
+
+export function resolveSafeLrcPath(fileName: string): string {
+  ensureStorageDirs();
+  const safeName = sanitizeLrcFileName(fileName);
+  const resolved = path.resolve(TNHAC_LYRICS_DIR, safeName);
+  if (!resolved.startsWith(TNHAC_LYRICS_DIR + path.sep)) {
+    throw new Error('Đường dẫn tệp lời bài hát không hợp lệ.');
+  }
+  return resolved;
+}
+
+export function saveLrcFileInTnhac(fileName: string, content: string): { fileName: string; fullPath: string } {
+  const safeName = sanitizeLrcFileName(fileName);
+  const fullPath = resolveSafeLrcPath(safeName);
+  const tmp = `${fullPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, fullPath);
+  return { fileName: safeName, fullPath };
+}
+
+export function loadLrcFileFromTnhac(candidates: string[]): string | null {
+  ensureStorageDirs();
+  for (const candidate of candidates) {
+    if (!candidate || !candidate.trim()) continue;
+    try {
+      const p = resolveSafeLrcPath(candidate);
+      if (fs.existsSync(p)) {
+        const text = fs.readFileSync(p, 'utf8').trim();
+        if (text) return text;
+      }
+    } catch {
+      // ignore invalid candidate
+    }
+  }
+  return null;
+}
+
+export function deleteLrcFilesFromTnhac(candidates: string[]): boolean {
+  ensureStorageDirs();
+  let deleted = false;
+  for (const candidate of candidates) {
+    if (!candidate || !candidate.trim()) continue;
+    try {
+      const p = resolveSafeLrcPath(candidate);
+      if (fs.existsSync(p)) {
+        fs.unlinkSync(p);
+        deleted = true;
+      }
+    } catch {
+      // ignore invalid candidate
+    }
+  }
+  return deleted;
 }
 
 export function resolveSafeB2CachePath(trackId: string, fileName: string): string {
