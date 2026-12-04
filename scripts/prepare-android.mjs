@@ -419,17 +419,25 @@ public class OfflineMusicPlugin extends Plugin {
         }
     }
 
-    private String findExistingLrcContent(String fileName, String title, String artist) {
+    private List<String> buildLrcCandidates(String fileName, String title, String artist) {
         List<String> candidates = new ArrayList<>();
         if (fileName != null && !fileName.trim().isEmpty()) {
-            candidates.add(sanitizeLrcFileName(fileName));
+            String candidate = sanitizeLrcFileName(fileName);
+            if (!candidates.contains(candidate)) candidates.add(candidate);
         }
         if (artist != null && !artist.trim().isEmpty() && title != null && !title.trim().isEmpty()) {
-            candidates.add(sanitizeLrcFileName(artist + " - " + title));
+            String candidate = sanitizeLrcFileName(artist + " - " + title);
+            if (!candidates.contains(candidate)) candidates.add(candidate);
         }
         if (title != null && !title.trim().isEmpty()) {
-            candidates.add(sanitizeLrcFileName(title));
+            String candidate = sanitizeLrcFileName(title);
+            if (!candidates.contains(candidate)) candidates.add(candidate);
         }
+        return candidates;
+    }
+
+    private String findExistingLrcContent(String fileName, String title, String artist) {
+        List<String> candidates = buildLrcCandidates(fileName, title, artist);
 
         File appDir = getAppTnhacDir();
         for (String name : candidates) {
