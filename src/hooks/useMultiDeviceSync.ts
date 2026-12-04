@@ -159,20 +159,24 @@ export function useMultiDeviceSync({
   const onTunnelRef = useRef(onTunnel);
   onTunnelRef.current = onTunnel;
 
-  // Detect real hardware/OS device name on mount
+  // Detect real hardware/OS device name after initial mount settles
   useEffect(() => {
     let active = true;
-    detectRealMachineName().then((detected) => {
+    const timer = window.setTimeout(() => {
       if (!active) return;
-      setDeviceNameState((prev) => {
-        if (!prev || prev === 'Đang nhận tên máy...') {
-          return detected;
-        }
-        return prev;
+      detectRealMachineName().then((detected) => {
+        if (!active) return;
+        setDeviceNameState((prev) => {
+          if (!prev || prev === 'Đang nhận tên máy...') {
+            return detected;
+          }
+          return prev;
+        });
       });
-    });
+    }, 180);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, []);
 

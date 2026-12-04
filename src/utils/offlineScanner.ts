@@ -778,28 +778,30 @@ export async function loadOfflineTracksFromIdb(): Promise<Track[]> {
     const db = await openOfflineDb();
     const tx = db.transaction(OFFLINE_IDB_STORE, 'readonly');
     const store = tx.objectStore(OFFLINE_IDB_STORE);
-    const records = await new Promise<PersistedOfflineRecord[]>((resolve, reject) => {
-      const req = store.getAll();
-      req.onsuccess = () => resolve((req.result as PersistedOfflineRecord[]) || []);
+    const tracks: Track[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const rec = cursor.value as PersistedOfflineRecord | undefined;
+        if (rec?.track) {
+          const track = { ...rec.track };
+          // Only keep small cover blobs on boot; audio blobs are fetched lazily on play via getOfflineTrackBlob
+          if (rec.coverBlob && !track.coverUrl) {
+            track.coverUrl = URL.createObjectURL(rec.coverBlob);
+          }
+          tracks.push(track);
+        }
+        cursor.continue();
+      };
       req.onerror = () => reject(req.error);
     });
     db.close();
-
-    return records.map((rec) => {
-      const track = { ...rec.track };
-      if (rec.audioBlob) {
-        const blobUrl = URL.createObjectURL(rec.audioBlob);
-        if (track.localObjectUrl && /^https?:\/\/(127\.0\.0\.1|localhost)/.test(track.localObjectUrl)) {
-          track.fallbackObjectUrl = blobUrl;
-        } else {
-          track.localObjectUrl = blobUrl;
-        }
-      }
-      if (rec.coverBlob && !track.coverUrl) {
-        track.coverUrl = URL.createObjectURL(rec.coverBlob);
-      }
-      return track;
-    });
+    return tracks;
   } catch {
     return [];
   }

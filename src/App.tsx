@@ -30,6 +30,8 @@ import {
   Waves,
 } from 'lucide-react';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -38,15 +40,27 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
-import { AdminPanel } from './components/AdminPanel';
-import { AppearanceDrawer } from './components/AppearanceDrawer';
-import { CastModal } from './components/CastModal';
-import { LibraryPanel } from './components/LibraryPanel';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
-import { OfflinePanel } from './components/OfflinePanel';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer, type VisualizerLyricsSearchState } from './components/TTPodVisualizer';
+import type { LibrarySourceTab } from './components/LibraryPanel';
+
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+const AppearanceDrawer = lazy(() =>
+  import('./components/AppearanceDrawer').then((m) => ({ default: m.AppearanceDrawer }))
+);
+const CastModal = lazy(() =>
+  import('./components/CastModal').then((m) => ({ default: m.CastModal }))
+);
+const LibraryPanel = lazy(() =>
+  import('./components/LibraryPanel').then((m) => ({ default: m.LibraryPanel }))
+);
+const OfflinePanel = lazy(() =>
+  import('./components/OfflinePanel').then((m) => ({ default: m.OfflinePanel }))
+);
 import { useDlnaCast } from './hooks/useDlnaCast';
 import { useMultiDeviceSync, type RoomPlaybackState } from './hooks/useMultiDeviceSync';
 import { useWifiP2pAudio } from './hooks/useWifiP2pAudio';
@@ -103,7 +117,6 @@ import {
 } from './utils/offlineScanner';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
-type LibrarySourceTab = 'all' | 'online' | 'offline';
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   wallpaperUrl: '',
@@ -458,19 +471,25 @@ export default function App() {
     };
   }, []);
 
-  // Fetch initial track catalog
+  // Fetch initial track catalog (with immediate local cache hydration + 6s network timeout)
   const fetchTracks = useCallback(async () => {
     setLoadingTracks(true);
     setTracksError('');
 
+    const cachedDirect = loadCachedDirectB2Tracks();
+    if (cachedDirect.length > 0) {
+      setTracks((prev) => (prev.length > 0 ? prev : cachedDirect));
+      setCurrentTrackId((prev) => prev || cachedDirect[0].id);
+    }
+
     const serverBase = getServerBaseUrl();
     if (isCapacitorNative() && !serverBase) {
       const directCreds = loadDirectB2Credentials();
-      const cachedDirect = loadCachedDirectB2Tracks();
       if (cachedDirect.length > 0) {
-        setTracks(cachedDirect);
-        setCurrentTrackId((prev) => prev || cachedDirect[0].id);
-      } else if (directCreds) {
+        setLoadingTracks(false);
+        return;
+      }
+      if (directCreds) {
         try {
           const synced = await directB2SyncTracks(directCreds);
           setTracks(synced.tracks);
@@ -488,8 +507,10 @@ export default function App() {
       return;
     }
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 6000);
     try {
-      const res = await fetch(resolveApiUrl('/api/tracks'));
+      const res = await fetch(resolveApiUrl('/api/tracks'), { signal: controller.signal });
       const data = await readJsonResponse<{ tracks?: Track[]; b2Status?: B2ConfigStatus; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Không thể tải danh sách nhạc.');
@@ -501,9 +522,8 @@ export default function App() {
         setCurrentTrackId((prev) => (prev && list.some((t) => t.id === prev) ? prev : list[0].id));
       }
     } catch (err) {
-      // Fallback to client-side Direct B2 cache if server is offline
+      // Fallback to client-side Direct B2 cache if server is offline or slow
       const directCreds = loadDirectB2Credentials();
-      const cachedDirect = loadCachedDirectB2Tracks();
       if (cachedDirect.length > 0) {
         setTracks(cachedDirect);
         setCurrentTrackId((prev) => prev || cachedDirect[0].id);
@@ -522,6 +542,7 @@ export default function App() {
         setTracksError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ nhạc.');
       }
     } finally {
+      window.clearTimeout(timeoutId);
       setLoadingTracks(false);
     }
   }, []);
@@ -570,12 +591,9 @@ export default function App() {
           duration: duration || currentTrack.duration,
           fileName: currentTrack.fileName,
         });
-        const saved = await saveLrcToTnhacStorage(currentTrack, result.lyrics);
+        await saveLrcToTnhacStorage(currentTrack, result.lyrics);
         attachLyricsToTrack(currentTrack.id, result.lyrics);
-        setLyricsSearchState({
-          searching: false,
-          savedNotice: `Đã lưu ${saved.savedPath}`,
-        });
+        setLyricsSearchState({ searching: false });
       } catch (err) {
         setLyricsSearchState({
           searching: false,
@@ -594,12 +612,9 @@ export default function App() {
       if (!currentTrack) return;
       const cleaned = newLyrics.trim();
       if (!cleaned) return;
-      const saved = await saveLrcToTnhacStorage(currentTrack, cleaned);
+      await saveLrcToTnhacStorage(currentTrack, cleaned);
       attachLyricsToTrack(currentTrack.id, cleaned);
-      setLyricsSearchState({
-        searching: false,
-        savedNotice: `Đã lưu ${saved.savedPath}`,
-      });
+      setLyricsSearchState({ searching: false });
     },
     [attachLyricsToTrack, currentTrack]
   );
@@ -874,6 +889,25 @@ export default function App() {
     if (cachedDirect) return cachedDirect;
     return resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
   }, []);
+
+  const resolvePlayableStreamUrl = useCallback(
+    async (track: Track): Promise<string> => {
+      const direct = getTrackAudioUrl(track);
+      if (direct) return direct;
+      if (track.source === 'offline') {
+        const blob = await getOfflineTrackBlob(track);
+        if (blob) {
+          const freshUrl = URL.createObjectURL(blob);
+          setOfflineTracks((prev) =>
+            prev.map((t) => (t.id === track.id ? { ...t, localObjectUrl: freshUrl } : t))
+          );
+          return freshUrl;
+        }
+      }
+      return '';
+    },
+    [getTrackAudioUrl]
+  );
 
   // Multi-Device Sync & Wi-Fi P2P Audio Hooks
   const signalSenderRef = useRef<(to: string, type: string, data: unknown) => void>(() => {});
@@ -1201,7 +1235,8 @@ export default function App() {
       setCurrentTime(0);
       setDuration(track.duration || 0);
 
-      const streamUrl = getTrackAudioUrl(track);
+      const streamUrl = await resolvePlayableStreamUrl(track);
+      if (playAttemptIdRef.current !== attemptId) return;
       if (!streamUrl) {
         setIsPlaying(false);
         return;
@@ -1216,6 +1251,7 @@ export default function App() {
         }
         setUseCorsFallback(true);
         useCorsFallbackRef.current = true;
+        plainEl.preload = 'auto';
         plainEl.volume = isCapacitorNative() ? 1 : volume;
         plainEl.muted = muted;
         plainEl.dataset.trackId = track.id;
@@ -1280,6 +1316,7 @@ export default function App() {
         }
       }
 
+      audioEl.preload = 'auto';
       audioEl.dataset.trackId = track.id;
       if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
         audioEl.src = streamUrl;
@@ -1315,7 +1352,7 @@ export default function App() {
         diagnoseFailureRef.current(audioEl, false, track);
       }
     },
-    [ensureAudioGraph, getTrackAudioUrl, muted, sync, volume]
+    [ensureAudioGraph, muted, resolvePlayableStreamUrl, sync, volume]
   );
 
   useEffect(() => {
@@ -1333,7 +1370,7 @@ export default function App() {
     }
   }, [currentTrack, getActiveAudioEl, getTrackAudioUrl]);
 
-  const togglePlayPause = useCallback(() => {
+  const togglePlayPause = useCallback(async () => {
     const audioEl = getActiveAudioEl();
     if (!audioEl || !currentTrack) return;
     setAudioError('');
@@ -1341,7 +1378,8 @@ export default function App() {
 
     if (audioEl.paused) {
       setTrackEnded(false);
-      const streamUrl = getTrackAudioUrl(currentTrack);
+      const streamUrl = await resolvePlayableStreamUrl(currentTrack);
+      audioEl.preload = 'auto';
       audioEl.dataset.trackId = currentTrack.id;
       if (streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
         audioEl.src = streamUrl;
@@ -1372,7 +1410,7 @@ export default function App() {
         });
       }
     }
-  }, [currentTrack, ensureAudioGraph, getActiveAudioEl, getTrackAudioUrl, sync]);
+  }, [currentTrack, ensureAudioGraph, getActiveAudioEl, resolvePlayableStreamUrl, sync]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -1853,7 +1891,8 @@ export default function App() {
               appearance.blurAmount > 0
                 ? {
                     filter: `blur(${Math.min(18, appearance.blurAmount)}px)`,
-                    transform: 'scale(1.06)',
+                    transform: 'translate3d(0, 0, 0) scale(1.06)',
+                    willChange: 'transform',
                   }
                 : undefined
             }
@@ -1871,7 +1910,7 @@ export default function App() {
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
-        preload="auto"
+        preload="metadata"
         onTimeUpdate={(e) => {
           if (!useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
         }}
@@ -1895,7 +1934,7 @@ export default function App() {
       {/* CORS-free Fallback Audio Element */}
       <audio
         ref={plainAudioRef}
-        preload="auto"
+        preload="metadata"
         onTimeUpdate={(e) => {
           if (useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
         }}
@@ -2521,72 +2560,80 @@ export default function App() {
               </section>
           </div>
 
-          {activeTab === 'library' && (
-            <LibraryPanel
-              surfaceStyle={surfaceStyle}
-              allTracksCount={allTracks.length}
-              onlineTracksCount={tracks.length}
-              offlineTracksCount={offlineTracks.length}
-              filteredLibraryTracks={filteredLibraryTracks}
-              currentTrackId={currentTrack?.id}
-              b2Status={b2Status}
-              onlineUsedBytes={onlineUsedBytes}
-              onlineQuotaBytes={onlineQuotaBytes}
-              onlineRemainingBytes={onlineRemainingBytes}
-              librarySourceTab={librarySourceTab}
-              onLibrarySourceTabChange={setLibrarySourceTab}
-              searchQuery={searchQuery}
-              onSearchQueryChange={setSearchQuery}
-              formatFilter={formatFilter}
-              onFormatFilterChange={setFormatFilter}
-              formatOptions={FORMAT_FILTER_OPTIONS}
-              offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
-              offlineMessage={offlineMessage}
-              scanningOffline={scanningOffline}
-              offlineScanStats={offlineScanStats}
-              appearance={appearance}
-              onScanDownloadsFolder={handleScanDownloadsFolder}
-              onClearOffline={handleClearOffline}
-              onSelectTrackToPlay={handleSelectTrackToPlay}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="py-10 text-center text-xs text-slate-400">
+                Đang tải...
+              </div>
+            }
+          >
+            {activeTab === 'library' && (
+              <LibraryPanel
+                surfaceStyle={surfaceStyle}
+                allTracksCount={allTracks.length}
+                onlineTracksCount={tracks.length}
+                offlineTracksCount={offlineTracks.length}
+                filteredLibraryTracks={filteredLibraryTracks}
+                currentTrackId={currentTrack?.id}
+                b2Status={b2Status}
+                onlineUsedBytes={onlineUsedBytes}
+                onlineQuotaBytes={onlineQuotaBytes}
+                onlineRemainingBytes={onlineRemainingBytes}
+                librarySourceTab={librarySourceTab}
+                onLibrarySourceTabChange={setLibrarySourceTab}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+                formatFilter={formatFilter}
+                onFormatFilterChange={setFormatFilter}
+                formatOptions={FORMAT_FILTER_OPTIONS}
+                offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+                offlineMessage={offlineMessage}
+                scanningOffline={scanningOffline}
+                offlineScanStats={offlineScanStats}
+                appearance={appearance}
+                onScanDownloadsFolder={handleScanDownloadsFolder}
+                onClearOffline={handleClearOffline}
+                onSelectTrackToPlay={handleSelectTrackToPlay}
+              />
+            )}
 
-          {activeTab === 'offline' && (
-            <OfflinePanel
-              surfaceStyle={surfaceStyle}
-              offlineTracks={offlineTracks}
-              filteredOfflineTracks={filteredOfflineTracks}
-              currentTrackId={currentTrack?.id}
-              searchQuery={searchQuery}
-              onSearchQueryChange={setSearchQuery}
-              formatFilter={formatFilter}
-              onFormatFilterChange={setFormatFilter}
-              offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
-              offlineMessage={offlineMessage}
-              scanningOffline={scanningOffline}
-              offlineScanStats={offlineScanStats}
-              appearance={appearance}
-              jumpToTrack={jumpToTrackSignal}
-              onScanDownloadsFolder={handleScanDownloadsFolder}
-              onRefreshOffline={handleRefreshOffline}
-              onSelectTrackToPlay={handleSelectTrackToPlay}
-            />
-          )}
+            {activeTab === 'offline' && (
+              <OfflinePanel
+                surfaceStyle={surfaceStyle}
+                offlineTracks={offlineTracks}
+                filteredOfflineTracks={filteredOfflineTracks}
+                currentTrackId={currentTrack?.id}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+                formatFilter={formatFilter}
+                onFormatFilterChange={setFormatFilter}
+                offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+                offlineMessage={offlineMessage}
+                scanningOffline={scanningOffline}
+                offlineScanStats={offlineScanStats}
+                appearance={appearance}
+                jumpToTrack={jumpToTrackSignal}
+                onScanDownloadsFolder={handleScanDownloadsFolder}
+                onRefreshOffline={handleRefreshOffline}
+                onSelectTrackToPlay={handleSelectTrackToPlay}
+              />
+            )}
 
-          {activeTab === 'admin' && (
-            <AdminPanel
-              adminToken={adminToken}
-              adminUsername={adminUsername}
-              tracks={tracks}
-              b2Status={b2Status}
-              surfaceStyle={surfaceStyle}
-              onLoginSuccess={handleAdminLoginSuccess}
-              onLogout={handleAdminLogout}
-              onTracksUpdated={handleTracksUpdated}
-              onSelectTrackToPlay={handleSelectTrackToPlay}
-              onServerUrlUpdated={fetchTracks}
-            />
-          )}
+            {activeTab === 'admin' && (
+              <AdminPanel
+                adminToken={adminToken}
+                adminUsername={adminUsername}
+                tracks={tracks}
+                b2Status={b2Status}
+                surfaceStyle={surfaceStyle}
+                onLoginSuccess={handleAdminLoginSuccess}
+                onLogout={handleAdminLogout}
+                onTracksUpdated={handleTracksUpdated}
+                onSelectTrackToPlay={handleSelectTrackToPlay}
+                onServerUrlUpdated={fetchTracks}
+              />
+            )}
+          </Suspense>
         </main>
 
         {/* Compact Mini Transport Bar when browsing Library, Offline, or Admin */}
@@ -2719,55 +2766,59 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Cài đặt Drawer (mounted only when open) */}
+      {/* Cài đặt Drawer (lazy-loaded & mounted only when open) */}
       {settingsOpen && (
-        <AppearanceDrawer
-          open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          settings={appearance}
-          onChange={setAppearance}
-          adminAuthenticated={Boolean(adminToken)}
-          adminUsername={adminUsername}
-          b2Status={b2Status}
-          onOpenAdmin={() => setActiveTab('admin')}
-        />
+        <Suspense fallback={null}>
+          <AppearanceDrawer
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            settings={appearance}
+            onChange={setAppearance}
+            adminAuthenticated={Boolean(adminToken)}
+            adminUsername={adminUsername}
+            b2Status={b2Status}
+            onOpenAdmin={() => setActiveTab('admin')}
+          />
+        </Suspense>
       )}
 
-      {/* DLNA/UPnP & Multi-device Wi-Fi Sync Modal (mounted only when open) */}
+      {/* DLNA/UPnP & Multi-device Wi-Fi Sync Modal (lazy-loaded & mounted only when open) */}
       {castModalOpen && (
-        <CastModal
-          open={castModalOpen}
-          onClose={() => setCastModalOpen(false)}
-          currentTrack={currentTrack}
-          dlnaDevices={dlna.devices}
-          dlnaScanning={dlna.scanning}
-          dlnaCasting={dlna.casting}
-          dlnaActiveDevice={dlna.activeDevice}
-          dlnaMessage={dlna.dlnaMessage}
-          dlnaError={dlna.dlnaError}
-          onScanDlna={dlna.scanDevices}
-          onCastDlna={(dev) => {
-            if (currentTrack) dlna.castTrack(dev, currentTrack);
-          }}
-          onControlDlna={dlna.controlPlayback}
-          deviceName={sync.deviceName}
-          onChangeDeviceName={sync.setDeviceName}
-          syncConnected={sync.connected}
-          syncConnecting={sync.connecting}
-          syncRoomCode={sync.roomCode}
-          syncRole={sync.role}
-          syncPeers={sync.peers}
-          syncRttMs={sync.rttMs}
-          syncError={sync.syncError}
-          syncModeLabel={sync.syncModeLabel}
-          discoveredLanRooms={sync.discoveredLanRooms}
-          onRefreshLanRooms={sync.refreshLanRooms}
-          onJoinSyncRoom={sync.joinRoom}
-          onLeaveSyncRoom={sync.leaveRoom}
-          p2pStatus={p2p.p2pStatus}
-          p2pProgress={p2p.p2pProgress}
-          p2pMessage={p2p.p2pMessage}
-        />
+        <Suspense fallback={null}>
+          <CastModal
+            open={castModalOpen}
+            onClose={() => setCastModalOpen(false)}
+            currentTrack={currentTrack}
+            dlnaDevices={dlna.devices}
+            dlnaScanning={dlna.scanning}
+            dlnaCasting={dlna.casting}
+            dlnaActiveDevice={dlna.activeDevice}
+            dlnaMessage={dlna.dlnaMessage}
+            dlnaError={dlna.dlnaError}
+            onScanDlna={dlna.scanDevices}
+            onCastDlna={(dev) => {
+              if (currentTrack) dlna.castTrack(dev, currentTrack);
+            }}
+            onControlDlna={dlna.controlPlayback}
+            deviceName={sync.deviceName}
+            onChangeDeviceName={sync.setDeviceName}
+            syncConnected={sync.connected}
+            syncConnecting={sync.connecting}
+            syncRoomCode={sync.roomCode}
+            syncRole={sync.role}
+            syncPeers={sync.peers}
+            syncRttMs={sync.rttMs}
+            syncError={sync.syncError}
+            syncModeLabel={sync.syncModeLabel}
+            discoveredLanRooms={sync.discoveredLanRooms}
+            onRefreshLanRooms={sync.refreshLanRooms}
+            onJoinSyncRoom={sync.joinRoom}
+            onLeaveSyncRoom={sync.leaveRoom}
+            p2pStatus={p2p.p2pStatus}
+            p2pProgress={p2p.p2pProgress}
+            p2pMessage={p2p.p2pMessage}
+          />
+        </Suspense>
       )}
     </div>
   );

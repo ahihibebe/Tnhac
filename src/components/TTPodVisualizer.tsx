@@ -444,13 +444,18 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   }, [mode, isPlaying, analyser, coverOpacity]);
 
   // ---------------- Karaoke Lyrics Mode ----------------
-  const parsedLyrics = useMemo(() => parseLyrics(lyrics), [lyrics]);
+  const parsedLyrics = useMemo(
+    () => (mode === 'lyrics' ? parseLyrics(lyrics) : []),
+    [mode, lyrics]
+  );
   const karaokeTokensByLine = useMemo(
     () =>
-      parsedLyrics.map((line, i) =>
-        buildLineKaraokeTokens(line, i, parsedLyrics, duration)
-      ),
-    [parsedLyrics, duration]
+      mode === 'lyrics'
+        ? parsedLyrics.map((line, i) =>
+            buildLineKaraokeTokens(line, i, parsedLyrics, duration)
+          )
+        : [],
+    [mode, parsedLyrics, duration]
   );
   const [liveTime, setLiveTime] = useState(currentTime);
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -553,8 +558,10 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   };
 
   useEffect(() => {
-    setLiveTime(currentTime);
-  }, [currentTime]);
+    if (mode === 'lyrics') {
+      setLiveTime(currentTime);
+    }
+  }, [currentTime, mode]);
 
   // Smooth 60fps time sync ONLY when viewing Lyrics mode and playing (stable loop, never resets on prop fn changes)
   useEffect(() => {
@@ -845,15 +852,11 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
               {/* Bottom Notice + Bottom-Right Copy / Edit / Delete Icons */}
               <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 px-2.5 pb-2 pt-4 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent">
                 <div className="pointer-events-auto min-w-0">
-                  {copiedLyrics ? (
+                  {copiedLyrics && (
                     <span className="inline-block text-[11px] font-medium text-emerald-300 truncate">
                       Đã sao chép lời bài hát
                     </span>
-                  ) : lyricsSearchState?.savedNotice ? (
-                    <span className="inline-block text-[11px] font-medium text-sky-200 truncate">
-                      {lyricsSearchState.savedNotice}
-                    </span>
-                  ) : null}
+                  )}
                 </div>
 
                 <div className="pointer-events-auto ml-auto flex items-center gap-1 shrink-0">
