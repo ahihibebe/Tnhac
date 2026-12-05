@@ -3566,6 +3566,22 @@ function main() {
     fs.writeFileSync(proguardPath, proguard, 'utf8');
   }
 
+  const gcsMirrorLine = 'maven { url = "https://maven-central.storage-download.googleapis.com/maven2/" }';
+  const patchGradleMirrors = (filePath) => {
+    if (!fs.existsSync(filePath)) return;
+    let content = fs.readFileSync(filePath, 'utf8');
+    if (content.includes('maven-central.storage-download.googleapis.com') || !content.includes('mavenCentral()')) {
+      return;
+    }
+    content = content.replace(/^([ \t]*)mavenCentral\(\)/gm, `$1${gcsMirrorLine}\n$1mavenCentral()`);
+    fs.writeFileSync(filePath, content, 'utf8');
+  };
+
+  patchGradleMirrors(path.join(androidDir, 'build.gradle'));
+  patchGradleMirrors(path.join(androidDir, 'settings.gradle'));
+  patchGradleMirrors(path.join(androidDir, 'capacitor-cordova-android-plugins', 'build.gradle'));
+  patchGradleMirrors(path.join(rootDir, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'));
+
   console.log('[prepare-android] Android project prepared successfully.');
 }
 

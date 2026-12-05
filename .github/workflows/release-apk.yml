@@ -197,13 +197,73 @@ jobs:
       - name: Prepare Capacitor Android project & OfflineMusicPlugin
         run: node scripts/prepare-android.mjs
 
+      - name: Cache Gradle packages & wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle', 'scripts/prepare-android.mjs') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
+      - name: Configure Gradle Maven Central Mirror (Avoid HTTP 429)
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          node -e '
+            const fs = require("fs");
+            const os = require("os");
+            const path = require("path");
+            const content = [
+              "def gcsMirror = \"https://maven-central.storage-download.googleapis.com/maven2/\"",
+              "allprojects {",
+              "    buildscript {",
+              "        repositories {",
+              "            all { repo ->",
+              "                if (repo instanceof MavenArtifactRepository) {",
+              "                    def u = repo.url.toString()",
+              "                    if (u.contains(\"repo.maven.apache.org/maven2\") || u.contains(\"repo1.maven.org/maven2\")) {",
+              "                        repo.setUrl(gcsMirror)",
+              "                    }",
+              "                }",
+              "            }",
+              "        }",
+              "    }",
+              "    repositories {",
+              "        all { repo ->",
+              "            if (repo instanceof MavenArtifactRepository) {",
+              "                def u = repo.url.toString()",
+              "                if (u.contains(\"repo.maven.apache.org/maven2\") || u.contains(\"repo1.maven.org/maven2\")) {",
+              "                    repo.setUrl(gcsMirror)",
+              "                }",
+              "            }",
+              "        }",
+              "    }",
+              "}"
+            ].join("\n") + "\n";
+            fs.writeFileSync(path.join(os.homedir(), ".gradle", "init.d", "maven-central-mirror.gradle"), content, "utf8");
+          '
+
       - name: Build Signed Release APK
         working-directory: android
         run: |
           if [ ! -f local.properties ] && [ -n "${ANDROID_HOME:-}" ]; then
             printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           fi
-          chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            echo "Gradle assembleRelease attempt $attempt..."
+            if ./gradlew assembleRelease --no-daemon --max-workers=2; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              echo "Removing strict Maven mirror redirect before final fallback attempt..."
+              rm -f ~/.gradle/init.d/maven-central-mirror.gradle
+            fi
+            sleep $((attempt * 8))
+          done
+          exit 1
 
       - name: Package & Verify Release APK
         run: |
