@@ -856,6 +856,63 @@ export async function updateOfflineTrackLyricsInIdb(
   }
 }
 
+export async function updateOfflineTrackMetadataInIdb(
+  trackId: string,
+  patch: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    coverBlob?: Blob | null;
+    coverUrl?: string | null;
+  }
+): Promise<void> {
+  if (!trackId) return;
+  try {
+    const db = await openOfflineDb();
+    const tx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+    const store = tx.objectStore(OFFLINE_IDB_STORE);
+    const existing = await new Promise<PersistedOfflineRecord | undefined>((resolve) => {
+      const req = store.get(trackId);
+      req.onsuccess = () => resolve(req.result as PersistedOfflineRecord | undefined);
+      req.onerror = () => resolve(undefined);
+    });
+    if (existing) {
+      let nextCoverBlob = existing.coverBlob;
+      let nextCoverUrl = existing.track.coverUrl;
+
+      if (patch.coverBlob !== undefined) {
+        nextCoverBlob = patch.coverBlob || undefined;
+        nextCoverUrl = undefined;
+      } else if (patch.coverUrl !== undefined) {
+        nextCoverBlob = undefined;
+        nextCoverUrl = patch.coverUrl && !patch.coverUrl.startsWith('blob:')
+          ? patch.coverUrl
+          : undefined;
+      }
+
+      store.put({
+        ...existing,
+        coverBlob: nextCoverBlob,
+        track: {
+          ...existing.track,
+          title: patch.title !== undefined ? patch.title : existing.track.title,
+          artist: patch.artist !== undefined ? patch.artist : existing.track.artist,
+          album: patch.album !== undefined ? patch.album : existing.track.album,
+          coverUrl: nextCoverUrl,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    }
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
 export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
   try {
     const db = await openOfflineDb();

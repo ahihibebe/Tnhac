@@ -1,5 +1,4 @@
 import {
-  AudioLines,
   Bluetooth,
   Captions,
   Cast,
@@ -12,6 +11,7 @@ import {
   ListMusic,
   ListOrdered,
   Mic,
+  MoreVertical,
   Music2,
   Pause,
   Play,
@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Speaker,
+  Tag,
   Users,
   Volume2,
   VolumeX,
@@ -45,6 +46,7 @@ import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer, type VisualizerLyricsSearchState } from './components/TTPodVisualizer';
 import type { LibrarySourceTab } from './components/LibraryPanel';
+import type { TrackMetadataSavePayload } from './components/TrackEditModal';
 
 const AdminPanel = lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
@@ -60,6 +62,9 @@ const LibraryPanel = lazy(() =>
 );
 const OfflinePanel = lazy(() =>
   import('./components/OfflinePanel').then((m) => ({ default: m.OfflinePanel }))
+);
+const TrackEditModal = lazy(() =>
+  import('./components/TrackEditModal').then((m) => ({ default: m.TrackEditModal }))
 );
 import { useDlnaCast } from './hooks/useDlnaCast';
 import { useMultiDeviceSync, type RoomPlaybackState } from './hooks/useMultiDeviceSync';
@@ -112,6 +117,7 @@ import {
   scanDirectoryWithPicker,
   setNativeBackgroundPlaybackState,
   setNativeSystemVolume,
+  updateOfflineTrackMetadataInIdb,
   type OfflineScanProgress,
   type SystemVolumeInfo,
 } from './utils/offlineScanner';
@@ -133,6 +139,52 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
 const FAVORITES_STORAGE_KEY = 'ttpod_white_favorites_v1';
+const TRACK_META_OVERRIDES_STORAGE_KEY = 'tnhac_track_meta_overrides_v1';
+
+interface TrackMetaOverride {
+  title?: string;
+  artist?: string;
+  album?: string;
+  coverUrl?: string | null;
+}
+
+function loadTrackMetaOverrides(): Record<string, TrackMetaOverride> {
+  try {
+    const raw = localStorage.getItem(TRACK_META_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, TrackMetaOverride>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveTrackMetaOverride(trackId: string, override: TrackMetaOverride) {
+  if (!trackId) return;
+  try {
+    const map = loadTrackMetaOverrides();
+    map[trackId] = { ...(map[trackId] || {}), ...override };
+    localStorage.setItem(TRACK_META_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function applyTrackMetaOverrides(list: Track[]): Track[] {
+  const map = loadTrackMetaOverrides();
+  if (Object.keys(map).length === 0) return list;
+  return list.map((track) => {
+    const ov = map[track.id];
+    if (!ov) return track;
+    return {
+      ...track,
+      title: ov.title ?? track.title,
+      artist: ov.artist ?? track.artist,
+      album: ov.album ?? track.album,
+      coverUrl: ov.coverUrl === null ? undefined : ov.coverUrl ?? track.coverUrl,
+    };
+  });
+}
 
 const VISUALIZER_OPTIONS: Array<{ id: VisualizerMode; label: string }> = [
   { id: 'bars', label: 'Sóng cột' },
@@ -335,7 +387,8 @@ export default function App() {
   const [eqPreset, setEqPreset] = useState<EqPresetId>('flat');
   const eqPresetRef = useRef<EqPresetId>(eqPreset);
   eqPresetRef.current = eqPreset;
-  const [openToolbarMenu, setOpenToolbarMenu] = useState<'visualizer' | 'eq' | null>(null);
+  const [openToolbarMenu, setOpenToolbarMenu] = useState<'visualizer' | 'eq' | 'trackMore' | null>(null);
+  const [trackEditMode, setTrackEditMode] = useState<'tag' | 'cover' | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [lyricsSearchState, setLyricsSearchState] = useState<VisualizerLyricsSearchState>({
     searching: false,
@@ -515,7 +568,8 @@ export default function App() {
       if (!res.ok) {
         throw new Error(data.error || 'Không thể tải danh sách nhạc.');
       }
-      const list = Array.isArray(data.tracks) ? data.tracks : [];
+      const rawList = Array.isArray(data.tracks) ? data.tracks : [];
+      const list = applyTrackMetaOverrides(rawList);
       setTracks(list);
       if (data.b2Status) setB2Status(data.b2Status);
       if (list.length > 0) {
@@ -525,15 +579,17 @@ export default function App() {
       // Fallback to client-side Direct B2 cache if server is offline or slow
       const directCreds = loadDirectB2Credentials();
       if (cachedDirect.length > 0) {
-        setTracks(cachedDirect);
-        setCurrentTrackId((prev) => prev || cachedDirect[0].id);
+        const nextCached = applyTrackMetaOverrides(cachedDirect);
+        setTracks(nextCached);
+        setCurrentTrackId((prev) => prev || nextCached[0].id);
       } else if (directCreds) {
         try {
           const synced = await directB2SyncTracks(directCreds);
-          setTracks(synced.tracks);
+          const nextSynced = applyTrackMetaOverrides(synced.tracks);
+          setTracks(nextSynced);
           setB2Status(synced.b2Status);
-          if (synced.tracks.length > 0) {
-            setCurrentTrackId((prev) => prev || synced.tracks[0].id);
+          if (nextSynced.length > 0) {
+            setCurrentTrackId((prev) => prev || nextSynced[0].id);
           }
         } catch {
           setTracksError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ nhạc.');
@@ -625,6 +681,84 @@ export default function App() {
     attachLyricsToTrack(currentTrack.id, undefined);
     setLyricsSearchState({ searching: false });
   }, [attachLyricsToTrack, currentTrack]);
+
+  const handleSaveTrackMetadata = useCallback(
+    async (targetTrack: Track, payload: TrackMetadataSavePayload) => {
+      let resolvedCoverUrl = targetTrack.coverUrl;
+      if (payload.coverChanged) {
+        if (payload.coverBlob) {
+          resolvedCoverUrl = URL.createObjectURL(payload.coverBlob);
+        } else {
+          resolvedCoverUrl = payload.coverUrl || undefined;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const patchList = (list: Track[]) =>
+        list.map((t) =>
+          t.id === targetTrack.id
+            ? {
+                ...t,
+                title: payload.title,
+                artist: payload.artist,
+                album: payload.album,
+                coverUrl: resolvedCoverUrl,
+                updatedAt: nowIso,
+              }
+            : t
+        );
+
+      setTracks(patchList);
+      setOfflineTracks(patchList);
+      setRemoteTracks(patchList);
+
+      if (targetTrack.source === 'offline') {
+        await updateOfflineTrackMetadataInIdb(targetTrack.id, {
+          title: payload.title,
+          artist: payload.artist,
+          album: payload.album,
+          ...(payload.coverChanged
+            ? {
+                coverBlob: payload.coverBlob,
+                coverUrl: payload.coverUrl ?? null,
+              }
+            : {}),
+        });
+      } else {
+        saveTrackMetaOverride(targetTrack.id, {
+          title: payload.title,
+          artist: payload.artist,
+          album: payload.album,
+          ...(payload.coverChanged
+            ? { coverUrl: payload.coverUrl ?? null }
+            : {}),
+        });
+
+        if (adminToken) {
+          try {
+            await fetch(resolveApiUrl(`/api/tracks/${encodeURIComponent(targetTrack.id)}`), {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${adminToken}`,
+              },
+              body: JSON.stringify({
+                title: payload.title,
+                artist: payload.artist,
+                album: payload.album,
+                ...(payload.coverChanged
+                  ? { coverUrl: payload.coverUrl ?? '' }
+                  : {}),
+              }),
+            });
+          } catch {
+            // Local state and override already saved
+          }
+        }
+      }
+    },
+    [adminToken]
+  );
 
   // Library filter (Nhạc Online tab)
   const filteredLibraryTracks = useMemo(() => {
@@ -1967,7 +2101,7 @@ export default function App() {
       />
 
       {/* Main Content Shell */}
-      <div className="relative z-10 min-h-screen flex flex-col">
+      <div className="relative z-10 min-h-[100dvh] flex flex-col">
         {/* Centered Top Bar */}
         <header
           style={surfaceStyle}
@@ -2003,8 +2137,10 @@ export default function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <AudioLines className="w-3.5 h-3.5" />
-                <span>Phát nhạc</span>
+                <Disc3
+                  className={`w-3.5 h-3.5 ${isPlaying ? 'motion-safe:animate-[spin_5s_linear_infinite]' : ''}`}
+                />
+                <span>Đang phát</span>
               </button>
               <button
                 type="button"
@@ -2082,16 +2218,16 @@ export default function App() {
         <main
           className={`flex-1 max-w-[1320px] w-full mx-auto ${
             activeTab === 'player'
-              ? 'px-3 sm:px-6 pt-2 pb-16 sm:py-4 flex flex-col justify-center'
+              ? 'px-2.5 sm:px-6 pt-2 pb-[64px] sm:py-3 flex flex-col'
               : 'px-4 sm:px-6 pt-4 pb-20 sm:py-6'
           }`}
         >
           {/* Keep player mounted (hidden off-tab) for instant 0ms switch-back */}
-          <div className={activeTab === 'player' ? 'max-w-3xl mx-auto w-full' : 'hidden'}>
+          <div className={activeTab === 'player' ? 'max-w-3xl mx-auto w-full flex-1 flex flex-col min-h-0' : 'hidden'}>
               {/* Focal Stage: TTPod Spectrum & Player Controls */}
               <section
                 style={surfaceStyle}
-                className="rounded-2xl border border-slate-200/80 p-3.5 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-3.5 shadow-xs"
+                className="flex-1 min-h-0 rounded-2xl border border-slate-200/80 p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 shadow-xs"
               >
                 {/* Top Compact Visualizer & EQ Single-Row Toolbar */}
                 <div ref={toolbarRef} className="flex items-center justify-between gap-2">
@@ -2167,82 +2303,141 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Compact 5-Band EQ Selector */}
-                  <div className="relative">
-                    <button
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded={openToolbarMenu === 'eq'}
-                      aria-label="Chọn chế độ âm thanh Equalizer"
-                      onClick={() => setOpenToolbarMenu((prev) => (prev === 'eq' ? null : 'eq'))}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        openToolbarMenu === 'eq'
-                          ? 'border-sky-600 bg-sky-50 text-sky-700'
-                          : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
-                      }`}
-                    >
-                      <EqPresetIcon
-                        preset={eqPreset}
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          eqPreset === 'flat' ? 'text-slate-500' : 'text-sky-600'
+                  {/* Right Toolbar Group: Compact 5-Band EQ Selector + 3-dot Track Menu */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {/* Compact 5-Band EQ Selector */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-haspopup="listbox"
+                        aria-expanded={openToolbarMenu === 'eq'}
+                        aria-label="Chọn chế độ âm thanh Equalizer"
+                        onClick={() => setOpenToolbarMenu((prev) => (prev === 'eq' ? null : 'eq'))}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          openToolbarMenu === 'eq'
+                            ? 'border-sky-600 bg-sky-50 text-sky-700'
+                            : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
                         }`}
-                      />
-                      <span>{EQ_PRESETS[eqPreset].label}</span>
-                      <ChevronDown
-                        className={`w-3 h-3 text-slate-400 transition-transform ${
-                          openToolbarMenu === 'eq' ? 'rotate-180 text-sky-600' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {openToolbarMenu === 'eq' && (
-                      <div
-                        role="listbox"
-                        aria-label="Chế độ Equalizer"
-                        className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
                       >
-                        {(
-                          Object.entries(EQ_PRESETS) as Array<
-                            [EqPresetId, { label: string; gains: number[] }]
-                          >
-                        ).map(([id, preset]) => {
-                          const active = eqPreset === id;
-                          return (
-                            <button
-                              key={id}
-                              type="button"
-                              role="option"
-                              aria-selected={active}
-                              onClick={() => {
-                                setEqPreset(id);
-                                setOpenToolbarMenu(null);
-                              }}
-                              className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                                active
-                                  ? 'bg-sky-50 text-sky-700 font-semibold'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
+                        <EqPresetIcon
+                          preset={eqPreset}
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            eqPreset === 'flat' ? 'text-slate-500' : 'text-sky-600'
+                          }`}
+                        />
+                        <span>{EQ_PRESETS[eqPreset].label}</span>
+                        <ChevronDown
+                          className={`w-3 h-3 text-slate-400 transition-transform ${
+                            openToolbarMenu === 'eq' ? 'rotate-180 text-sky-600' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {openToolbarMenu === 'eq' && (
+                        <div
+                          role="listbox"
+                          aria-label="Chế độ Equalizer"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                        >
+                          {(
+                            Object.entries(EQ_PRESETS) as Array<
+                              [EqPresetId, { label: string; gains: number[] }]
                             >
-                              <span className="inline-flex items-center gap-2">
-                                <EqPresetIcon
-                                  preset={id}
-                                  className={`w-3.5 h-3.5 shrink-0 ${
-                                    active ? 'text-sky-600' : 'text-slate-400'
-                                  }`}
-                                />
-                                <span>{preset.label}</span>
-                              </span>
-                              {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                          ).map(([id, preset]) => {
+                            const active = eqPreset === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                role="option"
+                                aria-selected={active}
+                                onClick={() => {
+                                  setEqPreset(id);
+                                  setOpenToolbarMenu(null);
+                                }}
+                                className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                  active
+                                    ? 'bg-sky-50 text-sky-700 font-semibold'
+                                    : 'text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <EqPresetIcon
+                                    preset={id}
+                                    className={`w-3.5 h-3.5 shrink-0 ${
+                                      active ? 'text-sky-600' : 'text-slate-400'
+                                    }`}
+                                  />
+                                  <span>{preset.label}</span>
+                                </span>
+                                {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="relative">
+                      <button
+                        type="button"
+                        disabled={!currentTrack}
+                        aria-haspopup="menu"
+                        aria-expanded={openToolbarMenu === 'trackMore'}
+                        aria-label="Tùy chọn bài hát"
+                        title="Edit tag & Ảnh cover bài hát"
+                        onClick={() =>
+                          setOpenToolbarMenu((prev) =>
+                            prev === 'trackMore' ? null : 'trackMore'
+                          )
+                        }
+                        className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors disabled:opacity-40 ${
+                          openToolbarMenu === 'trackMore'
+                            ? 'border-sky-600 bg-sky-50 text-sky-700'
+                            : 'border-slate-200 bg-white/90 text-slate-600 hover:border-sky-300 hover:bg-white hover:text-slate-900'
+                        }`}
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
+
+                      {openToolbarMenu === 'trackMore' && currentTrack && (
+                        <div
+                          role="menu"
+                          aria-label="Tùy chọn thông tin bài hát"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[184px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenToolbarMenu(null);
+                              setTrackEditMode('tag');
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 transition-colors text-left"
+                          >
+                            <Tag className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                            <span>Edit tag</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenToolbarMenu(null);
+                              setTrackEditMode('cover');
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 transition-colors text-left"
+                          >
+                            <Image className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                            <span>Ảnh cover bài hát</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 {/* Real-time TTPod Spectrum / Waveform / Karaoke Lyrics Stage */}
-                <div className="rounded-2xl border border-slate-100 bg-slate-50/40 p-1.5">
+                <div className="flex-1 min-h-[210px] sm:min-h-[260px] flex rounded-2xl border border-slate-100 bg-slate-50/40 p-1.5">
                   <TTPodVisualizer
                     analyser={analyserState}
                     isPlaying={isPlaying && activeTab === 'player'}
@@ -2265,24 +2460,8 @@ export default function App() {
 
                 {audioError && <p className="text-xs text-red-600 font-medium">{audioError}</p>}
 
-                {/* Seekbar + Centered Track Info + Single-Row 7 Transport Controls */}
-                <div className="space-y-2.5 sm:space-y-3.5 pt-1.5 border-t border-slate-100">
-                  <div className="flex items-end gap-2.5 sm:gap-3">
-                    <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 text-right pb-0.5 tabular-nums">
-                      {formatTime(currentTime)}
-                    </span>
-                    <MarioSeekbar
-                      currentTime={currentTime}
-                      duration={duration}
-                      isPlaying={isPlaying && activeTab === 'player'}
-                      isEnded={trackEnded}
-                      hasTrack={Boolean(currentTrack)}
-                      onSeek={handleSeek}
-                    />
-                    <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 pb-0.5 tabular-nums">
-                      {formatTime(duration)}
-                    </span>
-                  </div>
+                {/* Centered Track Info + Single-Row 7 Transport Controls + Bottom Seekbar */}
+                <div className="space-y-2 sm:space-y-2.5 pt-1.5 border-t border-slate-100">
 
                   {/* Track Info Row: Volume on Left + Centered Title/Artist/Size */}
                   <div className="grid grid-cols-[36px_1fr_36px] sm:grid-cols-[44px_1fr_44px] items-center gap-1.5 sm:gap-2 px-1">
@@ -2449,8 +2628,26 @@ export default function App() {
                     <div aria-hidden="true" />
                   </div>
 
+                  {/* Progress Seekbar above Transport Row */}
+                  <div className="flex items-end gap-2.5 sm:gap-3 pt-0.5">
+                    <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 text-right pb-0.5 tabular-nums">
+                      {formatTime(currentTime)}
+                    </span>
+                    <MarioSeekbar
+                      currentTime={currentTime}
+                      duration={duration}
+                      isPlaying={isPlaying && activeTab === 'player'}
+                      isEnded={trackEnded}
+                      hasTrack={Boolean(currentTrack)}
+                      onSeek={handleSeek}
+                    />
+                    <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 pb-0.5 tabular-nums">
+                      {formatTime(duration)}
+                    </span>
+                  </div>
+
                   {/* Centered Single Transport Row */}
-                  <div className="relative flex items-center justify-center gap-1 sm:gap-2.5 pt-1">
+                  <div className="relative flex items-center justify-center gap-1 sm:gap-2.5 pt-0.5">
                     <button
                       type="button"
                       onClick={() => setShuffle((v) => !v)}
@@ -2724,8 +2921,10 @@ export default function App() {
               activeTab === 'player' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
-            <AudioLines className="w-4 h-4" />
-            <span>Phát nhạc</span>
+            <Disc3
+              className={`w-4 h-4 ${isPlaying ? 'motion-safe:animate-[spin_5s_linear_infinite]' : ''}`}
+            />
+            <span>Đang phát</span>
           </button>
           <button
             type="button"
@@ -2778,6 +2977,21 @@ export default function App() {
             adminUsername={adminUsername}
             b2Status={b2Status}
             onOpenAdmin={() => setActiveTab('admin')}
+          />
+        </Suspense>
+      )}
+
+      {/* Track Tag / Cover Edit Modal (lazy-loaded) */}
+      {trackEditMode && currentTrack && (
+        <Suspense fallback={null}>
+          <TrackEditModal
+            open={Boolean(trackEditMode)}
+            mode={trackEditMode}
+            track={currentTrack}
+            appearance={appearance}
+            onClose={() => setTrackEditMode(null)}
+            onModeChange={setTrackEditMode}
+            onSave={handleSaveTrackMetadata}
           />
         </Suspense>
       )}

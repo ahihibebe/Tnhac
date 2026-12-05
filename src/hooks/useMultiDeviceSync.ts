@@ -102,13 +102,14 @@ async function detectRealMachineName(): Promise<string> {
   return 'Thiết bị TNhac';
 }
 
-export function generateRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 6; i += 1) {
-    out += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return out;
+export const DEFAULT_SYNC_ROOM_CODE = 'NGHECHUNG';
+
+export function normalizeSyncRoomCode(raw?: string): string {
+  const clean = String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+  return clean || DEFAULT_SYNC_ROOM_CODE;
 }
 
 export function useMultiDeviceSync({
@@ -305,25 +306,64 @@ export function useMultiDeviceSync({
   }, []);
 
   const refreshLanRooms = useCallback(async () => {
+    const merged: NativeLanSyncRoomInfo[] = [];
+    const seen = new Set<string>();
+    const pushRoom = (item: NativeLanSyncRoomInfo) => {
+      const code = (item.roomCode || '').trim().toUpperCase();
+      const hostUrl = (item.hostUrl || '').trim();
+      if (!code) return;
+      const key = `${code}@${hostUrl}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push({ ...item, roomCode: code });
+    };
+
     if (isCapacitorNative()) {
-      const discovery = await discoverNativeLanSyncRooms(1500);
-      setDiscoveredLanRooms(discovery.rooms);
-      return discovery.rooms;
+      const discovery = await discoverNativeLanSyncRooms(2200);
+      for (const r of discovery.rooms) pushRoom(r);
+
+      const manualBase = getServerBaseUrl();
+      if (manualBase) {
+        try {
+          const res = await fetch(resolveApiUrl('/api/sync/info'), { cache: 'no-store' });
+          if (res.ok) {
+            const data = await readJsonResponse<{
+              activeRooms?: Array<{ code: string; peerCount: number; hostName: string }>;
+            }>(res);
+            for (const r of data.activeRooms || []) {
+              pushRoom({
+                roomCode: r.code,
+                hostName: r.hostName,
+                hostUrl: manualBase,
+                peerCount: r.peerCount,
+              });
+            }
+          }
+        } catch {
+          // ignore offline server
+        }
+      }
+
+      setDiscoveredLanRooms(merged);
+      return merged;
     }
+
     try {
-      const res = await fetch(resolveApiUrl('/api/sync/info'));
+      const res = await fetch(resolveApiUrl('/api/sync/info'), { cache: 'no-store' });
       if (!res.ok) return [];
       const data = await readJsonResponse<{
         activeRooms?: Array<{ code: string; peerCount: number; hostName: string }>;
       }>(res);
-      const list = (data.activeRooms || []).map((r) => ({
-        roomCode: r.code,
-        hostName: r.hostName,
-        hostUrl: window.location.origin,
-        peerCount: r.peerCount,
-      }));
-      setDiscoveredLanRooms(list);
-      return list;
+      for (const r of data.activeRooms || []) {
+        pushRoom({
+          roomCode: r.code,
+          hostName: r.hostName,
+          hostUrl: window.location.origin,
+          peerCount: r.peerCount,
+        });
+      }
+      setDiscoveredLanRooms(merged);
+      return merged;
     } catch {
       return [];
     }
@@ -456,15 +496,17 @@ export function useMultiDeviceSync({
         return false;
       }
 
-      const freshRooms =
-        preDiscoveredRooms.length > 0
-          ? preDiscoveredRooms
-          : (await discoverNativeLanSyncRooms(1500)).rooms;
-      if (freshRooms.length > 0) {
-        setDiscoveredLanRooms(freshRooms);
+      let freshRooms = preDiscoveredRooms;
+      let matched = freshRooms.find((r) => r.roomCode.toUpperCase() === cleanCode);
+      if (!matched) {
+        const scanned = await discoverNativeLanSyncRooms(2200);
+        if (scanned.rooms.length > 0) {
+          freshRooms = scanned.rooms;
+          setDiscoveredLanRooms(freshRooms);
+          matched = freshRooms.find((r) => r.roomCode.toUpperCase() === cleanCode);
+        }
       }
 
-      let matched = freshRooms.find((r) => r.roomCode.toUpperCase() === cleanCode);
       if (!matched) {
         const cached = discoveredLanRoomsRef.current.find(
           (r) => r.roomCode.toUpperCase() === cleanCode && Boolean(r.hostUrl)
@@ -497,7 +539,7 @@ export function useMultiDeviceSync({
         );
       } else {
         setSyncError(
-          `Chưa tìm thấy phòng "${cleanCode}" trên cùng Wi-Fi. Hãy đảm bảo máy phát đã mở phòng này trước.`
+          `Chưa tìm thấy phòng "${cleanCode}" trên cùng Wi-Fi. Hãy bấm "Tạo phòng mới" trên máy phát trước.`
         );
       }
       return false;
@@ -507,14 +549,7 @@ export function useMultiDeviceSync({
 
   const joinRoom = useCallback(
     async (targetCode: string, desiredRole: 'host' | 'guest' = 'guest') => {
-      const cleanCode = targetCode
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, '')
-        .slice(0, 8);
-      if (!cleanCode) {
-        setSyncError('Vui lòng nhập mã phòng hoặc bấm "Tạo phòng mới".');
-        return;
-      }
+      const cleanCode = normalizeSyncRoomCode(targetCode);
 
       clearRoomTransportState(false);
       if (isCapacitorNative() && wasNativeLanRef.current) {
@@ -591,14 +626,24 @@ export function useMultiDeviceSync({
 
           if (type === 'sync:error') {
             erroredBeforeJoin = true;
-            setConnecting(false);
-            setConnected(false);
-            setSyncError(String(msg.message || `Không tìm thấy phòng "${cleanCode}".`));
             try {
               ws.close();
             } catch {
               // ignore
             }
+            if (isCapacitorNative() && desiredRole === 'guest') {
+              void connectLanFallback(cleanCode, 'guest', cleanName, discoveredRooms).then((ok) => {
+                if (!ok) {
+                  setConnecting(false);
+                  setConnected(false);
+                  setSyncError(String(msg.message || `Không tìm thấy phòng "${cleanCode}".`));
+                }
+              });
+              return;
+            }
+            setConnecting(false);
+            setConnected(false);
+            setSyncError(String(msg.message || `Không tìm thấy phòng "${cleanCode}".`));
             return;
           }
 

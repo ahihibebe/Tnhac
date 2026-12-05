@@ -76,6 +76,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
@@ -103,8 +104,10 @@ import java.util.Map;
 import java.util.Set;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -1276,7 +1279,8 @@ public class OfflineMusicPlugin extends Plugin {
     @PluginMethod
     public void startLanSyncRoom(PluginCall call) {
         startLocalHttpServer();
-        String roomCode = call.getString("roomCode", "TNHAC1").toUpperCase(Locale.ROOT);
+        String roomCode = call.getString("roomCode", "NGHECHUNG").trim().toUpperCase(Locale.ROOT);
+        if (roomCode.isEmpty()) roomCode = "NGHECHUNG";
         String hostName = call.getString("hostName", getDeviceRealName());
         String clientId = call.getString("clientId", "host");
 
@@ -1350,7 +1354,12 @@ public class OfflineMusicPlugin extends Plugin {
                     sock = new DatagramSocket(null);
                     sock.setReuseAddress(true);
                     sock.setBroadcast(true);
-                    sock.bind(new InetSocketAddress(DISCOVERY_PORT));
+                    try {
+                        sock.bind(new InetSocketAddress(DISCOVERY_PORT));
+                    } catch (IOException firstErr) {
+                        try { Thread.sleep(120); } catch (InterruptedException ignored) {}
+                        sock.bind(new InetSocketAddress(DISCOVERY_PORT));
+                    }
                     discoveryResponderSocket = sock;
                 }
                 byte[] buf = new byte[1024];
@@ -1389,13 +1398,16 @@ public class OfflineMusicPlugin extends Plugin {
 
     @PluginMethod
     public void discoverLanSyncRooms(PluginCall call) {
-        int timeoutMs = call.getInt("timeoutMs", 1500);
+        int timeoutMs = call.getInt("timeoutMs", 2000);
         executor.submit(() -> {
-            JSArray rooms = new JSArray();
-            JSArray serverUrls = new JSArray();
-            Set<String> seenRooms = new HashSet<>();
-            Set<String> seenServers = new HashSet<>();
-            Set<String> gatewayCandidates = new HashSet<>();
+            final JSArray rooms = new JSArray();
+            final JSArray serverUrls = new JSArray();
+            final Set<String> seenRooms = new HashSet<>();
+            final Set<String> seenServers = new HashSet<>();
+            final Object mergeLock = new Object();
+            Set<String> localIps = new HashSet<>();
+            List<String> subnetPrefixes = new ArrayList<>();
+            Set<String> seenPrefixes = new HashSet<>();
             WifiManager.MulticastLock lock = acquireMulticastLock();
 
             try (DatagramSocket sock = new DatagramSocket()) {
@@ -1419,12 +1431,21 @@ public class OfflineMusicPlugin extends Plugin {
                             || ifName.startsWith("dummy") || ifName.startsWith("v4-");
                     for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
                         InetAddress bc = ia.getBroadcast();
-                        if (bc != null && seenTargets.add(bc.getHostAddress())) {
+                        if (bc != null && !isCellularOrVpn && seenTargets.add(bc.getHostAddress())) {
                             targets.add(bc);
                         }
                         InetAddress addr = ia.getAddress();
                         if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress() && !isCellularOrVpn) {
                             byte[] raw = addr.getAddress();
+                            String hostIp = addr.getHostAddress();
+                            if (hostIp != null) {
+                                localIps.add(hostIp);
+                            }
+                            String prefixStr = String.format(Locale.US, "%d.%d.%d.",
+                                    raw[0] & 0xff, raw[1] & 0xff, raw[2] & 0xff);
+                            if (seenPrefixes.add(prefixStr)) {
+                                subnetPrefixes.add(prefixStr);
+                            }
                             short prefix = ia.getNetworkPrefixLength();
                             if (bc == null && prefix > 0 && prefix < 32) {
                                 int ipInt = ((raw[0] & 0xff) << 24) | ((raw[1] & 0xff) << 16)
@@ -1438,11 +1459,8 @@ public class OfflineMusicPlugin extends Plugin {
                                     targets.add(InetAddress.getByName(derivedStr));
                                 }
                             }
-                            // Hotspot host is almost always .1 on the Wi-Fi subnet
                             if ((raw[3] & 0xff) != 1) {
-                                String gwIp = String.format(Locale.US, "%d.%d.%d.1",
-                                        raw[0] & 0xff, raw[1] & 0xff, raw[2] & 0xff);
-                                gatewayCandidates.add(gwIp);
+                                String gwIp = prefixStr + "1";
                                 if (seenTargets.add(gwIp)) {
                                     targets.add(InetAddress.getByName(gwIp));
                                 }
@@ -1451,14 +1469,35 @@ public class OfflineMusicPlugin extends Plugin {
                     }
                 }
 
+                // Also inspect WifiManager IP in case NetworkInterface omitted wlan0
+                try {
+                    WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null) {
+                        WifiInfo wInfo = wm.getConnectionInfo();
+                        if (wInfo != null) {
+                            int ipInt = wInfo.getIpAddress();
+                            if (ipInt != 0) {
+                                String wifiIp = String.format(Locale.US, "%d.%d.%d.%d",
+                                        (ipInt & 0xff), (ipInt >> 8 & 0xff), (ipInt >> 16 & 0xff), (ipInt >> 24 & 0xff));
+                                localIps.add(wifiIp);
+                                String wifiPrefix = String.format(Locale.US, "%d.%d.%d.",
+                                        (ipInt & 0xff), (ipInt >> 8 & 0xff), (ipInt >> 16 & 0xff));
+                                if (seenPrefixes.add(wifiPrefix)) {
+                                    subnetPrefixes.add(0, wifiPrefix);
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+
                 long start = System.currentTimeMillis();
-                long deadline = start + Math.max(700, Math.min(timeoutMs, 4000));
+                long deadline = start + Math.max(700, Math.min(timeoutMs, 1600));
                 int pulsesSent = 0;
                 byte[] recvBuf = new byte[4096];
 
                 while (System.currentTimeMillis() < deadline) {
                     long elapsed = System.currentTimeMillis() - start;
-                    if (pulsesSent == 0 || (pulsesSent == 1 && elapsed >= 220) || (pulsesSent == 2 && elapsed >= 480)) {
+                    if (pulsesSent == 0 || (pulsesSent == 1 && elapsed >= 200) || (pulsesSent == 2 && elapsed >= 450)) {
                         for (InetAddress target : targets) {
                             try {
                                 sock.send(new DatagramPacket(query, query.length, target, DISCOVERY_PORT));
@@ -1476,34 +1515,38 @@ public class OfflineMusicPlugin extends Plugin {
                         String type = json.optString("type");
                         if ("node-server".equals(type)) {
                             String url = json.optString("serverUrl");
-                            if (!url.isEmpty() && seenServers.add(url)) {
-                                serverUrls.put(url);
-                            }
-                            JSONArray srvRooms = json.optJSONArray("rooms");
-                            if (srvRooms != null) {
-                                for (int i = 0; i < srvRooms.length(); i++) {
-                                    JSONObject r = srvRooms.getJSONObject(i);
-                                    String code = r.optString("code");
-                                    if (!code.isEmpty() && seenRooms.add(code + "@" + url)) {
-                                        JSObject jsRoom = new JSObject();
-                                        jsRoom.put("roomCode", code);
-                                        jsRoom.put("hostName", r.optString("hostName", "TNhac Server"));
-                                        jsRoom.put("hostUrl", url);
-                                        jsRoom.put("peerCount", r.optInt("peerCount", 1));
-                                        rooms.put(jsRoom);
+                            synchronized (mergeLock) {
+                                if (!url.isEmpty() && seenServers.add(url)) {
+                                    serverUrls.put(url);
+                                }
+                                JSONArray srvRooms = json.optJSONArray("rooms");
+                                if (srvRooms != null) {
+                                    for (int i = 0; i < srvRooms.length(); i++) {
+                                        JSONObject r = srvRooms.getJSONObject(i);
+                                        String code = r.optString("code");
+                                        if (!code.isEmpty() && seenRooms.add(code + "@" + url)) {
+                                            JSObject jsRoom = new JSObject();
+                                            jsRoom.put("roomCode", code);
+                                            jsRoom.put("hostName", r.optString("hostName", "TNhac Server"));
+                                            jsRoom.put("hostUrl", url);
+                                            jsRoom.put("peerCount", r.optInt("peerCount", 1));
+                                            rooms.put(jsRoom);
+                                        }
                                     }
                                 }
                             }
                         } else if ("apk-room".equals(type)) {
                             String code = json.optString("roomCode");
                             String hostUrl = json.optString("hostUrl");
-                            if (!code.isEmpty() && !hostUrl.isEmpty() && seenRooms.add(code + "@" + hostUrl)) {
-                                JSObject jsRoom = new JSObject();
-                                jsRoom.put("roomCode", code);
-                                jsRoom.put("hostName", json.optString("hostName", "Thiết bị TNhac"));
-                                jsRoom.put("hostUrl", hostUrl);
-                                jsRoom.put("peerCount", json.optInt("peerCount", 1));
-                                rooms.put(jsRoom);
+                            synchronized (mergeLock) {
+                                if (!code.isEmpty() && !hostUrl.isEmpty() && seenRooms.add(code + "@" + hostUrl)) {
+                                    JSObject jsRoom = new JSObject();
+                                    jsRoom.put("roomCode", code);
+                                    jsRoom.put("hostName", json.optString("hostName", "Thiết bị TNhac"));
+                                    jsRoom.put("hostUrl", hostUrl);
+                                    jsRoom.put("peerCount", json.optInt("peerCount", 1));
+                                    rooms.put(jsRoom);
+                                }
                             }
                         }
                     } catch (SocketTimeoutException ignored) {
@@ -1517,43 +1560,133 @@ public class OfflineMusicPlugin extends Plugin {
                 releaseMulticastLock(lock);
             }
 
-            // Unicast HTTP fallback for Android Hotspot AP isolation blocking UDP broadcasts
-            if (rooms.length() == 0 && !gatewayCandidates.isEmpty()) {
-                for (String gwIp : gatewayCandidates) {
-                    String candidateBase = "http://" + gwIp + ":38472";
-                    try {
-                        HttpURLConnection conn = (HttpURLConnection) new URL(candidateBase + "/sync-room/info").openConnection();
-                        conn.setConnectTimeout(350);
-                        conn.setReadTimeout(350);
-                        if (conn.getResponseCode() == 200) {
-                            try (InputStream is = conn.getInputStream()) {
-                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                                byte[] b = new byte[1024];
-                                int n;
-                                while ((n = is.read(b)) != -1) baos.write(b, 0, n);
-                                JSONObject info = new JSONObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
-                                if (info.optBoolean("ok", false)) {
-                                    String code = info.optString("roomCode", "");
-                                    String hUrl = info.optString("hostUrl", candidateBase);
-                                    if (!code.isEmpty() && seenRooms.add(code + "@" + hUrl)) {
-                                        JSObject jsRoom = new JSObject();
-                                        jsRoom.put("roomCode", code);
-                                        jsRoom.put("hostName", info.optString("hostName", "Thiết bị TNhac"));
-                                        jsRoom.put("hostUrl", hUrl);
-                                        jsRoom.put("peerCount", info.optInt("peerCount", 1));
-                                        rooms.put(jsRoom);
+            // Parallel HTTP /24 subnet scan fallback when routers or hotspots block UDP broadcasts
+            if (rooms.length() == 0 && !subnetPrefixes.isEmpty()) {
+                List<String> probeIps = new ArrayList<>();
+                Set<String> seenProbeIps = new HashSet<>();
+                int maxPrefixes = Math.min(2, subnetPrefixes.size());
+                for (int pIdx = 0; pIdx < maxPrefixes; pIdx++) {
+                    String gwIp = subnetPrefixes.get(pIdx) + "1";
+                    if (!localIps.contains(gwIp) && seenProbeIps.add(gwIp)) {
+                        probeIps.add(gwIp);
+                    }
+                }
+                for (int pIdx = 0; pIdx < maxPrefixes; pIdx++) {
+                    String prefix = subnetPrefixes.get(pIdx);
+                    for (int hostNum = 2; hostNum <= 254; hostNum++) {
+                        String ip = prefix + hostNum;
+                        if (!localIps.contains(ip) && seenProbeIps.add(ip)) {
+                            probeIps.add(ip);
+                        }
+                    }
+                }
+
+                if (!probeIps.isEmpty()) {
+                    ExecutorService probePool = Executors.newFixedThreadPool(32);
+                    CountDownLatch latch = new CountDownLatch(probeIps.size());
+                    for (String targetIp : probeIps) {
+                        probePool.submit(() -> {
+                            try {
+                                String candidateBase = "http://" + targetIp + ":38472";
+                                boolean hostAlive = false;
+                                HttpURLConnection conn = null;
+                                try {
+                                    conn = (HttpURLConnection) new URL(candidateBase + "/sync-room/info").openConnection();
+                                    conn.setConnectTimeout(170);
+                                    conn.setReadTimeout(240);
+                                    int code = conn.getResponseCode();
+                                    hostAlive = true;
+                                    if (code == 200) {
+                                        try (InputStream is = conn.getInputStream()) {
+                                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                            byte[] b = new byte[1024];
+                                            int n;
+                                            while ((n = is.read(b)) != -1) baos.write(b, 0, n);
+                                            JSONObject info = new JSONObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                                            if (info.optBoolean("ok", false)) {
+                                                String rCode = info.optString("roomCode", "");
+                                                String hUrl = info.optString("hostUrl", candidateBase);
+                                                synchronized (mergeLock) {
+                                                    if (!rCode.isEmpty() && seenRooms.add(rCode + "@" + hUrl)) {
+                                                        JSObject jsRoom = new JSObject();
+                                                        jsRoom.put("roomCode", rCode);
+                                                        jsRoom.put("hostName", info.optString("hostName", "Thiết bị TNhac"));
+                                                        jsRoom.put("hostUrl", hUrl);
+                                                        jsRoom.put("peerCount", info.optInt("peerCount", 1));
+                                                        rooms.put(jsRoom);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch (ConnectException ce) {
+                                    // Host is reachable on Wi-Fi, port 38472 is just not listening -> check Node server :3000
+                                    hostAlive = true;
+                                } catch (Exception ignored) {
+                                } finally {
+                                    if (conn != null) conn.disconnect();
+                                }
+
+                                if (hostAlive) {
+                                    String nodeBase = "http://" + targetIp + ":3000";
+                                    HttpURLConnection nodeConn = null;
+                                    try {
+                                        nodeConn = (HttpURLConnection) new URL(nodeBase + "/api/sync/info").openConnection();
+                                        nodeConn.setConnectTimeout(160);
+                                        nodeConn.setReadTimeout(240);
+                                        if (nodeConn.getResponseCode() == 200) {
+                                            try (InputStream is = nodeConn.getInputStream()) {
+                                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                                byte[] b = new byte[2048];
+                                                int n;
+                                                while ((n = is.read(b)) != -1) baos.write(b, 0, n);
+                                                JSONObject info = new JSONObject(new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                                                JSONArray activeRooms = info.optJSONArray("activeRooms");
+                                                synchronized (mergeLock) {
+                                                    if (seenServers.add(nodeBase)) {
+                                                        serverUrls.put(nodeBase);
+                                                    }
+                                                    if (activeRooms != null) {
+                                                        for (int i = 0; i < activeRooms.length(); i++) {
+                                                            JSONObject r = activeRooms.getJSONObject(i);
+                                                            String rCode = r.optString("code");
+                                                            if (!rCode.isEmpty() && seenRooms.add(rCode + "@" + nodeBase)) {
+                                                                JSObject jsRoom = new JSObject();
+                                                                jsRoom.put("roomCode", rCode);
+                                                                jsRoom.put("hostName", r.optString("hostName", "TNhac Server"));
+                                                                jsRoom.put("hostUrl", nodeBase);
+                                                                jsRoom.put("peerCount", r.optInt("peerCount", 1));
+                                                                rooms.put(jsRoom);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (Exception ignored) {
+                                    } finally {
+                                        if (nodeConn != null) nodeConn.disconnect();
                                     }
                                 }
+                            } finally {
+                                latch.countDown();
                             }
-                        }
-                        conn.disconnect();
-                    } catch (Exception ignored) {}
+                        });
+                    }
+                    try {
+                        latch.await(1900, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException ignored) {
+                    } finally {
+                        probePool.shutdownNow();
+                    }
                 }
             }
 
             JSObject res = new JSObject();
-            res.put("rooms", rooms);
-            res.put("serverUrls", serverUrls);
+            synchronized (mergeLock) {
+                res.put("rooms", rooms);
+                res.put("serverUrls", serverUrls);
+            }
             call.resolve(res);
         });
     }

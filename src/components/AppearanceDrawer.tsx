@@ -1,12 +1,18 @@
 import {
+  Check,
   CheckCircle2,
   Cloud,
+  Copy,
   Disc3,
+  ExternalLink,
+  HeartHandshake,
   ImagePlus,
+  Info,
   Move,
   Palette,
   RotateCcw,
   Shield,
+  UserRound,
   X,
 } from 'lucide-react';
 import {
@@ -53,6 +59,36 @@ const WALLPAPER_PRESETS = [
     url: '/src/assets/images/wallpaper_acoustic_studio_1796010502263.jpg',
   },
 ];
+
+const INFO_FACEBOOK_URL = 'http://truongalone';
+const INFO_BANK_NAME = 'MB Bank';
+const INFO_BANK_ACCOUNT = '220011026789';
+
+async function copyInfoText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -123,7 +159,8 @@ export function AppearanceDrawer({
   b2Status,
   onOpenAdmin,
 }: AppearanceDrawerProps) {
-  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'admin'>('wallpaper');
+  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'admin' | 'info'>('wallpaper');
+  const [copiedInfoKey, setCopiedInfoKey] = useState<'fb' | 'bank' | null>(null);
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
   );
@@ -456,7 +493,7 @@ export function AppearanceDrawer({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Cài đặt TNhac</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ảnh nền, ảnh cover mặc định & Quản trị kho nhạc
+              Ảnh nền, ảnh cover, Quản trị &amp; Thông tin
             </p>
           </div>
           <button
@@ -471,11 +508,11 @@ export function AppearanceDrawer({
 
         {/* Sub-tabs inside Cài đặt */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100">
             <button
               type="button"
               onClick={() => setDrawerTab('wallpaper')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'wallpaper'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -487,7 +524,7 @@ export function AppearanceDrawer({
             <button
               type="button"
               onClick={() => setDrawerTab('cover')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'cover'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -499,7 +536,7 @@ export function AppearanceDrawer({
             <button
               type="button"
               onClick={() => setDrawerTab('admin')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'admin'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -507,6 +544,18 @@ export function AppearanceDrawer({
             >
               <Shield className="w-3.5 h-3.5 shrink-0" />
               <span>Quản trị</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('info')}
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                drawerTab === 'info'
+                  ? 'bg-white text-sky-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>Info</span>
             </button>
           </div>
         </div>
@@ -838,7 +887,7 @@ export function AppearanceDrawer({
                 {coverError && <p className="text-xs text-red-600">{coverError}</p>}
               </section>
             </>
-          ) : (
+          ) : drawerTab === 'admin' ? (
             <section className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -880,20 +929,113 @@ export function AppearanceDrawer({
                 {adminAuthenticated ? 'Mở bảng Quản trị kho nhạc' : 'Đăng nhập Quản trị'}
               </button>
             </section>
+          ) : (
+            <section className="space-y-5">
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-900">Thông tin</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  • Trình Phát nhạc offline hỗ trợ hiển thị lời bài hát.
+                </p>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                  <UserRound className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Facebook</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <a
+                    href={INFO_FACEBOOK_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-sky-700 hover:text-sky-800 hover:underline break-all"
+                  >
+                    <span>{INFO_FACEBOOK_URL}</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyInfoText(INFO_FACEBOOK_URL);
+                      if (!ok) return;
+                      setCopiedInfoKey('fb');
+                      window.setTimeout(() => {
+                        setCopiedInfoKey((prev) => (prev === 'fb' ? null : prev));
+                      }, 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+                  >
+                    {copiedInfoKey === 'fb' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-700">Đã sao chép</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Sao chép</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                    <HeartHandshake className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>Cúng giường</span>
+                  </div>
+                  <p className="text-xs font-medium text-slate-800">
+                    Bim bim, kẹo, bánh xin gửi về:
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-sky-50/80 border border-sky-200/80 px-3.5 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-sky-800">{INFO_BANK_NAME}</p>
+                    <p className="text-base font-bold font-mono tracking-wide text-slate-900 tabular-nums select-all">
+                      {INFO_BANK_ACCOUNT}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyInfoText(INFO_BANK_ACCOUNT);
+                      if (!ok) return;
+                      setCopiedInfoKey('bank');
+                      window.setTimeout(() => {
+                        setCopiedInfoKey((prev) => (prev === 'bank' ? null : prev));
+                      }, 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {copiedInfoKey === 'bank' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Đã sao chép</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Sao chép STK</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <p className="text-xs font-medium text-slate-700">
+                  Cảm ưn các khầy. Mình đớp😂
+                </p>
+              </div>
+            </section>
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end bg-slate-50/70">
-          <button
-            type="button"
-            onClick={() => {
-              onChange({ ...settings });
-              onClose();
-            }}
-            className="px-5 py-2 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors"
-          >
-            Lưu
-          </button>
+        <div className="px-6 py-3.5 border-t border-slate-100 flex items-center justify-center bg-slate-50/70">
+          <p className="text-xs font-medium text-slate-400 tracking-wide">
+            Desided by Trường
+          </p>
         </div>
       </aside>
     </div>

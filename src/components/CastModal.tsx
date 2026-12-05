@@ -5,7 +5,6 @@ import {
   Play,
   Radio,
   RefreshCw,
-  Shuffle,
   Square,
   Tv,
   Users,
@@ -13,9 +12,13 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { DlnaDevice } from '../hooks/useDlnaCast';
-import { generateRoomCode, type SyncPeerInfo } from '../hooks/useMultiDeviceSync';
+import {
+  DEFAULT_SYNC_ROOM_CODE,
+  normalizeSyncRoomCode,
+  type SyncPeerInfo,
+} from '../hooks/useMultiDeviceSync';
 import type { P2pTransferStatus } from '../hooks/useWifiP2pAudio';
 import type { Track } from '../types/music';
 import type { NativeLanSyncRoomInfo } from '../utils/offlineScanner';
@@ -49,7 +52,7 @@ interface CastModalProps {
   syncError: string;
   syncModeLabel: string;
   discoveredLanRooms: NativeLanSyncRoomInfo[];
-  onRefreshLanRooms: () => void;
+  onRefreshLanRooms: () => Promise<unknown> | void;
   onJoinSyncRoom: (code: string, role?: 'host' | 'guest') => void;
   onLeaveSyncRoom: () => void;
   p2pStatus: P2pTransferStatus;
@@ -89,9 +92,21 @@ export function CastModal({
   p2pMessage,
 }: CastModalProps) {
   const [tab, setTab] = useState<'dlna' | 'sync'>('dlna');
-  const [roomInput, setRoomInput] = useState(() => syncRoomCode || '');
+  const [roomInput, setRoomInput] = useState(() => syncRoomCode || DEFAULT_SYNC_ROOM_CODE);
   const [dlnaVol, setDlnaVol] = useState(70);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [scanningRooms, setScanningRooms] = useState(false);
+  const [hasScannedRooms, setHasScannedRooms] = useState(false);
+
+  const handleScanWifiRooms = useCallback(async () => {
+    setScanningRooms(true);
+    try {
+      await Promise.resolve(onRefreshLanRooms());
+      setHasScannedRooms(true);
+    } finally {
+      setScanningRooms(false);
+    }
+  }, [onRefreshLanRooms]);
 
   useEffect(() => {
     if (syncRoomCode) {
@@ -101,9 +116,9 @@ export function CastModal({
 
   useEffect(() => {
     if (open && tab === 'sync') {
-      onRefreshLanRooms();
+      void handleScanWifiRooms();
     }
-  }, [open, tab, onRefreshLanRooms]);
+  }, [open, tab, handleScanWifiRooms]);
 
   if (!open) return null;
 
@@ -331,11 +346,12 @@ export function CastModal({
                       </span>
                       <button
                         type="button"
-                        onClick={onRefreshLanRooms}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline"
+                        disabled={scanningRooms}
+                        onClick={() => void handleScanWifiRooms()}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline disabled:opacity-60"
                       >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>Quét phòng Wi-Fi</span>
+                        <RefreshCw className={`w-3 h-3 ${scanningRooms ? 'animate-spin' : ''}`} />
+                        <span>{scanningRooms ? 'Đang quét...' : 'Quét phòng Wi-Fi'}</span>
                       </button>
                     </div>
                     {discoveredLanRooms.length > 0 ? (
@@ -352,7 +368,10 @@ export function CastModal({
                             </div>
                             <button
                               type="button"
-                              onClick={() => onJoinSyncRoom(r.roomCode, 'guest')}
+                              onClick={() => {
+                                setRoomInput(r.roomCode);
+                                onJoinSyncRoom(r.roomCode, 'guest');
+                              }}
                               className="px-3 py-1 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 shrink-0"
                             >
                               Tham gia
@@ -362,28 +381,20 @@ export function CastModal({
                       </div>
                     ) : (
                       <p className="text-xs text-slate-400">
-                        Chưa thấy phòng nào đang mở. Bạn có thể tạo phòng mới hoặc nhập mã phòng bên dưới.
+                        {scanningRooms
+                          ? 'Đang quét tìm phòng trên cùng mạng Wi-Fi...'
+                          : hasScannedRooms
+                            ? 'Đã quét Wi-Fi nhưng chưa thấy phòng nào đang mở. Bấm "Tạo phòng mới" hoặc "Tham gia" phòng mặc định bên dưới.'
+                            : 'Bấm "Quét phòng Wi-Fi" để tìm phòng đang mở trên cùng mạng.'}
                       </p>
                     )}
                   </div>
 
                   {/* Manual join or create room */}
                   <div className="space-y-2.5 pt-2.5 border-t border-slate-100">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-medium text-slate-700">
-                        Mã phòng nghe chung
-                      </label>
-                      <button
-                        type="button"
-                        disabled={syncConnecting}
-                        onClick={() => setRoomInput(generateRoomCode())}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 hover:underline disabled:opacity-50"
-                        title="Tạo mã phòng ngẫu nhiên"
-                      >
-                        <Shuffle className="w-3 h-3" />
-                        <span>Mã ngẫu nhiên</span>
-                      </button>
-                    </div>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Mã phòng nghe chung (mặc định {DEFAULT_SYNC_ROOM_CODE})
+                    </label>
                     <input
                       type="text"
                       value={roomInput}
@@ -392,10 +403,10 @@ export function CastModal({
                           e.target.value
                             .toUpperCase()
                             .replace(/[^A-Z0-9]/g, '')
-                            .slice(0, 8)
+                            .slice(0, 12)
                         )
                       }
-                      placeholder="Nhập mã phòng (tự tạo nếu để trống)"
+                      placeholder={DEFAULT_SYNC_ROOM_CODE}
                       className="w-full px-3 py-2 text-sm font-mono uppercase rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-sky-600"
                     />
                     <div className="grid grid-cols-2 gap-2">
@@ -403,19 +414,8 @@ export function CastModal({
                         type="button"
                         disabled={syncConnecting}
                         onClick={() => {
-                          const clean = roomInput
-                            .trim()
-                            .toUpperCase()
-                            .replace(/[^A-Z0-9]/g, '')
-                            .slice(0, 8);
-                          const targetCode =
-                            clean ||
-                            (discoveredLanRooms.length === 1
-                              ? discoveredLanRooms[0].roomCode
-                              : '');
-                          if (targetCode && targetCode !== roomInput) {
-                            setRoomInput(targetCode);
-                          }
+                          const targetCode = normalizeSyncRoomCode(roomInput);
+                          setRoomInput(targetCode);
                           onJoinSyncRoom(targetCode, 'guest');
                         }}
                         className="py-2 px-3 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap"
@@ -427,12 +427,7 @@ export function CastModal({
                         type="button"
                         disabled={syncConnecting}
                         onClick={() => {
-                          const clean = roomInput
-                            .trim()
-                            .toUpperCase()
-                            .replace(/[^A-Z0-9]/g, '')
-                            .slice(0, 8);
-                          const code = clean || generateRoomCode();
+                          const code = normalizeSyncRoomCode(roomInput);
                           setRoomInput(code);
                           onJoinSyncRoom(code, 'host');
                         }}

@@ -33,8 +33,8 @@ function normalizeRoomCode(raw?: string): string {
   const clean = String(raw || '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 8);
-  return clean || 'TNHAC1';
+    .slice(0, 12);
+  return clean || 'NGHECHUNG';
 }
 
 function sendWsJson(ws: WebSocket, data: Record<string, unknown>): void {
@@ -228,7 +228,7 @@ export function attachSyncWebSocketServer(httpServer: HttpServer, httpPort = 300
         const requestedRole = msg.role === 'host' ? 'host' : 'guest';
         let room = rooms.get(code);
         if (!room) {
-          if (requestedRole === 'guest') {
+          if (requestedRole === 'guest' && code !== 'NGHECHUNG') {
             sendWsJson(ws, {
               type: 'sync:error',
               code: 'ROOM_NOT_FOUND',

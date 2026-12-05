@@ -483,6 +483,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteLyrics, setConfirmDeleteLyrics] = useState(false);
   const [copiedLyrics, setCopiedLyrics] = useState(false);
+  const [showLyricsActions, setShowLyricsActions] = useState(false);
 
   useEffect(() => {
     setCustomTitle(defaultQuery.title);
@@ -492,7 +493,15 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     setLyricsDraft('');
     setConfirmDeleteLyrics(false);
     setCopiedLyrics(false);
+    setShowLyricsActions(false);
   }, [track?.id, defaultQuery.title, defaultQuery.artist]);
+
+  useEffect(() => {
+    if (mode !== 'lyrics') {
+      setShowLyricsActions(false);
+      setConfirmDeleteLyrics(false);
+    }
+  }, [mode]);
 
   useEffect(() => {
     if (!copiedLyrics) return;
@@ -536,6 +545,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   const handleStartEditLyrics = () => {
     setLyricsDraft(lyrics || '');
     setConfirmDeleteLyrics(false);
+    setShowLyricsActions(false);
     setEditingLyrics(true);
   };
 
@@ -546,6 +556,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     try {
       await onUpdateLyrics?.(cleaned);
       setEditingLyrics(false);
+      setShowLyricsActions(false);
     } finally {
       setSavingEdit(false);
     }
@@ -553,6 +564,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
 
   const handleConfirmDeleteLyrics = async () => {
     setConfirmDeleteLyrics(false);
+    setShowLyricsActions(false);
     setEditingLyrics(false);
     await onDeleteLyrics?.();
   };
@@ -609,7 +621,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   };
 
   return (
-    <div className="relative w-full h-[clamp(184px,30dvh,248px)] flex items-center justify-center select-none overflow-hidden rounded-xl">
+    <div className="relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-xl">
       {audioBadge && mode !== 'lyrics' && (
         <div
           className={`pointer-events-none absolute z-20 flex flex-col items-end gap-1 ${
@@ -880,40 +892,61 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                         Hủy
                       </button>
                     </div>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleCopyLyrics}
-                        aria-label="Sao chép lời bài hát"
-                        title="Sao chép lời"
-                        className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-slate-800 hover:text-white flex items-center justify-center transition-colors"
-                      >
-                        {copiedLyrics ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
+                  ) : showLyricsActions ? (
+                    <div className="flex items-center gap-1 rounded-xl border border-white/20 bg-slate-950/90 p-1 shadow-lg">
                       <button
                         type="button"
                         onClick={handleStartEditLyrics}
-                        aria-label="Chỉnh sửa lời bài hát"
-                        title="Sửa lời"
-                        className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-slate-800 hover:text-white flex items-center justify-center transition-colors"
+                        aria-label="Sửa lời bài hát"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg text-slate-100 hover:bg-white/15 transition-colors whitespace-nowrap"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <Pencil className="w-3 h-3" />
+                        <span>Sửa</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteLyrics(true)}
                         aria-label="Xóa lời bài hát"
-                        title="Xóa lời"
-                        className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-rose-600/85 hover:border-rose-400 hover:text-white flex items-center justify-center transition-colors"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg text-rose-200 hover:bg-rose-600/85 hover:text-white transition-colors whitespace-nowrap"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
+                        <span>Xóa</span>
                       </button>
-                    </>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleCopyLyrics();
+                          setShowLyricsActions(false);
+                        }}
+                        aria-label="Sao chép lời bài hát"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg text-slate-100 hover:bg-white/15 transition-colors whitespace-nowrap"
+                      >
+                        {copiedLyrics ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>Sao chép</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowLyricsActions(false)}
+                        aria-label="Đóng tùy chọn lời bài hát"
+                        className="w-6 h-6 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowLyricsActions(true)}
+                      aria-label="Tùy chọn lời bài hát"
+                      title="Sửa / Xóa / Sao chép lời"
+                      className="w-7 h-7 rounded-lg border border-white/20 bg-slate-900/75 text-slate-200 hover:bg-slate-800 hover:text-white flex items-center justify-center transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
               </div>
