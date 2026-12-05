@@ -1,95 +1,84 @@
-import { Capacitor } from '@capacitor/core';
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Track } from '../types/music';
-import { openNativeCastSettings } from '../utils/offlineScanner';
+import { isCapacitorNative, resolveApiUrl } from '../utils/api';
+import {
+  addNativeCastListener,
+  castToNativeChromecast,
+  disconnectNativeCast,
+  discoverNativeCastDevices,
+  getNativeCastStatus,
+  getNativeServerInfo,
+  hasNativeOfflineScanner,
+  nativeCastControl,
+  toLanProxyUrl,
+  type NativeCastDevice,
+  type NativeCastStatus,
+} from '../utils/offlineScanner';
 
-interface RemotePlaybackLike {
-  state?: 'connecting' | 'connected' | 'disconnected';
-  prompt?: () => Promise<void>;
-  watchAvailability?: (callback: (available: boolean) => void) => Promise<number>;
-  cancelWatchAvailability?: (id?: number) => Promise<void>;
-  addEventListener?: (type: string, listener: EventListener) => void;
-  removeEventListener?: (type: string, listener: EventListener) => void;
-}
+export type CastDeviceInfo = NativeCastDevice;
 
-interface CastImageCtor {
-  new (url: string): unknown;
-}
+const AUTO_NEXT_STORAGE_KEY = 'tnhac_cast_autonext_v1';
 
-interface MusicTrackMediaMetadataInstance {
-  title?: string;
-  artist?: string;
-  albumName?: string;
-  images?: unknown[];
-}
-
-interface MediaInfoInstance {
-  metadata?: MusicTrackMediaMetadataInstance;
-}
-
-interface CastSessionLike {
-  getCastDevice?: () => { friendlyName?: string };
-  getMediaSession?: () => CastMediaSessionLike | null;
-  loadMedia: (request: unknown) => Promise<void>;
-  endSession: (stopCasting: boolean) => void;
-  setVolume?: (volume: number) => Promise<void>;
-}
-
-interface CastMediaSessionLike {
-  playerState?: 'IDLE' | 'PLAYING' | 'PAUSED' | 'BUFFERING';
-  play?: (req: unknown, ok?: () => void, err?: (e: unknown) => void) => void;
-  pause?: (req: unknown, ok?: () => void, err?: (e: unknown) => void) => void;
-  seek?: (req: unknown, ok?: () => void, err?: (e: unknown) => void) => void;
-}
-
-interface CastContextLike {
-  setOptions: (opts: Record<string, unknown>) => void;
-  getCastState?: () => string;
-  getCurrentSession: () => CastSessionLike | null;
-  requestSession: () => Promise<void>;
-  addEventListener: (type: string, handler: () => void) => void;
-  removeEventListener: (type: string, handler: () => void) => void;
-}
-
-declare global {
-  interface Window {
-    __onGCastApiAvailable?: (isAvailable: boolean) => void;
+interface WebCastWindow {
+  __onGCastApiAvailable?: (isAvailable: boolean) => void;
+  chrome?: {
     cast?: {
-      framework?: {
-        CastContext: { getInstance: () => CastContextLike };
-        CastContextEventType: {
-          CAST_STATE_CHANGED: string;
-          SESSION_STATE_CHANGED: string;
+      media?: {
+        DEFAULT_MEDIA_RECEIVER_APP_ID?: string;
+        MediaInfo: new (contentId: string, contentType: string) => {
+          metadata: unknown;
+          streamType: string;
         };
-        CastState: {
-          NO_DEVICES_AVAILABLE: string;
-          NOT_CONNECTED: string;
-          CONNECTING: string;
-          CONNECTED: string;
+        GenericMediaMetadata: new () => {
+          title?: string;
+          subtitle?: string;
+          images?: Array<{ url: string }>;
+        };
+        LoadRequest: new (mediaInfo: unknown) => {
+          autoplay: boolean;
+          currentTime: number;
+        };
+        SeekRequest: new () => { currentTime: number };
+        StreamType?: { BUFFERED: string };
+      };
+      Image?: new (url: string) => { url: string };
+      AutoJoinPolicy?: { ORIGIN_SCOPED: string };
+    };
+  };
+  cast?: {
+    framework?: {
+      CastContext: {
+        getInstance: () => {
+          setOptions: (opts: Record<string, unknown>) => void;
+          requestSession: () => Promise<void>;
+          getCurrentSession: () => WebCastSession | null;
+          endCurrentSession: (stopCasting: boolean) => void;
         };
       };
     };
-    chrome?: {
-      cast?: {
-        AutoJoinPolicy: { ORIGIN_SCOPED: string };
-        Image: CastImageCtor;
-        Volume?: new (level: number, muted: boolean) => unknown;
-        media: {
-          DEFAULT_MEDIA_RECEIVER_APP_ID: string;
-          MediaInfo: new (contentId: string, contentType: string) => MediaInfoInstance;
-          MusicTrackMediaMetadata: new () => MusicTrackMediaMetadataInstance;
-          LoadRequest: new (mediaInfo: MediaInfoInstance) => unknown;
-          PlayRequest: new () => unknown;
-          PauseRequest: new () => unknown;
-          SeekRequest: new () => { currentTime: number };
-        };
-      };
-    };
-  }
+  };
 }
 
-function getAudioMimeForCast(format: string): string {
-  switch (format.toLowerCase()) {
+interface WebCastSession {
+  getCastDevice: () => { friendlyName?: string };
+  loadMedia: (req: unknown) => Promise<void>;
+  setVolume: (vol: number) => Promise<void>;
+  getVolume: () => number;
+  getMediaSession: () => {
+    playerState?: string;
+    idleReason?: string;
+    play: (req: null, ok?: () => void, err?: (e: unknown) => void) => void;
+    pause: (req: null, ok?: () => void, err?: (e: unknown) => void) => void;
+    stop: (req: null, ok?: () => void, err?: (e: unknown) => void) => void;
+    seek: (req: { currentTime: number }, ok?: () => void, err?: (e: unknown) => void) => void;
+    addUpdateListener: (cb: (isAlive: boolean) => void) => void;
+    removeUpdateListener: (cb: (isAlive: boolean) => void) => void;
+  } | null;
+}
+
+function mimeFromFileName(fileName: string): string {
+  const ext = fileName.split('.').pop()?.toLowerCase() || '';
+  switch (ext) {
     case 'mp3':
       return 'audio/mpeg';
     case 'flac':
@@ -100,8 +89,10 @@ function getAudioMimeForCast(format: string): string {
     case 'opus':
       return 'audio/ogg';
     case 'm4a':
-    case 'aac':
+    case 'mp4':
       return 'audio/mp4';
+    case 'aac':
+      return 'audio/aac';
     case 'webm':
       return 'audio/webm';
     default:
@@ -109,324 +100,398 @@ function getAudioMimeForCast(format: string): string {
   }
 }
 
-export interface CastPromptResult {
-  openedNativePicker: boolean;
-  reason?: string;
+function loadAutoNextPref(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_NEXT_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return true;
 }
 
-export function useChromecast(
-  audioRef: RefObject<HTMLAudioElement | null>,
-  plainAudioRef?: RefObject<HTMLAudioElement | null>
-) {
-  const [sdkReady, setSdkReady] = useState(false);
-  const [castAvailable, setCastAvailable] = useState(false);
-  const [castConnected, setCastConnected] = useState(false);
-  const [castDeviceName, setCastDeviceName] = useState('');
-  const [castPlaying, setCastPlaying] = useState(false);
-  const [castVolume, setCastVolume] = useState(0.85);
-  const [remoteSupported, setRemoteSupported] = useState(false);
-  const [castStatusText, setCastStatusText] = useState('');
+export function useChromecast(opts?: { onTrackEnded?: () => void }) {
+  const [devices, setDevices] = useState<CastDeviceInfo[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [casting, setCasting] = useState(false);
+  const [activeDevice, setActiveDevice] = useState<CastDeviceInfo | null>(null);
+  const [castStatus, setCastStatus] = useState<NativeCastStatus>({
+    isConnected: false,
+    state: 'disconnected',
+    idleReason: 'none',
+  });
+  const [autoNext, setAutoNextState] = useState<boolean>(loadAutoNextPref);
+  const [castMessage, setCastMessage] = useState('');
+  const [castError, setCastError] = useState('');
 
-  const syncCastSessionState = useCallback(() => {
-    const framework = window.cast?.framework;
-    if (!framework) return;
+  const onTrackEndedRef = useRef(opts?.onTrackEnded);
+  onTrackEndedRef.current = opts?.onTrackEnded;
+  const autoNextRef = useRef(autoNext);
+  autoNextRef.current = autoNext;
+  const isLoadingNextRef = useRef(false);
+  const lastFinishedSeqRef = useRef<number>(-1);
+
+  const setAutoNext = useCallback((next: boolean) => {
+    setAutoNextState(next);
     try {
-      const ctx = framework.CastContext.getInstance();
-      const castState = ctx.getCastState?.() || '';
-      setCastAvailable(castState !== framework.CastState.NO_DEVICES_AVAILABLE);
-
-      const session = ctx.getCurrentSession();
-      if (session) {
-        setCastConnected(true);
-        setCastDeviceName(session.getCastDevice?.()?.friendlyName || 'Chromecast TV');
-        const media = session.getMediaSession?.();
-        setCastPlaying(media?.playerState === 'PLAYING' || media?.playerState === 'BUFFERING');
-      } else {
-        setCastConnected(false);
-        setCastDeviceName('');
-        setCastPlaying(false);
-      }
+      localStorage.setItem(AUTO_NEXT_STORAGE_KEY, next ? '1' : '0');
     } catch {
-      // Ignore CastContext read issues
+      // ignore
     }
   }, []);
 
-  // Load Google Cast Web Sender SDK once
+  // Listen to native Google Cast events (playback state + IDLE_REASON_FINISHED for auto-next)
   useEffect(() => {
-    const initFramework = () => {
-      const framework = window.cast?.framework;
-      const chromeCast = window.chrome?.cast;
-      if (!framework || !chromeCast) return;
+    if (!isCapacitorNative() || !hasNativeOfflineScanner()) return;
+    let disposed = false;
+    let removeListener = () => {};
 
-      try {
-        const ctx = framework.CastContext.getInstance();
-        ctx.setOptions({
-          receiverApplicationId: chromeCast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
-          autoJoinPolicy: chromeCast.AutoJoinPolicy.ORIGIN_SCOPED,
-        });
-        ctx.addEventListener(
-          framework.CastContextEventType.CAST_STATE_CHANGED,
-          syncCastSessionState
+    void getNativeCastStatus().then((initial) => {
+      if (disposed || !initial) return;
+      setCastStatus(initial);
+      if (initial.isConnected && initial.deviceName) {
+        setActiveDevice((prev) =>
+          prev || {
+            id: initial.deviceId || initial.deviceName || 'chromecast',
+            routeId: initial.deviceId || '',
+            name: initial.deviceName || 'Chromecast',
+            ip: initial.ip,
+            isConnected: true,
+          }
         );
-        ctx.addEventListener(
-          framework.CastContextEventType.SESSION_STATE_CHANGED,
-          syncCastSessionState
+      }
+    });
+
+    void addNativeCastListener((status) => {
+      if (disposed) return;
+      setCastStatus(status);
+
+      if (!status.isConnected || status.state === 'disconnected') {
+        setActiveDevice(null);
+        return;
+      }
+
+      if (status.deviceName) {
+        setActiveDevice((prev) =>
+          prev
+            ? { ...prev, isConnected: true }
+            : {
+                id: status.deviceId || status.deviceName || 'chromecast',
+                routeId: status.deviceId || '',
+                name: status.deviceName || 'Chromecast',
+                ip: status.ip,
+                isConnected: true,
+              }
         );
-        setSdkReady(true);
-        syncCastSessionState();
-      } catch {
-        setSdkReady(false);
       }
-    };
 
-    if (window.cast?.framework && window.chrome?.cast) {
-      initFramework();
-      return;
-    }
-
-    window.__onGCastApiAvailable = (isAvailable: boolean) => {
-      if (isAvailable) {
-        initFramework();
+      if (status.state === 'playing' || status.state === 'buffering') {
+        isLoadingNextRef.current = false;
       }
-    };
 
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[data-google-cast-sender="1"]'
-    );
-    if (!existingScript) {
-      const script = document.createElement('script');
-      script.src = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
-      script.async = true;
-      script.dataset.googleCastSender = '1';
-      document.head.appendChild(script);
-    }
+      if (
+        status.state === 'idle' &&
+        status.idleReason === 'finished' &&
+        autoNextRef.current &&
+        !isLoadingNextRef.current
+      ) {
+        const sid = typeof status.mediaSessionId === 'number' ? status.mediaSessionId : Date.now();
+        if (sid !== lastFinishedSeqRef.current) {
+          lastFinishedSeqRef.current = sid;
+          isLoadingNextRef.current = true;
+          onTrackEndedRef.current?.();
+        }
+      }
+    }).then((unsub) => {
+      if (disposed) unsub();
+      else removeListener = unsub;
+    });
 
     return () => {
-      const framework = window.cast?.framework;
-      if (!framework) return;
-      try {
-        const ctx = framework.CastContext.getInstance();
-        ctx.removeEventListener(
-          framework.CastContextEventType.CAST_STATE_CHANGED,
-          syncCastSessionState
-        );
-        ctx.removeEventListener(
-          framework.CastContextEventType.SESSION_STATE_CHANGED,
-          syncCastSessionState
-        );
-      } catch {
-        // Ignore cleanup errors
-      }
+      disposed = true;
+      removeListener();
     };
-  }, [syncCastSessionState]);
+  }, []);
 
-  // Detect HTML5 Remote Playback API support on <audio>
-  const remoteWatcherIdRef = useRef<number | null>(null);
-  useEffect(() => {
-    const audioEl = audioRef.current as (HTMLAudioElement & { remote?: RemotePlaybackLike }) | null;
-    if (!audioEl?.remote) return;
-
-    const remote = audioEl.remote;
-    setRemoteSupported(typeof remote.prompt === 'function');
-
-    const handleStateChange = () => {
-      if (remote.state === 'connected') {
-        setCastConnected(true);
-        setCastDeviceName((prev) => prev || 'Thiết bị TV / Wi-Fi');
-      } else if (remote.state === 'disconnected' && !window.cast?.framework?.CastContext.getInstance().getCurrentSession()) {
-        setCastConnected(false);
-        setCastDeviceName('');
-      }
-    };
-
-    remote.addEventListener?.('connect', handleStateChange);
-    remote.addEventListener?.('connecting', handleStateChange);
-    remote.addEventListener?.('disconnect', handleStateChange);
-
-    if (typeof remote.watchAvailability === 'function') {
-      remote
-        .watchAvailability((available) => {
-          if (available) setCastAvailable(true);
-        })
-        .then((id) => {
-          remoteWatcherIdRef.current = id;
-        })
-        .catch(() => {});
+  const ensureWebCastSdk = useCallback(async (): Promise<WebCastWindow> => {
+    const w = window as unknown as WebCastWindow;
+    if (w.cast?.framework?.CastContext && w.chrome?.cast) {
+      return w;
     }
+    await new Promise<void>((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>('script[data-tnhac-cast-sdk="1"]');
+      const timer = window.setTimeout(() => {
+        reject(new Error('Trình duyệt hiện tại chưa hỗ trợ Google Cast Sender (hãy dùng Chrome hoặc ứng dụng TNhac APK).'));
+      }, 4500);
 
-    return () => {
-      remote.removeEventListener?.('connect', handleStateChange);
-      remote.removeEventListener?.('connecting', handleStateChange);
-      remote.removeEventListener?.('disconnect', handleStateChange);
-      if (remoteWatcherIdRef.current !== null && typeof remote.cancelWatchAvailability === 'function') {
-        remote.cancelWatchAvailability(remoteWatcherIdRef.current).catch(() => {});
+      w.__onGCastApiAvailable = (avail) => {
+        window.clearTimeout(timer);
+        if (avail && w.cast?.framework?.CastContext) {
+          try {
+            w.cast.framework.CastContext.getInstance().setOptions({
+              receiverApplicationId:
+                w.chrome?.cast?.media?.DEFAULT_MEDIA_RECEIVER_APP_ID || 'CC1AD845',
+              autoJoinPolicy:
+                w.chrome?.cast?.AutoJoinPolicy?.ORIGIN_SCOPED || 'origin_scoped',
+            });
+          } catch {
+            // ignore re-init
+          }
+          resolve();
+        } else {
+          reject(new Error('Không khởi tạo được Google Cast Web Sender.'));
+        }
+      };
+
+      if (!existing) {
+        const s = document.createElement('script');
+        s.src = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
+        s.async = true;
+        s.dataset.tnhacCastSdk = '1';
+        s.onerror = () => {
+          window.clearTimeout(timer);
+          reject(new Error('Không tải được thư viện Google Cast SDK.'));
+        };
+        document.head.appendChild(s);
       }
-    };
-  }, [audioRef]);
+    });
+    return w;
+  }, []);
 
-  const loadTrackToCast = useCallback(
-    async (track: Track, streamUrl: string, coverUrl: string): Promise<boolean> => {
-      if (track.source === 'offline') {
-        setCastStatusText(
-          'Bài hát Offline trên máy chưa thể truyền trực tiếp qua Wi-Fi tới TV. Hãy chọn bài Online hoặc tải bài lên kho Online.'
-        );
-        return false;
+  const scanDevices = useCallback(async () => {
+    setScanning(true);
+    setCastError('');
+    setCastMessage('');
+    try {
+      if (isCapacitorNative() && hasNativeOfflineScanner()) {
+        const nativeDevices = await discoverNativeCastDevices(2800);
+        setDevices(nativeDevices);
+        if (nativeDevices.length === 0) {
+          setCastMessage('Không tìm thấy thiết bị Chromecast / Google TV nào trong cùng mạng Wi-Fi.');
+        }
+        return;
       }
 
-      const framework = window.cast?.framework;
-      const chromeCast = window.chrome?.cast;
-      if (!framework || !chromeCast) return false;
+      // Desktop Chrome Web Sender fallback
+      await ensureWebCastSdk();
+      const webChooser: CastDeviceInfo = {
+        id: 'web-chromecast-chooser',
+        routeId: 'web-chromecast-chooser',
+        name: 'Chọn thiết bị Chromecast qua trình duyệt',
+        modelName: 'Google Cast Web Sender',
+      };
+      setDevices([webChooser]);
+      setCastMessage('Bấm "Phát lên máy này" để mở hộp thoại chọn Chromecast của trình duyệt.');
+    } catch (err) {
+      setCastError(err instanceof Error ? err.message : 'Lỗi khi dò tìm thiết bị Chromecast.');
+    } finally {
+      setScanning(false);
+    }
+  }, [ensureWebCastSdk]);
 
-      const session = framework.CastContext.getInstance().getCurrentSession();
-      if (!session) return false;
-
+  const castTrack = useCallback(
+    async (device: CastDeviceInfo, track: Track, startTimeSec = 0) => {
+      setCasting(true);
+      setCastError('');
+      setCastMessage('');
+      isLoadingNextRef.current = true;
       try {
-        const absAudioUrl = new URL(streamUrl, window.location.origin).href;
-        const absCoverUrl = new URL(coverUrl, window.location.origin).href;
-        const mediaInfo = new chromeCast.media.MediaInfo(
-          absAudioUrl,
-          getAudioMimeForCast(track.format)
+        const mimeType = mimeFromFileName(
+          track.fileName || (track.format ? `track.${track.format}` : '')
         );
-        const metadata = new chromeCast.media.MusicTrackMediaMetadata();
-        metadata.title = track.title;
-        metadata.artist = track.artist;
-        metadata.albumName = track.album || 'TNhac';
-        metadata.images = [new chromeCast.Image(absCoverUrl)];
-        mediaInfo.metadata = metadata;
 
-        const req = new chromeCast.media.LoadRequest(mediaInfo);
+        if (isCapacitorNative() && hasNativeOfflineScanner()) {
+          let streamUrl = '';
+          let coverUrl = track.coverUrl || '';
+
+          if (track.source === 'offline') {
+            const info = await getNativeServerInfo();
+            if (info?.lanBaseUrl && track.localObjectUrl) {
+              streamUrl = toLanProxyUrl(track.localObjectUrl, info.lanBaseUrl) || '';
+              coverUrl = toLanProxyUrl(track.coverUrl, info.lanBaseUrl) || '';
+            } else if (track.lanStreamUrl) {
+              streamUrl = track.lanStreamUrl;
+              coverUrl = track.lanCoverUrl || coverUrl;
+            }
+          } else {
+            streamUrl = resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
+            if (coverUrl && coverUrl.startsWith('/')) {
+              coverUrl = resolveApiUrl(coverUrl);
+            }
+          }
+
+          if (!streamUrl || streamUrl.startsWith('blob:')) {
+            throw new Error('Không tạo được liên kết HTTP nội bộ (NanoHTTPD) để Chromecast phát tệp này.');
+          }
+
+          const res = await castToNativeChromecast({
+            routeId: device.routeId || device.id,
+            id: device.id,
+            streamUrl,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            coverUrl,
+            mimeType,
+            startTimeSec,
+          });
+          setActiveDevice({
+            ...device,
+            name: res.deviceName || device.name,
+            isConnected: true,
+          });
+          setCastMessage(`Đang phát "${track.title}" lên ${res.deviceName || device.name}`);
+          return;
+        }
+
+        // Web Chrome Cast Sender fallback
+        if (track.source === 'offline') {
+          throw new Error(
+            'Phát nhạc Offline trên máy qua Chromecast cần ứng dụng TNhac APK (NanoHTTPD nội bộ hỗ trợ Range).'
+          );
+        }
+
+        const w = await ensureWebCastSdk();
+        const ctx = w.cast!.framework!.CastContext.getInstance();
+        let session = ctx.getCurrentSession();
+        if (!session) {
+          await ctx.requestSession();
+          session = ctx.getCurrentSession();
+        }
+        if (!session) {
+          throw new Error('Chưa chọn thiết bị Chromecast.');
+        }
+
+        const streamUrl = resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
+        const mediaInfo = new w.chrome!.cast!.media!.MediaInfo(streamUrl, mimeType);
+        mediaInfo.streamType = w.chrome?.cast?.media?.StreamType?.BUFFERED || 'BUFFERED';
+        const meta = new w.chrome!.cast!.media!.GenericMediaMetadata();
+        meta.title = track.title;
+        meta.subtitle = track.artist;
+        if (track.coverUrl && w.chrome?.cast?.Image) {
+          const absCover = track.coverUrl.startsWith('/') ? resolveApiUrl(track.coverUrl) : track.coverUrl;
+          if (/^https?:\/\//i.test(absCover)) {
+            meta.images = [new w.chrome.cast.Image(absCover)];
+          }
+        }
+        mediaInfo.metadata = meta;
+
+        const req = new w.chrome!.cast!.media!.LoadRequest(mediaInfo);
+        req.autoplay = true;
+        req.currentTime = Math.max(0, startTimeSec);
         await session.loadMedia(req);
-        setCastPlaying(true);
-        setCastStatusText('');
-        return true;
-      } catch {
-        setCastStatusText('Không thể gửi luồng âm thanh tới Chromecast TV.');
-        return false;
+
+        const friendlyName = session.getCastDevice()?.friendlyName || device.name;
+        const connectedDev: CastDeviceInfo = {
+          ...device,
+          name: friendlyName,
+          isConnected: true,
+        };
+        setActiveDevice(connectedDev);
+        setCastStatus({
+          isConnected: true,
+          state: 'playing',
+          idleReason: 'none',
+          deviceName: friendlyName,
+          volume: session.getVolume(),
+        });
+        setCastMessage(`Đang phát "${track.title}" lên ${friendlyName}`);
+
+        const mediaSession = session.getMediaSession();
+        if (mediaSession) {
+          const onUpdate = () => {
+            const st = mediaSession.playerState?.toLowerCase() || 'unknown';
+            const reason = mediaSession.idleReason?.toLowerCase() || 'none';
+            if (st === 'idle' && reason === 'finished' && autoNextRef.current) {
+              mediaSession.removeUpdateListener(onUpdate);
+              onTrackEndedRef.current?.();
+            }
+          };
+          mediaSession.addUpdateListener(onUpdate);
+        }
+      } catch (err) {
+        isLoadingNextRef.current = false;
+        setCastError(err instanceof Error ? err.message : 'Lỗi phát nhạc lên Chromecast.');
+      } finally {
+        setCasting(false);
       }
     },
-    []
+    [ensureWebCastSdk]
   );
 
-  const requestCastSession = useCallback(async (): Promise<CastPromptResult> => {
-    setCastStatusText('');
-
-    // 1. Prefer Google Cast Web Sender Framework (works with full MusicTrack metadata & artwork)
-    const framework = window.cast?.framework;
-    const chromeCast = window.chrome?.cast;
-    if (framework) {
+  const controlPlayback = useCallback(
+    async (
+      action: 'play' | 'pause' | 'resume' | 'stop' | 'seek' | 'volume' | 'mute',
+      controlOpts?: { seekSec?: number; volume?: number; muted?: boolean }
+    ) => {
+      if (!activeDevice) return;
+      setCastError('');
       try {
-        const ctx = framework.CastContext.getInstance();
-        if (!sdkReady && chromeCast) {
-          ctx.setOptions({
-            receiverApplicationId: chromeCast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
-            autoJoinPolicy: chromeCast.AutoJoinPolicy.ORIGIN_SCOPED,
+        if (isCapacitorNative() && hasNativeOfflineScanner()) {
+          if (action === 'stop') {
+            await disconnectNativeCast();
+            setActiveDevice(null);
+            setCastStatus({ isConnected: false, state: 'disconnected', idleReason: 'stopped' });
+            setCastMessage('Đã ngắt kết nối Chromecast.');
+            return;
+          }
+          await nativeCastControl({
+            action,
+            seekSec: controlOpts?.seekSec,
+            volume: controlOpts?.volume,
+            muted: controlOpts?.muted,
           });
-          setSdkReady(true);
+          return;
         }
-        await ctx.requestSession();
-        syncCastSessionState();
-        return { openedNativePicker: true };
+
+        const w = window as unknown as WebCastWindow;
+        const ctx = w.cast?.framework?.CastContext.getInstance();
+        const session = ctx?.getCurrentSession();
+        if (!ctx || !session) return;
+        const media = session.getMediaSession();
+
+        if (action === 'stop') {
+          ctx.endCurrentSession(true);
+          setActiveDevice(null);
+          setCastStatus({ isConnected: false, state: 'disconnected', idleReason: 'stopped' });
+          setCastMessage('Đã ngắt kết nối Chromecast.');
+          return;
+        }
+        if (action === 'pause' && media) {
+          media.pause(null);
+        } else if ((action === 'resume' || action === 'play') && media) {
+          media.play(null);
+        } else if (action === 'seek' && media && w.chrome?.cast?.media?.SeekRequest) {
+          const sReq = new w.chrome.cast.media.SeekRequest();
+          sReq.currentTime = Math.max(0, controlOpts?.seekSec || 0);
+          media.seek(sReq);
+        } else if (action === 'volume' && typeof controlOpts?.volume === 'number') {
+          await session.setVolume(Math.max(0, Math.min(1, controlOpts.volume / 100)));
+        }
       } catch (err) {
-        const errCode = typeof err === 'string' ? err : (err as { code?: string })?.code || '';
-        if (errCode === 'cancel') {
-          return { openedNativePicker: true };
-        }
+        setCastError(err instanceof Error ? err.message : 'Điều khiển Chromecast thất bại.');
       }
-    }
+    },
+    [activeDevice]
+  );
 
-    // 2. Fallback to HTML5 Remote Playback API on active <audio>
-    const candidates = [plainAudioRef?.current, audioRef.current].filter(
-      (el): el is HTMLAudioElement & { remote?: RemotePlaybackLike } => Boolean(el)
-    );
-    const activeCandidate =
-      candidates.find((el) => Boolean(el.getAttribute('src')) && el.remote?.prompt) ||
-      candidates.find((el) => Boolean(el.remote?.prompt));
-
-    if (activeCandidate?.remote && typeof activeCandidate.remote.prompt === 'function') {
-      try {
-        await activeCandidate.remote.prompt();
-        return { openedNativePicker: true };
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return { openedNativePicker: true };
-        }
-        if (err instanceof DOMException && err.name === 'NotFoundError') {
-          return {
-            openedNativePicker: false,
-            reason: 'Không tìm thấy TV hoặc thiết bị Chromecast nào đang bật trên cùng mạng Wi-Fi.',
-          };
-        }
-      }
-    }
-
-    if (Capacitor.isNativePlatform()) {
-      return {
-        openedNativePicker: false,
-        reason: 'Trên ứng dụng Android, hãy bấm "Mở Cast / Truyền màn hình" để kết nối với Tivi cùng mạng Wi-Fi.',
-      };
-    }
-
-    return {
-      openedNativePicker: false,
-      reason:
-        'Không tìm thấy hộp thoại Cast tự động trên khung trình duyệt này. Hãy dùng Chrome (menu ⋮ → Truyền / Cast) cùng mạng Wi-Fi với Tivi.',
-    };
-  }, [audioRef, plainAudioRef, sdkReady, syncCastSessionState]);
-
-  const toggleCastPlayPause = useCallback(() => {
-    const session = window.cast?.framework?.CastContext.getInstance().getCurrentSession();
-    const media = session?.getMediaSession?.();
-    const chromeCast = window.chrome?.cast;
-    if (!media || !chromeCast) return;
-
-    if (media.playerState === 'PLAYING' || media.playerState === 'BUFFERING') {
-      media.pause?.(new chromeCast.media.PauseRequest(), () => setCastPlaying(false));
-    } else {
-      media.play?.(new chromeCast.media.PlayRequest(), () => setCastPlaying(true));
-    }
-  }, []);
-
-  const setCastVolumeLevel = useCallback(async (level: number) => {
-    const clamped = Math.max(0, Math.min(1, level));
-    setCastVolume(clamped);
-    const session = window.cast?.framework?.CastContext.getInstance().getCurrentSession();
-    if (session?.setVolume) {
-      try {
-        await session.setVolume(clamped);
-      } catch {
-        // Ignore volume error
-      }
-    }
-  }, []);
-
-  const stopCasting = useCallback(() => {
-    try {
-      const session = window.cast?.framework?.CastContext.getInstance().getCurrentSession();
-      session?.endSession(true);
-    } catch {
-      // Ignore
-    }
-    setCastConnected(false);
-    setCastDeviceName('');
-    setCastPlaying(false);
-    setCastStatusText('');
-  }, []);
+  const disconnect = useCallback(async () => {
+    await controlPlayback('stop');
+  }, [controlPlayback]);
 
   return {
-    sdkReady,
-    castAvailable,
-    castConnected,
-    castDeviceName,
-    castPlaying,
-    castVolume,
-    remoteSupported,
-    castStatusText,
-    setCastStatusText,
-    requestCastSession,
-    openNativeCastSettings,
-    loadTrackToCast,
-    toggleCastPlayPause,
-    setCastVolumeLevel,
-    stopCasting,
+    devices,
+    scanning,
+    casting,
+    activeDevice,
+    castStatus,
+    autoNext,
+    setAutoNext,
+    castMessage,
+    castError,
+    scanDevices,
+    castTrack,
+    controlPlayback,
+    disconnect,
   };
 }

@@ -1,19 +1,21 @@
 import {
+  Cast,
   Check,
   Copy,
   Pause,
   Play,
   Radio,
   RefreshCw,
+  SkipBack,
+  SkipForward,
   Square,
-  Tv,
   Users,
   Volume2,
   Wifi,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import type { DlnaDevice } from '../hooks/useDlnaCast';
+import type { CastDeviceInfo } from '../hooks/useChromecast';
 import {
   DEFAULT_SYNC_ROOM_CODE,
   normalizeSyncRoomCode,
@@ -21,25 +23,30 @@ import {
 } from '../hooks/useMultiDeviceSync';
 import type { P2pTransferStatus } from '../hooks/useWifiP2pAudio';
 import type { Track } from '../types/music';
-import type { NativeLanSyncRoomInfo } from '../utils/offlineScanner';
+import type { NativeCastStatus, NativeLanSyncRoomInfo } from '../utils/offlineScanner';
 
 interface CastModalProps {
   open: boolean;
   onClose: () => void;
   currentTrack: Track | null;
-  // DLNA props
-  dlnaDevices: DlnaDevice[];
-  dlnaScanning: boolean;
-  dlnaCasting: boolean;
-  dlnaActiveDevice: DlnaDevice | null;
-  dlnaMessage: string;
-  dlnaError: string;
-  onScanDlna: () => void;
-  onCastDlna: (device: DlnaDevice) => void;
-  onControlDlna: (
-    action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume',
-    opts?: { seekSec?: number; volume?: number }
+  // Chromecast props
+  castDevices: CastDeviceInfo[];
+  castScanning: boolean;
+  castSending: boolean;
+  castActiveDevice: CastDeviceInfo | null;
+  castStatus: NativeCastStatus;
+  castAutoNext: boolean;
+  onChangeCastAutoNext: (enabled: boolean) => void;
+  castMessage: string;
+  castError: string;
+  onScanCast: () => void;
+  onCastDevice: (device: CastDeviceInfo) => void;
+  onControlCast: (
+    action: 'play' | 'pause' | 'resume' | 'stop' | 'seek' | 'volume' | 'mute',
+    opts?: { seekSec?: number; volume?: number; muted?: boolean }
   ) => void;
+  onPrevTrack?: () => void;
+  onNextTrack?: () => void;
   // Multi-device sync props
   deviceName: string;
   onChangeDeviceName: (name: string) => void;
@@ -64,15 +71,20 @@ export function CastModal({
   open,
   onClose,
   currentTrack,
-  dlnaDevices,
-  dlnaScanning,
-  dlnaCasting,
-  dlnaActiveDevice,
-  dlnaMessage,
-  dlnaError,
-  onScanDlna,
-  onCastDlna,
-  onControlDlna,
+  castDevices,
+  castScanning,
+  castSending,
+  castActiveDevice,
+  castStatus,
+  castAutoNext,
+  onChangeCastAutoNext,
+  castMessage,
+  castError,
+  onScanCast,
+  onCastDevice,
+  onControlCast,
+  onPrevTrack,
+  onNextTrack,
   deviceName,
   onChangeDeviceName,
   syncConnected,
@@ -91,9 +103,9 @@ export function CastModal({
   p2pProgress,
   p2pMessage,
 }: CastModalProps) {
-  const [tab, setTab] = useState<'dlna' | 'sync'>('dlna');
+  const [tab, setTab] = useState<'chromecast' | 'sync'>('chromecast');
   const [roomInput, setRoomInput] = useState(() => syncRoomCode || DEFAULT_SYNC_ROOM_CODE);
-  const [dlnaVol, setDlnaVol] = useState(70);
+  const [castVol, setCastVol] = useState(70);
   const [copiedCode, setCopiedCode] = useState(false);
   const [scanningRooms, setScanningRooms] = useState(false);
   const [hasScannedRooms, setHasScannedRooms] = useState(false);
@@ -113,6 +125,12 @@ export function CastModal({
       setRoomInput(syncRoomCode);
     }
   }, [syncRoomCode]);
+
+  useEffect(() => {
+    if (typeof castStatus.volume === 'number' && Number.isFinite(castStatus.volume)) {
+      setCastVol(Math.round(Math.max(0, Math.min(1, castStatus.volume)) * 100));
+    }
+  }, [castStatus.volume]);
 
   useEffect(() => {
     if (open && tab === 'sync') {
@@ -139,12 +157,12 @@ export function CastModal({
         className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="Phát DLNA và Đồng bộ nhiều thiết bị"
+        aria-label="Chromecast và Đồng bộ nhiều thiết bị"
       >
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Phát ra thiết bị & Nhiều máy</h2>
+            <h2 className="text-base font-bold text-slate-900">Phát Chromecast & Nhiều máy</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {currentTrack ? `Bài đang chọn: ${currentTrack.title}` : 'Chọn bài hát để phát'}
             </p>
@@ -164,13 +182,13 @@ export function CastModal({
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
             <button
               type="button"
-              onClick={() => setTab('dlna')}
+              onClick={() => setTab('chromecast')}
               className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                tab === 'dlna' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                tab === 'chromecast' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Tv className="w-3.5 h-3.5" />
-              <span>Phát DLNA / UPnP</span>
+              <Cast className="w-3.5 h-3.5" />
+              <span>Chromecast</span>
             </button>
             <button
               type="button"
@@ -190,68 +208,86 @@ export function CastModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
-          {tab === 'dlna' ? (
+          {tab === 'chromecast' ? (
             <>
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs text-slate-600">
-                  Tìm Smart TV, loa Wi-Fi hoặc dàn âm thanh hỗ trợ DLNA/UPnP trong cùng mạng Wi-Fi.
+                  Tìm Google TV, Android TV, loa Google Nest hoặc thiết bị hỗ trợ Google Cast trong cùng mạng Wi-Fi.
                 </p>
                 <button
                   type="button"
-                  onClick={onScanDlna}
-                  disabled={dlnaScanning}
+                  onClick={onScanCast}
+                  disabled={castScanning}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${dlnaScanning ? 'animate-spin' : ''}`} />
-                  <span>{dlnaScanning ? 'Đang tìm...' : 'Quét thiết bị'}</span>
+                  <RefreshCw className={`w-3.5 h-3.5 ${castScanning ? 'animate-spin' : ''}`} />
+                  <span>{castScanning ? 'Đang tìm...' : 'Quét thiết bị'}</span>
                 </button>
               </div>
 
-              {dlnaError && (
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 cursor-pointer">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800">Tự chuyển bài khi phát Chromecast</p>
+                  <p className="text-[11px] text-slate-500">
+                    Giữ máy chủ HTTP NanoHTTPD chạy nền và tự phát bài kế tiếp khi hết bài.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={castAutoNext}
+                  onChange={(e) => onChangeCastAutoNext(e.target.checked)}
+                  className="w-4 h-4 accent-sky-600 shrink-0"
+                />
+              </label>
+
+              {castError && (
                 <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
-                  {dlnaError}
+                  {castError}
                 </p>
               )}
-              {dlnaMessage && (
+              {castMessage && (
                 <p className="text-xs text-sky-700 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2">
-                  {dlnaMessage}
+                  {castMessage}
                 </p>
               )}
 
-              {dlnaDevices.length === 0 ? (
+              {castDevices.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center space-y-2">
-                  <Tv className="w-6 h-6 text-slate-300 mx-auto" />
+                  <Cast className="w-6 h-6 text-slate-300 mx-auto" />
                   <p className="text-xs text-slate-500">
-                    Bấm "Quét thiết bị" để dò TV / loa DLNA trên cùng Wi-Fi.
+                    Bấm "Quét thiết bị" để dò TV / loa Chromecast trên cùng Wi-Fi.
                   </p>
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                  {dlnaDevices.map((dev) => {
-                    const isCastingHere = dlnaActiveDevice?.controlUrl === dev.controlUrl;
+                  {castDevices.map((dev) => {
+                    const isCastingHere =
+                      castActiveDevice?.routeId === dev.routeId ||
+                      castActiveDevice?.id === dev.id ||
+                      dev.isConnected;
                     return (
                       <div
-                        key={dev.controlUrl}
+                        key={dev.routeId || dev.id}
                         className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
                       >
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-slate-900 truncate">{dev.name}</p>
                           <p className="text-xs text-slate-500 truncate">
-                            {[dev.manufacturer, dev.modelName, dev.ip].filter(Boolean).join(' · ') ||
-                              'DLNA Renderer'}
+                            {[dev.modelName, dev.description, dev.ip].filter(Boolean).join(' · ') ||
+                              'Google Cast Receiver'}
                           </p>
                         </div>
                         <button
                           type="button"
-                          disabled={!currentTrack || dlnaCasting}
-                          onClick={() => onCastDlna(dev)}
+                          disabled={!currentTrack || castSending}
+                          onClick={() => onCastDevice(dev)}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${
                             isCastingHere
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : 'bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50'
                           }`}
                         >
-                          {dlnaCasting ? 'Đang gửi...' : isCastingHere ? 'Đang phát' : 'Phát lên máy này'}
+                          {castSending ? 'Đang kết nối...' : isCastingHere ? 'Đang phát' : 'Phát lên máy này'}
                         </button>
                       </div>
                     );
@@ -259,16 +295,37 @@ export function CastModal({
                 </div>
               )}
 
-              {dlnaActiveDevice && (
+              {castActiveDevice && (
                 <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">
-                      Điều khiển: {dlnaActiveDevice.name}
-                    </span>
-                    <div className="flex items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-slate-800 block truncate">
+                        Chromecast: {castActiveDevice.name}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {castStatus.state === 'playing'
+                          ? 'Đang phát'
+                          : castStatus.state === 'paused'
+                            ? 'Đã tạm dừng'
+                            : castStatus.state === 'buffering'
+                              ? 'Đang đệm...'
+                              : 'Đã kết nối'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onPrevTrack && (
+                        <button
+                          type="button"
+                          onClick={onPrevTrack}
+                          className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                          title="Bài trước"
+                        >
+                          <SkipBack className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onControlDlna('resume')}
+                        onClick={() => onControlCast('resume')}
                         className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
                         title="Tiếp tục phát"
                       >
@@ -276,17 +333,27 @@ export function CastModal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onControlDlna('pause')}
+                        onClick={() => onControlCast('pause')}
                         className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
                         title="Tạm dừng"
                       >
                         <Pause className="w-3.5 h-3.5" />
                       </button>
+                      {onNextTrack && (
+                        <button
+                          type="button"
+                          onClick={onNextTrack}
+                          className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                          title="Bài tiếp theo"
+                        >
+                          <SkipForward className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onControlDlna('stop')}
+                        onClick={() => onControlCast('stop')}
                         className="p-1.5 rounded-lg bg-white border border-slate-200 text-red-600 hover:bg-red-50"
-                        title="Dừng phát"
+                        title="Ngắt Chromecast"
                       >
                         <Square className="w-3.5 h-3.5" />
                       </button>
@@ -298,15 +365,15 @@ export function CastModal({
                       type="range"
                       min={0}
                       max={100}
-                      value={dlnaVol}
+                      value={castVol}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        setDlnaVol(v);
-                        onControlDlna('volume', { volume: v });
+                        setCastVol(v);
+                        onControlCast('volume', { volume: v });
                       }}
                       className="flex-1 ttpod-range"
                     />
-                    <span className="text-xs font-mono text-slate-600 w-9 text-right">{dlnaVol}%</span>
+                    <span className="text-xs font-mono text-slate-600 w-9 text-right">{castVol}%</span>
                   </div>
                 </div>
               )}

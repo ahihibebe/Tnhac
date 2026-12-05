@@ -66,7 +66,7 @@ const OfflinePanel = lazy(() =>
 const TrackEditModal = lazy(() =>
   import('./components/TrackEditModal').then((m) => ({ default: m.TrackEditModal }))
 );
-import { useDlnaCast } from './hooks/useDlnaCast';
+import { useChromecast } from './hooks/useChromecast';
 import { useMultiDeviceSync, type RoomPlaybackState } from './hooks/useMultiDeviceSync';
 import { useWifiP2pAudio } from './hooks/useWifiP2pAudio';
 import type {
@@ -1156,7 +1156,10 @@ export default function App() {
   signalSenderRef.current = sync.sendSignal;
   tunnelSenderRef.current = sync.sendTunnel;
 
-  const dlna = useDlnaCast();
+  const handleCastTrackEndedRef = useRef<() => void>(() => {});
+  const chromecast = useChromecast({
+    onTrackEnded: () => handleCastTrackEndedRef.current(),
+  });
 
   // Periodic time_sync broadcast when Host is playing
   useEffect(() => {
@@ -1369,6 +1372,22 @@ export default function App() {
       setCurrentTime(0);
       setDuration(track.duration || 0);
 
+      if (chromecast.activeDevice) {
+        audioRef.current?.pause();
+        plainAudioRef.current?.pause();
+        await chromecast.castTrack(chromecast.activeDevice, track, 0);
+        if (playAttemptIdRef.current !== attemptId) return;
+        setIsPlaying(true);
+        if (sync.connected && !suppressingSyncBroadcastRef.current) {
+          sync.broadcastCommand('play', {
+            track,
+            currentTime: 0,
+            isPlaying: true,
+          });
+        }
+        return;
+      }
+
       const streamUrl = await resolvePlayableStreamUrl(track);
       if (playAttemptIdRef.current !== attemptId) return;
       if (!streamUrl) {
@@ -1486,7 +1505,7 @@ export default function App() {
         diagnoseFailureRef.current(audioEl, false, track);
       }
     },
-    [ensureAudioGraph, muted, resolvePlayableStreamUrl, sync, volume]
+    [chromecast, ensureAudioGraph, muted, resolvePlayableStreamUrl, sync, volume]
   );
 
   useEffect(() => {
@@ -1505,6 +1524,22 @@ export default function App() {
   }, [currentTrack, getActiveAudioEl, getTrackAudioUrl]);
 
   const togglePlayPause = useCallback(async () => {
+    if (chromecast.activeDevice && currentTrack) {
+      audioRef.current?.pause();
+      plainAudioRef.current?.pause();
+      if (chromecast.castStatus.state === 'playing' || (chromecast.castStatus.state !== 'paused' && isPlaying)) {
+        await chromecast.controlPlayback('pause');
+        setIsPlaying(false);
+      } else if (chromecast.castStatus.state === 'paused') {
+        await chromecast.controlPlayback('resume');
+        setIsPlaying(true);
+      } else {
+        await chromecast.castTrack(chromecast.activeDevice, currentTrack, currentTime);
+        setIsPlaying(true);
+      }
+      return;
+    }
+
     const audioEl = getActiveAudioEl();
     if (!audioEl || !currentTrack) return;
     setAudioError('');
@@ -1544,7 +1579,7 @@ export default function App() {
         });
       }
     }
-  }, [currentTrack, ensureAudioGraph, getActiveAudioEl, resolvePlayableStreamUrl, sync]);
+  }, [chromecast, currentTime, currentTrack, ensureAudioGraph, getActiveAudioEl, isPlaying, resolvePlayableStreamUrl, sync]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -1560,21 +1595,16 @@ export default function App() {
     playTrack(allTracks[nextIdx]);
   }, [allTracks, currentTrack, shuffle, playTrack]);
 
-  const handlePrev = useCallback(() => {
-    if (allTracks.length === 0) return;
-    setTrackEnded(false);
-    const audioEl = getActiveAudioEl();
-    if (audioEl && audioEl.currentTime > 3) {
-      audioEl.currentTime = 0;
-      return;
-    }
-    const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-    const prevIdx = idx <= 0 ? allTracks.length - 1 : idx - 1;
-    playTrack(allTracks[prevIdx]);
-  }, [allTracks, currentTrack, getActiveAudioEl, playTrack]);
-
   const handleSeek = useCallback(
     (timeSec: number) => {
+      if (chromecast.activeDevice) {
+        if (duration > 0 && timeSec < duration - 0.35) {
+          setTrackEnded(false);
+        }
+        setCurrentTime(timeSec);
+        void chromecast.controlPlayback('seek', { seekSec: timeSec });
+        return;
+      }
       const audioEl = getActiveAudioEl();
       if (!audioEl) return;
       if (duration > 0 && timeSec < duration - 0.35) {
@@ -1590,8 +1620,80 @@ export default function App() {
         });
       }
     },
-    [currentTrack, duration, getActiveAudioEl, sync]
+    [chromecast, currentTrack, duration, getActiveAudioEl, sync]
   );
+
+  const handlePrev = useCallback(() => {
+    if (allTracks.length === 0) return;
+    setTrackEnded(false);
+    if (chromecast.activeDevice) {
+      if (currentTime > 3) {
+        handleSeek(0);
+        return;
+      }
+    } else {
+      const audioEl = getActiveAudioEl();
+      if (audioEl && audioEl.currentTime > 3) {
+        audioEl.currentTime = 0;
+        return;
+      }
+    }
+    const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
+    const prevIdx = idx <= 0 ? allTracks.length - 1 : idx - 1;
+    playTrack(allTracks[prevIdx]);
+  }, [allTracks, chromecast.activeDevice, currentTime, currentTrack, getActiveAudioEl, handleSeek, playTrack]);
+
+  const handleCastTrackEnded = useCallback(() => {
+    if (!chromecast.activeDevice || allTracks.length === 0) return;
+    if (repeatMode === 'one' && currentTrack) {
+      void chromecast.castTrack(chromecast.activeDevice, currentTrack, 0);
+      return;
+    }
+    if (repeatMode === 'off') {
+      const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
+      if (idx === allTracks.length - 1 && !shuffle) {
+        setTrackEnded(true);
+        setIsPlaying(false);
+        return;
+      }
+    }
+    setTrackEnded(true);
+    handleNext();
+  }, [allTracks, chromecast, currentTrack, handleNext, repeatMode, shuffle]);
+  handleCastTrackEndedRef.current = handleCastTrackEnded;
+
+  // Sync Chromecast playback status into player state & keep local audio paused while casting
+  useEffect(() => {
+    if (!chromecast.activeDevice) return;
+    audioRef.current?.pause();
+    plainAudioRef.current?.pause();
+    if (chromecast.castStatus.state === 'playing' || chromecast.castStatus.state === 'buffering') {
+      setIsPlaying(true);
+    } else if (chromecast.castStatus.state === 'paused') {
+      setIsPlaying(false);
+    }
+    if (
+      typeof chromecast.castStatus.positionSec === 'number' &&
+      Number.isFinite(chromecast.castStatus.positionSec)
+    ) {
+      setCurrentTime(chromecast.castStatus.positionSec);
+    }
+    if (
+      typeof chromecast.castStatus.durationSec === 'number' &&
+      Number.isFinite(chromecast.castStatus.durationSec) &&
+      chromecast.castStatus.durationSec > 0
+    ) {
+      setDuration(chromecast.castStatus.durationSec);
+    }
+  }, [chromecast.activeDevice, chromecast.castStatus]);
+
+  useEffect(() => {
+    if (!chromecast.activeDevice || !isPlaying) return;
+    const timer = window.setInterval(() => {
+      setCurrentTime((prev) => (duration > 0 ? Math.min(duration, prev + 1) : prev + 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [chromecast.activeDevice, duration, isPlaying]);
 
   const handleTrackEnded = useCallback(() => {
     const attemptKey = playAttemptIdRef.current;
@@ -1648,29 +1750,42 @@ export default function App() {
 
   // Web MediaSession + Native Android ForegroundService/WakeLock/MediaSession sync
   useEffect(() => {
+    const keepServerAlive = Boolean(chromecast.activeDevice || (sync.connected && sync.role === 'host'));
+    const isCasting = Boolean(chromecast.activeDevice);
+
     if (!currentTrack) {
       setNativeBackgroundPlaybackState({
         playing: false,
         title: 'TNhac',
         artist: 'Chưa chọn bài hát',
+        keepServerAlive,
+        casting: isCasting,
       });
       return;
     }
 
     const activeEl = getActiveAudioEl();
-    const pos = activeEl && Number.isFinite(activeEl.currentTime) ? activeEl.currentTime : 0;
+    const pos = isCasting
+      ? currentTime
+      : activeEl && Number.isFinite(activeEl.currentTime)
+        ? activeEl.currentTime
+        : 0;
     const dur =
-      activeEl && Number.isFinite(activeEl.duration) && activeEl.duration > 0
+      !isCasting && activeEl && Number.isFinite(activeEl.duration) && activeEl.duration > 0
         ? activeEl.duration
         : currentTrack.duration || 0;
 
     setNativeBackgroundPlaybackState({
       playing: isPlaying,
       title: currentTrack.title || 'TNhac',
-      artist: currentTrack.artist || 'Nghệ sĩ',
+      artist: isCasting
+        ? `${currentTrack.artist || 'Nghệ sĩ'} · ${chromecast.activeDevice?.name || 'Chromecast'}`
+        : currentTrack.artist || 'Nghệ sĩ',
       album: currentTrack.album || 'TNhac',
       durationSec: dur,
       positionSec: pos,
+      keepServerAlive,
+      casting: isCasting,
     });
 
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -1698,7 +1813,7 @@ export default function App() {
         // Ignore MediaMetadata errors on older WebViews
       }
     }
-  }, [currentTrack, isPlaying, getActiveAudioEl]);
+  }, [chromecast.activeDevice, currentTime, currentTrack, getActiveAudioEl, isPlaying, sync.connected, sync.role]);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -1711,12 +1826,10 @@ export default function App() {
         }
       };
       safeSet('play', () => {
-        const el = getActiveAudioEl();
-        if (el && el.paused) togglePlayPauseRef.current();
+        if (!isPlayingRef.current) togglePlayPauseRef.current();
       });
       safeSet('pause', () => {
-        const el = getActiveAudioEl();
-        if (el && !el.paused) togglePlayPauseRef.current();
+        if (isPlayingRef.current) togglePlayPauseRef.current();
       });
       safeSet('previoustrack', () => handlePrevRef.current());
       safeSet('nexttrack', () => handleNextRef.current());
@@ -1738,11 +1851,9 @@ export default function App() {
     let cleanupNative = () => {};
     addNativeMediaControlListener((action, seekSec) => {
       if (action === 'play') {
-        const el = getActiveAudioEl();
-        if (el && el.paused) togglePlayPauseRef.current();
+        if (!isPlayingRef.current) togglePlayPauseRef.current();
       } else if (action === 'pause') {
-        const el = getActiveAudioEl();
-        if (el && !el.paused) togglePlayPauseRef.current();
+        if (isPlayingRef.current) togglePlayPauseRef.current();
       } else if (action === 'next') {
         handleNextRef.current();
       } else if (action === 'prev') {
@@ -2192,11 +2303,11 @@ export default function App() {
                 type="button"
                 onClick={() => setCastModalOpen(true)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
-                  sync.connected || dlna.activeDevice
+                  sync.connected || chromecast.activeDevice
                     ? 'border-sky-600 bg-sky-50 text-sky-700'
                     : 'border-slate-200 bg-white/90 text-slate-700 hover:bg-slate-50'
                 }`}
-                title="Phát DLNA hoặc đồng bộ nhiều thiết bị"
+                title="Phát Chromecast hoặc đồng bộ nhiều thiết bị"
               >
                 {sync.connected ? (
                   <>
@@ -2206,7 +2317,9 @@ export default function App() {
                 ) : (
                   <>
                     <Cast className="w-3.5 h-3.5 text-sky-600" />
-                    <span className="hidden xs:inline">Cast / Nhiều máy</span>
+                    <span className="hidden xs:inline max-w-[140px] truncate">
+                      {chromecast.activeDevice ? chromecast.activeDevice.name : 'Cast / Nhiều máy'}
+                    </span>
                   </>
                 )}
               </button>
@@ -2996,24 +3109,34 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* DLNA/UPnP & Multi-device Wi-Fi Sync Modal (lazy-loaded & mounted only when open) */}
+      {/* Chromecast & Multi-device Wi-Fi Sync Modal (lazy-loaded & mounted only when open) */}
       {castModalOpen && (
         <Suspense fallback={null}>
           <CastModal
             open={castModalOpen}
             onClose={() => setCastModalOpen(false)}
             currentTrack={currentTrack}
-            dlnaDevices={dlna.devices}
-            dlnaScanning={dlna.scanning}
-            dlnaCasting={dlna.casting}
-            dlnaActiveDevice={dlna.activeDevice}
-            dlnaMessage={dlna.dlnaMessage}
-            dlnaError={dlna.dlnaError}
-            onScanDlna={dlna.scanDevices}
-            onCastDlna={(dev) => {
-              if (currentTrack) dlna.castTrack(dev, currentTrack);
+            castDevices={chromecast.devices}
+            castScanning={chromecast.scanning}
+            castSending={chromecast.casting}
+            castActiveDevice={chromecast.activeDevice}
+            castStatus={chromecast.castStatus}
+            castAutoNext={chromecast.autoNext}
+            onChangeCastAutoNext={chromecast.setAutoNext}
+            castMessage={chromecast.castMessage}
+            castError={chromecast.castError}
+            onScanCast={chromecast.scanDevices}
+            onCastDevice={(dev) => {
+              if (!currentTrack) return;
+              audioRef.current?.pause();
+              plainAudioRef.current?.pause();
+              const resumePos =
+                currentTime > 1 && duration > 0 && currentTime < duration - 2 ? currentTime : 0;
+              void chromecast.castTrack(dev, currentTrack, resumePos);
             }}
-            onControlDlna={dlna.controlPlayback}
+            onControlCast={chromecast.controlPlayback}
+            onPrevTrack={handlePrev}
+            onNextTrack={handleNext}
             deviceName={sync.deviceName}
             onChangeDeviceName={sync.setDeviceName}
             syncConnected={sync.connected}

@@ -6,15 +6,28 @@ const AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', '
 const OFFLINE_IDB_NAME = 'tnhac_offline_cache_v1';
 const OFFLINE_IDB_STORE = 'tracks';
 
-export interface NativeDlnaDevice {
+export interface NativeCastDevice {
   id: string;
+  routeId: string;
   name: string;
-  manufacturer?: string;
+  description?: string;
   modelName?: string;
-  controlUrl: string;
-  renderingControlUrl?: string;
-  location: string;
   ip?: string;
+  isConnected?: boolean;
+}
+
+export interface NativeCastStatus {
+  isConnected: boolean;
+  state: 'disconnected' | 'connecting' | 'connected' | 'playing' | 'paused' | 'buffering' | 'idle' | 'unknown';
+  idleReason?: 'none' | 'finished' | 'cancelled' | 'interrupted' | 'error' | 'stopped';
+  deviceName?: string;
+  deviceId?: string;
+  ip?: string;
+  volume?: number;
+  muted?: boolean;
+  positionSec?: number;
+  durationSec?: number;
+  mediaSessionId?: number;
 }
 
 export interface NativeLanSyncRoomInfo {
@@ -78,7 +91,7 @@ export interface SystemVolumeInfo {
 
 interface NativeOfflineMusicPlugin {
   addListener?: (
-    eventName: 'offlineScanProgress' | 'mediaControlAction' | 'systemVolumeChanged',
+    eventName: 'offlineScanProgress' | 'mediaControlAction' | 'systemVolumeChanged' | 'castStatusChanged',
     cb: (data: {
       scanned?: number;
       total?: number;
@@ -94,10 +107,21 @@ interface NativeOfflineMusicPlugin {
       isMuted?: boolean;
       isBluetooth?: boolean;
       deviceName?: string;
+      isConnected?: boolean;
+      state?: NativeCastStatus['state'];
+      idleReason?: NativeCastStatus['idleReason'];
+      deviceId?: string;
+      ip?: string;
+      muted?: boolean;
+      positionSec?: number;
+      durationSec?: number;
+      mediaSessionId?: number;
     }) => void
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
   setBackgroundPlaybackState?(opts: {
     playing: boolean;
+    keepServerAlive?: boolean;
+    casting?: boolean;
     title: string;
     artist: string;
     album?: string;
@@ -124,24 +148,26 @@ interface NativeOfflineMusicPlugin {
     lanBaseUrl: string;
     deviceName?: string;
   }>;
-  discoverDlnaDevices?(opts?: { timeoutMs?: number }): Promise<{ devices: NativeDlnaDevice[] }>;
-  castToDlnaDevice?(opts: {
-    controlUrl: string;
-    renderingControlUrl?: string;
+  discoverCastDevices?(opts?: { timeoutMs?: number }): Promise<{ devices: NativeCastDevice[] }>;
+  castToChromecast?(opts: {
+    routeId: string;
+    id?: string;
     streamUrl: string;
     title: string;
     artist: string;
     album?: string;
     coverUrl?: string;
     mimeType?: string;
-  }): Promise<{ ok: boolean; message?: string }>;
-  dlnaControl?(opts: {
-    controlUrl: string;
-    renderingControlUrl?: string;
-    action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume';
+    startTimeSec?: number;
+  }): Promise<{ ok: boolean; deviceName?: string }>;
+  castControl?(opts: {
+    action: 'play' | 'pause' | 'resume' | 'stop' | 'seek' | 'volume' | 'mute';
     seekSec?: number;
     volume?: number;
-  }): Promise<{ ok: boolean; message?: string }>;
+    muted?: boolean;
+  }): Promise<{ ok: boolean }>;
+  disconnectCast?(): Promise<{ ok: boolean }>;
+  getCastStatus?(): Promise<NativeCastStatus>;
   discoverLanSyncRooms?(opts?: { timeoutMs?: number }): Promise<{
     rooms: NativeLanSyncRoomInfo[];
     serverUrls?: string[];
@@ -1481,44 +1507,97 @@ export async function refreshOfflineTracksLibrary(
   };
 }
 
-export async function discoverNativeDlnaDevices(timeoutMs = 3000): Promise<NativeDlnaDevice[]> {
+export async function discoverNativeCastDevices(timeoutMs = 2800): Promise<NativeCastDevice[]> {
   const plugin = getNativeOfflinePlugin();
-  if (!plugin?.discoverDlnaDevices) {
-    throw new Error('NATIVE_DLNA_UNAVAILABLE');
+  if (!plugin?.discoverCastDevices) {
+    throw new Error('NATIVE_CAST_UNAVAILABLE');
   }
-  const res = await plugin.discoverDlnaDevices({ timeoutMs });
+  const res = await plugin.discoverCastDevices({ timeoutMs });
   return Array.isArray(res.devices) ? res.devices : [];
 }
 
-export async function castToNativeDlnaDevice(opts: {
-  controlUrl: string;
-  renderingControlUrl?: string;
+export async function castToNativeChromecast(opts: {
+  routeId: string;
+  id?: string;
   streamUrl: string;
   title: string;
   artist: string;
   album?: string;
   coverUrl?: string;
   mimeType?: string;
-}): Promise<{ ok: boolean; message?: string }> {
+  startTimeSec?: number;
+}): Promise<{ ok: boolean; deviceName?: string }> {
   const plugin = getNativeOfflinePlugin();
-  if (!plugin?.castToDlnaDevice) {
-    throw new Error('NATIVE_DLNA_UNAVAILABLE');
+  if (!plugin?.castToChromecast) {
+    throw new Error('NATIVE_CAST_UNAVAILABLE');
   }
-  return plugin.castToDlnaDevice(opts);
+  return plugin.castToChromecast(opts);
 }
 
-export async function nativeDlnaControl(opts: {
-  controlUrl: string;
-  renderingControlUrl?: string;
-  action: 'pause' | 'resume' | 'stop' | 'seek' | 'volume';
+export async function nativeCastControl(opts: {
+  action: 'play' | 'pause' | 'resume' | 'stop' | 'seek' | 'volume' | 'mute';
   seekSec?: number;
   volume?: number;
-}): Promise<{ ok: boolean; message?: string }> {
+  muted?: boolean;
+}): Promise<{ ok: boolean }> {
   const plugin = getNativeOfflinePlugin();
-  if (!plugin?.dlnaControl) {
-    throw new Error('NATIVE_DLNA_UNAVAILABLE');
+  if (!plugin?.castControl) {
+    throw new Error('NATIVE_CAST_UNAVAILABLE');
   }
-  return plugin.dlnaControl(opts);
+  return plugin.castControl(opts);
+}
+
+export async function disconnectNativeCast(): Promise<void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.disconnectCast) return;
+  try {
+    await plugin.disconnectCast();
+  } catch {
+    // ignore
+  }
+}
+
+export async function getNativeCastStatus(): Promise<NativeCastStatus | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.getCastStatus) return null;
+  try {
+    return await plugin.getCastStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function addNativeCastListener(
+  cb: (status: NativeCastStatus) => void
+): Promise<() => void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.addListener) return () => {};
+  try {
+    const handle = await plugin.addListener('castStatusChanged', (ev) => {
+      cb({
+        isConnected: Boolean(ev.isConnected),
+        state: ev.state || 'unknown',
+        idleReason: ev.idleReason || 'none',
+        deviceName: ev.deviceName,
+        deviceId: ev.deviceId,
+        ip: ev.ip,
+        volume: ev.volume,
+        muted: ev.muted,
+        positionSec: ev.positionSec,
+        durationSec: ev.durationSec,
+        mediaSessionId: ev.mediaSessionId,
+      });
+    });
+    return () => {
+      try {
+        void handle.remove();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 // ---------------- Native Wi-Fi LAN Sync Wrappers (Zero Server URL) ----------------
@@ -1574,6 +1653,8 @@ export async function stopNativeLanSyncRoom(): Promise<void> {
 
 export async function setNativeBackgroundPlaybackState(opts: {
   playing: boolean;
+  keepServerAlive?: boolean;
+  casting?: boolean;
   title: string;
   artist: string;
   album?: string;

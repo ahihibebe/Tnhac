@@ -50,6 +50,8 @@ import android.util.Size;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
+import androidx.mediarouter.media.MediaRouteSelector;
+import androidx.mediarouter.media.MediaRouter;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -62,17 +64,30 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import com.google.android.gms.cast.CastDevice;
+import com.google.android.gms.cast.CastMediaControlIntent;
+import com.google.android.gms.cast.MediaInfo;
+import com.google.android.gms.cast.MediaLoadRequestData;
+import com.google.android.gms.cast.MediaSeekOptions;
+import com.google.android.gms.cast.MediaStatus;
+import com.google.android.gms.cast.framework.CastContext;
+import com.google.android.gms.cast.framework.CastSession;
+import com.google.android.gms.cast.framework.SessionManager;
+import com.google.android.gms.cast.framework.SessionManagerListener;
+import com.google.android.gms.cast.framework.media.RemoteMediaClient;
+import com.google.android.gms.common.images.WebImage;
+
+import fi.iki.elonen.NanoHTTPD;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
 
-import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -85,8 +100,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLDecoder;
@@ -111,8 +124,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-import javax.xml.parsers.DocumentBuilderFactory;
-
 @CapacitorPlugin(
     name = "OfflineMusic",
     permissions = {
@@ -134,24 +145,27 @@ public class OfflineMusicPlugin extends Plugin {
         Collections.addAll(AUDIO_EXTS, "mp3", "flac", "wav", "ogg", "m4a", "aac", "webm", "opus");
     }
 
-    private ServerSocket httpServerSocket;
-    private int httpPort = 0;
-    private volatile boolean serverRunning = false;
+    private static volatile Context appContext;
+    private static TnhacNanoServer sharedNanoServer;
+    private static volatile int httpPort = 0;
+    private static volatile boolean serverRunning = false;
+    private static final Object serverInitLock = new Object();
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    // Whitelisted content URIs exposed by /local and /cover
-    private final Map<String, Uri> allowedContentUris = new ConcurrentHashMap<>();
-    private final Map<String, String> trackMimeByUri = new ConcurrentHashMap<>();
+    // Whitelisted content URIs exposed by /local and /cover (kept static for background NanoHTTPD streaming)
+    private static final Map<String, Uri> allowedContentUris = new ConcurrentHashMap<>();
+    private static final Map<String, String> trackMimeByUri = new ConcurrentHashMap<>();
 
     // Built-in Wi-Fi LAN Sync Room state (Zero external server required)
-    private final Object syncLock = new Object();
-    private volatile boolean lanRoomActive = false;
-    private String lanRoomCode = "";
-    private String lanHostName = "";
-    private JSONObject lanRoomState = new JSONObject();
-    private final Map<String, JSONObject> lanPeers = new LinkedHashMap<>();
-    private final List<JSONObject> lanEvents = new ArrayList<>();
-    private final AtomicLong lanEventSeq = new AtomicLong(0);
+    private static final Object syncLock = new Object();
+    private static volatile boolean lanRoomActive = false;
+    private static String lanRoomCode = "";
+    private static String lanHostName = "";
+    private static JSONObject lanRoomState = new JSONObject();
+    private static final Map<String, JSONObject> lanPeers = new LinkedHashMap<>();
+    private static final List<JSONObject> lanEvents = new ArrayList<>();
+    private static final AtomicLong lanEventSeq = new AtomicLong(0);
     private DatagramSocket discoveryResponderSocket;
     private final Object responderLock = new Object();
     private final AtomicInteger responderGen = new AtomicInteger(0);
@@ -160,12 +174,107 @@ public class OfflineMusicPlugin extends Plugin {
     private ContentObserver systemVolumeObserver;
     private static volatile WeakReference<OfflineMusicPlugin> activeInstance = new WeakReference<>(null);
 
+    // Google Cast / Chromecast state
+    private CastContext castContext;
+    private MediaRouter mediaRouter;
+    private MediaRouteSelector castSelector;
+    private boolean castSessionListenerRegistered = false;
+    private final Map<String, MediaRouter.RouteInfo> discoveredCastRoutes = new ConcurrentHashMap<>();
+    private volatile CastSession currentCastSession;
+    private volatile RemoteMediaClient.Callback remoteMediaCallback;
+    private volatile String pendingCastRouteId;
+    private volatile JSONObject pendingCastPayload;
+    private volatile PluginCall pendingCastCall;
+    private Runnable pendingCastTimeoutRunnable;
+    private volatile long lastFinishedMediaSessionId = -1L;
+
+    private final SessionManagerListener<CastSession> castSessionManagerListener = new SessionManagerListener<CastSession>() {
+        @Override
+        public void onSessionStarting(CastSession session) {
+            emitCastStatusEvent(session, "connecting", "none");
+        }
+
+        @Override
+        public void onSessionStarted(CastSession session, String sessionId) {
+            attachCastSession(session);
+            JSONObject payload = pendingCastPayload;
+            PluginCall call = pendingCastCall;
+            if (payload != null) {
+                pendingCastPayload = null;
+                pendingCastCall = null;
+                pendingCastRouteId = null;
+                cancelPendingCastTimeout();
+                loadMediaOnSession(session, payload, call);
+            } else {
+                emitCastStatusEvent(session, null, "none");
+            }
+        }
+
+        @Override
+        public void onSessionStartFailed(CastSession session, int error) {
+            PluginCall call = pendingCastCall;
+            pendingCastPayload = null;
+            pendingCastCall = null;
+            pendingCastRouteId = null;
+            cancelPendingCastTimeout();
+            if (call != null) {
+                call.reject("Không thể kết nối Chromecast (mã " + error + ").");
+            }
+            emitCastDisconnectedEvent("error");
+        }
+
+        @Override
+        public void onSessionEnding(CastSession session) {
+            // waiting for onSessionEnded
+        }
+
+        @Override
+        public void onSessionEnded(CastSession session, int error) {
+            detachCastSession(session);
+            emitCastDisconnectedEvent(error != 0 ? "error" : "stopped");
+        }
+
+        @Override
+        public void onSessionResuming(CastSession session, String sessionId) {
+            emitCastStatusEvent(session, "connecting", "none");
+        }
+
+        @Override
+        public void onSessionResumed(CastSession session, boolean wasSuspended) {
+            attachCastSession(session);
+            JSONObject payload = pendingCastPayload;
+            PluginCall call = pendingCastCall;
+            if (payload != null) {
+                pendingCastPayload = null;
+                pendingCastCall = null;
+                pendingCastRouteId = null;
+                cancelPendingCastTimeout();
+                loadMediaOnSession(session, payload, call);
+            } else {
+                emitCastStatusEvent(session, null, "none");
+            }
+        }
+
+        @Override
+        public void onSessionResumeFailed(CastSession session, int error) {
+            detachCastSession(session);
+            emitCastDisconnectedEvent("error");
+        }
+
+        @Override
+        public void onSessionSuspended(CastSession session, int reason) {
+            emitCastStatusEvent(session, "buffering", "none");
+        }
+    };
+
     @Override
     public void load() {
         super.load();
+        appContext = getContext().getApplicationContext();
         activeInstance = new WeakReference<>(this);
         startLocalHttpServer();
         registerSystemVolumeListeners();
+        mainHandler.post(this::initCastQuietly);
     }
 
     @Override
@@ -175,17 +284,26 @@ public class OfflineMusicPlugin extends Plugin {
             activeInstance = new WeakReference<>(null);
         }
         unregisterSystemVolumeListeners();
-        try {
-            Intent stopIntent = new Intent(getContext(), MusicPlaybackService.class);
-            stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
-            getContext().stopService(stopIntent);
-        } catch (Exception ignored) {}
-        stopLanSyncRoomInternal();
-        serverRunning = false;
-        if (httpServerSocket != null) {
+        cancelPendingCastTimeout();
+        mainHandler.post(() -> {
             try {
-                httpServerSocket.close();
-            } catch (IOException ignored) {}
+                if (castContext != null && castSessionListenerRegistered) {
+                    castContext.getSessionManager().removeSessionManagerListener(castSessionManagerListener, CastSession.class);
+                    castSessionListenerRegistered = false;
+                }
+            } catch (Exception ignored) {}
+            detachCastSession(currentCastSession);
+        });
+
+        boolean keepAlive = MusicPlaybackService.shouldKeepServerAlive() || (currentCastSession != null && currentCastSession.isConnected());
+        if (!keepAlive) {
+            try {
+                Intent stopIntent = new Intent(getContext(), MusicPlaybackService.class);
+                stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
+                getContext().stopService(stopIntent);
+            } catch (Exception ignored) {}
+            stopLanSyncRoomInternal();
+            stopLocalHttpServerInternal();
         }
         executor.shutdownNow();
         super.handleOnDestroy();
@@ -657,24 +775,48 @@ public class OfflineMusicPlugin extends Plugin {
     @PluginMethod
     public void setBackgroundPlaybackState(PluginCall call) {
         boolean playing = Boolean.TRUE.equals(call.getBoolean("playing", false));
+        boolean keepServerAlive = Boolean.TRUE.equals(call.getBoolean("keepServerAlive", false));
+        boolean casting = Boolean.TRUE.equals(call.getBoolean("casting", false));
         String title = call.getString("title", "TNhac");
         String artist = call.getString("artist", "Trình phát nhạc Hi-Res");
         String album = call.getString("album", "TNhac");
         double durationSec = call.getDouble("durationSec", 0.0);
         double positionSec = call.getDouble("positionSec", 0.0);
 
+        updateBackgroundServiceState(playing, keepServerAlive, casting, title, artist, album, durationSec, positionSec);
+
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    private void updateBackgroundServiceState(
+            boolean playing,
+            boolean keepServerAlive,
+            boolean casting,
+            String title,
+            String artist,
+            String album,
+            double durationSec,
+            double positionSec
+    ) {
         try {
-            Context ctx = getContext().getApplicationContext();
+            Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
+            if (playing || keepServerAlive || casting) {
+                startLocalHttpServer();
+            }
             Intent svc = new Intent(ctx, MusicPlaybackService.class);
             svc.setAction(MusicPlaybackService.ACTION_UPDATE);
             svc.putExtra("playing", playing);
-            svc.putExtra("title", title);
-            svc.putExtra("artist", artist);
-            svc.putExtra("album", album);
+            svc.putExtra("keepServerAlive", keepServerAlive);
+            svc.putExtra("casting", casting);
+            svc.putExtra("title", title != null ? title : "TNhac");
+            svc.putExtra("artist", artist != null ? artist : "Trình phát nhạc Hi-Res");
+            svc.putExtra("album", album != null ? album : "TNhac");
             svc.putExtra("durationMs", (long) Math.max(0.0, durationSec * 1000.0));
             svc.putExtra("positionMs", (long) Math.max(0.0, positionSec * 1000.0));
 
-            if (playing) {
+            if (playing || keepServerAlive || casting) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ctx.startForegroundService(svc);
                 } else {
@@ -684,35 +826,53 @@ public class OfflineMusicPlugin extends Plugin {
                 ctx.startService(svc);
             }
         } catch (Exception ignored) {}
-
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        call.resolve(ret);
     }
 
-    private synchronized void startLocalHttpServer() {
-        if (serverRunning && httpPort > 0) return;
-        try {
-            try {
-                httpServerSocket = new ServerSocket();
-                httpServerSocket.setReuseAddress(true);
-                httpServerSocket.bind(new InetSocketAddress(InetAddress.getByName("0.0.0.0"), 38472), 64);
-            } catch (IOException busy) {
-                httpServerSocket = new ServerSocket(0, 64, InetAddress.getByName("0.0.0.0"));
+    private void startLocalHttpServer() {
+        synchronized (serverInitLock) {
+            if (appContext == null && getContext() != null) {
+                appContext = getContext().getApplicationContext();
             }
-            httpPort = httpServerSocket.getLocalPort();
-            serverRunning = true;
-            executor.submit(() -> {
-                while (serverRunning && httpServerSocket != null && !httpServerSocket.isClosed()) {
-                    try {
-                        Socket client = httpServerSocket.accept();
-                        executor.submit(() -> handleHttpClient(client));
-                    } catch (IOException ignored) {
-                        if (!serverRunning) break;
-                    }
+            if (serverRunning && sharedNanoServer != null && sharedNanoServer.isAlive() && httpPort > 0) {
+                return;
+            }
+            stopLocalHttpServerInternal();
+            TnhacNanoServer srv = null;
+            try {
+                srv = new TnhacNanoServer(38472);
+                srv.start(30000, false);
+            } catch (IOException busy) {
+                try {
+                    if (srv != null) srv.stop();
+                } catch (Exception ignored) {}
+                try {
+                    srv = new TnhacNanoServer(0);
+                    srv.start(30000, false);
+                } catch (IOException e2) {
+                    srv = null;
                 }
-            });
-        } catch (IOException e) {
+            }
+            if (srv != null && srv.isAlive()) {
+                sharedNanoServer = srv;
+                httpPort = srv.getListeningPort();
+                serverRunning = true;
+            } else {
+                sharedNanoServer = null;
+                httpPort = 0;
+                serverRunning = false;
+            }
+        }
+    }
+
+    private static void stopLocalHttpServerInternal() {
+        synchronized (serverInitLock) {
+            serverRunning = false;
+            if (sharedNanoServer != null) {
+                try {
+                    sharedNanoServer.stop();
+                } catch (Exception ignored) {}
+                sharedNanoServer = null;
+            }
             httpPort = 0;
         }
     }
@@ -1691,262 +1851,538 @@ public class OfflineMusicPlugin extends Plugin {
         });
     }
 
-    // ---------------- Native DLNA/UPnP Discovery & Cast ----------------
+    // ---------------- Native Google Cast (Chromecast) Discovery & Control ----------------
 
-    @PluginMethod
-    public void discoverDlnaDevices(PluginCall call) {
-        int timeoutMs = call.getInt("timeoutMs", 3000);
-        executor.submit(() -> {
-            JSArray outDevices = new JSArray();
-            Set<String> seenLocations = new HashSet<>();
-            WifiManager.MulticastLock lock = acquireMulticastLock();
-
-            try (DatagramSocket sock = new DatagramSocket()) {
-                sock.setSoTimeout(Math.max(800, Math.min(timeoutMs, 4500)));
-                String[] searchTargets = new String[]{
-                        "urn:schemas-upnp-org:device:MediaRenderer:1",
-                        "urn:schemas-upnp-org:service:AVTransport:1"
-                };
-                InetAddress ssdpAddr = InetAddress.getByName("239.255.255.250");
-                for (String st : searchTargets) {
-                    String msearch = "M-SEARCH * HTTP/1.1\\r\\n"
-                            + "HOST: 239.255.255.250:1900\\r\\n"
-                            + "MAN: \\"ssdp:discover\\"\\r\\n"
-                            + "MX: 2\\r\\n"
-                            + "ST: " + st + "\\r\\n\\r\\n";
-                    byte[] bytes = msearch.getBytes(StandardCharsets.UTF_8);
-                    sock.send(new DatagramPacket(bytes, bytes.length, ssdpAddr, 1900));
+    private synchronized void initCastQuietly() {
+        try {
+            Context ctx = appContext != null ? appContext : getContext();
+            if (ctx == null) return;
+            if (castSelector == null) {
+                castSelector = new MediaRouteSelector.Builder()
+                        .addControlCategory(CastMediaControlIntent.categoryForCast(
+                                CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
+                        .build();
+            }
+            if (mediaRouter == null) {
+                mediaRouter = MediaRouter.getInstance(ctx);
+            }
+            if (castContext == null) {
+                castContext = CastContext.getSharedInstance(ctx);
+            }
+            if (castContext != null && !castSessionListenerRegistered) {
+                castContext.getSessionManager().addSessionManagerListener(
+                        castSessionManagerListener, CastSession.class);
+                castSessionListenerRegistered = true;
+            }
+            if (castContext != null) {
+                CastSession existing = castContext.getSessionManager().getCurrentCastSession();
+                if (existing != null && existing.isConnected()) {
+                    attachCastSession(existing);
                 }
+            }
+        } catch (Throwable ignored) {
+            // Device may lack Google Play Services; handled gracefully on user action
+        }
+    }
 
-                long deadline = System.currentTimeMillis() + Math.max(1000, timeoutMs);
-                byte[] buf = new byte[4096];
-                while (System.currentTimeMillis() < deadline) {
-                    try {
-                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
-                        sock.receive(pkt);
-                        String raw = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
-                        String location = extractHeader(raw, "location");
-                        if (location != null && seenLocations.add(location)) {
-                            JSObject device = fetchDlnaDescription(location);
-                            if (device != null) {
-                                outDevices.put(device);
-                            }
-                        }
-                    } catch (IOException e) {
-                        break;
+    private void ensureCastInitializedOrThrow() {
+        initCastQuietly();
+        if (castContext == null || mediaRouter == null || castSelector == null) {
+            throw new IllegalStateException("Thiết bị chưa hỗ trợ Google Play Services / Chromecast.");
+        }
+    }
+
+    private void attachCastSession(CastSession session) {
+        if (session == null) return;
+        currentCastSession = session;
+        RemoteMediaClient rmc = session.getRemoteMediaClient();
+        if (rmc == null) return;
+        if (remoteMediaCallback != null) {
+            try { rmc.unregisterCallback(remoteMediaCallback); } catch (Exception ignored) {}
+        }
+        remoteMediaCallback = new RemoteMediaClient.Callback() {
+            @Override
+            public void onStatusUpdated() {
+                MediaStatus status = rmc.getMediaStatus();
+                if (status == null) {
+                    emitCastStatusEvent(session, null, "none");
+                    return;
+                }
+                int playerState = status.getPlayerState();
+                int idleReason = status.getIdleReason();
+                String stateStr = mapCastState(playerState);
+                String idleStr = mapCastIdleReason(idleReason);
+
+                if (playerState == MediaStatus.PLAYER_STATE_IDLE
+                        && idleReason == MediaStatus.IDLE_REASON_FINISHED) {
+                    long mSid = status.getMediaSessionId();
+                    if (mSid != lastFinishedMediaSessionId) {
+                        lastFinishedMediaSessionId = mSid;
+                        emitCastStatusEvent(session, stateStr, "finished");
                     }
+                    return;
                 }
-            } catch (Exception ignored) {
-            } finally {
-                releaseMulticastLock(lock);
+                emitCastStatusEvent(session, stateStr, idleStr);
             }
 
-            JSObject res = new JSObject();
-            res.put("devices", outDevices);
-            call.resolve(res);
+            @Override
+            public void onMetadataUpdated() {
+                emitCastStatusEvent(session, null, "none");
+            }
+        };
+        rmc.registerCallback(remoteMediaCallback);
+    }
+
+    private void detachCastSession(CastSession session) {
+        try {
+            if (session != null && remoteMediaCallback != null) {
+                RemoteMediaClient rmc = session.getRemoteMediaClient();
+                if (rmc != null) {
+                    rmc.unregisterCallback(remoteMediaCallback);
+                }
+            }
+        } catch (Exception ignored) {}
+        remoteMediaCallback = null;
+        if (currentCastSession == session || session == null) {
+            currentCastSession = null;
+        }
+    }
+
+    private static String mapCastState(int playerState) {
+        switch (playerState) {
+            case MediaStatus.PLAYER_STATE_PLAYING: return "playing";
+            case MediaStatus.PLAYER_STATE_PAUSED: return "paused";
+            case MediaStatus.PLAYER_STATE_BUFFERING:
+            case MediaStatus.PLAYER_STATE_LOADING: return "buffering";
+            case MediaStatus.PLAYER_STATE_IDLE: return "idle";
+            default: return "unknown";
+        }
+    }
+
+    private static String mapCastIdleReason(int idleReason) {
+        switch (idleReason) {
+            case MediaStatus.IDLE_REASON_FINISHED: return "finished";
+            case MediaStatus.IDLE_REASON_CANCELLED: return "cancelled";
+            case MediaStatus.IDLE_REASON_INTERRUPTED: return "interrupted";
+            case MediaStatus.IDLE_REASON_ERROR: return "error";
+            default: return "none";
+        }
+    }
+
+    private void cancelPendingCastTimeout() {
+        if (pendingCastTimeoutRunnable != null) {
+            mainHandler.removeCallbacks(pendingCastTimeoutRunnable);
+            pendingCastTimeoutRunnable = null;
+        }
+    }
+
+    private void emitCastStatusEvent(CastSession session, String overrideState, String idleReason) {
+        try {
+            JSObject ev = buildCastStatusObject(session, overrideState, idleReason);
+            notifyListeners("castStatusChanged", ev);
+        } catch (Exception ignored) {}
+    }
+
+    private void emitCastDisconnectedEvent(String idleReason) {
+        try {
+            JSObject ev = new JSObject();
+            ev.put("isConnected", false);
+            ev.put("state", "disconnected");
+            ev.put("idleReason", idleReason != null ? idleReason : "none");
+            notifyListeners("castStatusChanged", ev);
+        } catch (Exception ignored) {}
+    }
+
+    private JSObject buildCastStatusObject(CastSession session, String overrideState, String idleReason) {
+        JSObject ret = new JSObject();
+        boolean connected = session != null && session.isConnected();
+        ret.put("isConnected", connected);
+        if (!connected) {
+            ret.put("state", overrideState != null ? overrideState : "disconnected");
+            ret.put("idleReason", idleReason != null ? idleReason : "none");
+            return ret;
+        }
+        CastDevice dev = session.getCastDevice();
+        if (dev != null) {
+            ret.put("deviceName", dev.getFriendlyName() != null ? dev.getFriendlyName() : "Chromecast");
+            ret.put("deviceId", dev.getDeviceId() != null ? dev.getDeviceId() : "");
+            if (dev.getInetAddress() != null) {
+                ret.put("ip", dev.getInetAddress().getHostAddress());
+            }
+        }
+        try {
+            ret.put("volume", session.getVolume());
+            ret.put("muted", session.isMute());
+        } catch (Exception ignored) {}
+
+        RemoteMediaClient rmc = session.getRemoteMediaClient();
+        if (rmc != null) {
+            MediaStatus ms = rmc.getMediaStatus();
+            String stateStr = overrideState;
+            String reasonStr = idleReason != null ? idleReason : "none";
+            if (ms != null) {
+                if (stateStr == null) stateStr = mapCastState(ms.getPlayerState());
+                if ("none".equals(reasonStr)) reasonStr = mapCastIdleReason(ms.getIdleReason());
+                ret.put("mediaSessionId", ms.getMediaSessionId());
+            }
+            ret.put("state", stateStr != null ? stateStr : "idle");
+            ret.put("idleReason", reasonStr);
+            ret.put("positionSec", Math.max(0.0, rmc.getApproximateStreamPosition() / 1000.0));
+            ret.put("durationSec", Math.max(0.0, rmc.getStreamDuration() / 1000.0));
+        } else {
+            ret.put("state", overrideState != null ? overrideState : "connected");
+            ret.put("idleReason", idleReason != null ? idleReason : "none");
+        }
+        return ret;
+    }
+
+    @PluginMethod
+    public void discoverCastDevices(PluginCall call) {
+        int timeoutMs = call.getInt("timeoutMs", 2800);
+        int clampedMs = Math.max(1200, Math.min(timeoutMs, 5000));
+        mainHandler.post(() -> {
+            try {
+                ensureCastInitializedOrThrow();
+            } catch (Throwable err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Không khởi tạo được Google Cast.");
+                return;
+            }
+
+            WifiManager.MulticastLock lock = acquireMulticastLock();
+            MediaRouter.Callback scanCb = new MediaRouter.Callback() {
+                @Override
+                public void onRouteAdded(MediaRouter router, MediaRouter.RouteInfo route) {
+                    if (route.matchesSelector(castSelector) && !route.isDefault()) {
+                        discoveredCastRoutes.put(route.getId(), route);
+                    }
+                }
+
+                @Override
+                public void onRouteChanged(MediaRouter router, MediaRouter.RouteInfo route) {
+                    if (route.matchesSelector(castSelector) && !route.isDefault()) {
+                        discoveredCastRoutes.put(route.getId(), route);
+                    }
+                }
+
+                @Override
+                public void onRouteRemoved(MediaRouter router, MediaRouter.RouteInfo route) {
+                    discoveredCastRoutes.remove(route.getId());
+                }
+            };
+
+            try {
+                mediaRouter.addCallback(
+                        castSelector,
+                        scanCb,
+                        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY | MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN
+                );
+            } catch (Exception e) {
+                releaseMulticastLock(lock);
+                call.reject("Lỗi quét thiết bị Chromecast: " + e.getMessage());
+                return;
+            }
+
+            mainHandler.postDelayed(() -> {
+                try {
+                    mediaRouter.removeCallback(scanCb);
+                } catch (Exception ignored) {}
+                releaseMulticastLock(lock);
+
+                JSArray outDevices = new JSArray();
+                Set<String> seenIds = new HashSet<>();
+                for (MediaRouter.RouteInfo route : mediaRouter.getRoutes()) {
+                    if (route.isDefault() || !route.matchesSelector(castSelector)) continue;
+                    String id = route.getId();
+                    if (!seenIds.add(id)) continue;
+                    discoveredCastRoutes.put(id, route);
+
+                    JSObject dev = new JSObject();
+                    dev.put("id", id);
+                    dev.put("routeId", id);
+                    dev.put("name", route.getName() != null ? route.getName() : "Chromecast");
+                    dev.put("description", route.getDescription() != null ? route.getDescription().toString() : "");
+                    CastDevice castDev = null;
+                    try {
+                        if (route.getExtras() != null) {
+                            castDev = CastDevice.getFromBundle(route.getExtras());
+                        }
+                    } catch (Exception ignored) {}
+                    dev.put("modelName", castDev != null && castDev.getModelName() != null ? castDev.getModelName() : "Chromecast");
+                    dev.put("ip", castDev != null && castDev.getInetAddress() != null ? castDev.getInetAddress().getHostAddress() : "");
+                    dev.put("isConnected", route.isSelected() && currentCastSession != null && currentCastSession.isConnected());
+                    outDevices.put(dev);
+                }
+
+                JSObject res = new JSObject();
+                res.put("devices", outDevices);
+                call.resolve(res);
+            }, clampedMs);
         });
     }
 
-    private static String extractHeader(String headers, String target) {
-        for (String line : headers.split("\\r?\\n")) {
-            int idx = line.indexOf(':');
-            if (idx > 0) {
-                String k = line.substring(0, idx).trim().toLowerCase(Locale.ROOT);
-                if (k.equals(target)) {
-                    return line.substring(idx + 1).trim();
-                }
-            }
-        }
-        return null;
-    }
-
-    private JSObject fetchDlnaDescription(String locationUrl) {
-        try {
-            URL url = new URL(locationUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
-            try (InputStream is = conn.getInputStream()) {
-                DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
-                dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-                Document doc = dbf.newDocumentBuilder().parse(is);
-
-                String friendlyName = getTagText(doc, "friendlyName");
-                String manufacturer = getTagText(doc, "manufacturer");
-                String modelName = getTagText(doc, "modelName");
-                String avControl = null;
-                String renderControl = null;
-
-                NodeList services = doc.getElementsByTagName("service");
-                for (int i = 0; i < services.getLength(); i++) {
-                    Element el = (Element) services.item(i);
-                    String serviceType = getChildText(el, "serviceType");
-                    String controlURL = getChildText(el, "controlURL");
-                    if (controlURL == null || controlURL.isEmpty()) continue;
-                    String resolved = new URL(url, controlURL).toString();
-                    if (serviceType != null && serviceType.contains("AVTransport")) {
-                        avControl = resolved;
-                    } else if (serviceType != null && serviceType.contains("RenderingControl")) {
-                        renderControl = resolved;
-                    }
-                }
-
-                if (avControl == null) return null;
-                JSObject dev = new JSObject();
-                dev.put("id", locationUrl);
-                dev.put("name", friendlyName != null && !friendlyName.isEmpty() ? friendlyName : url.getHost());
-                dev.put("manufacturer", manufacturer != null ? manufacturer : "");
-                dev.put("modelName", modelName != null ? modelName : "");
-                dev.put("controlUrl", avControl);
-                if (renderControl != null) dev.put("renderingControlUrl", renderControl);
-                dev.put("location", locationUrl);
-                dev.put("ip", url.getHost());
-                return dev;
-            }
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String getTagText(Document doc, String tag) {
-        NodeList list = doc.getElementsByTagName(tag);
-        if (list.getLength() > 0 && list.item(0).getTextContent() != null) {
-            return list.item(0).getTextContent().trim();
-        }
-        return null;
-    }
-
-    private static String getChildText(Element parent, String tag) {
-        NodeList list = parent.getElementsByTagName(tag);
-        if (list.getLength() > 0 && list.item(0).getTextContent() != null) {
-            return list.item(0).getTextContent().trim();
-        }
-        return null;
-    }
-
-    private static String escapeXml(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\\"", "&quot;")
-                .replace("'", "&apos;");
-    }
-
-    private void sendSoapRequest(String controlUrl, String serviceType, String action, String bodyInner) throws IOException {
-        String envelope = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>"
-                + "<s:Envelope xmlns:s=\\"http://schemas.xmlsoap.org/soap/envelope/\\" s:encodingStyle=\\"http://schemas.xmlsoap.org/soap/encoding/\\">"
-                + "<s:Body><u:" + action + " xmlns:u=\\"" + serviceType + "\\">"
-                + bodyInner
-                + "</u:" + action + "></s:Body></s:Envelope>";
-        HttpURLConnection conn = (HttpURLConnection) new URL(controlUrl).openConnection();
-        conn.setRequestMethod("POST");
-        conn.setConnectTimeout(4000);
-        conn.setReadTimeout(4000);
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "text/xml; charset=\\"utf-8\\"");
-        conn.setRequestProperty("SOAPACTION", "\\"" + serviceType + "#" + action + "\\"");
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(envelope.getBytes(StandardCharsets.UTF_8));
-        }
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            throw new IOException("DLNA SOAP HTTP " + code);
-        }
-    }
-
     @PluginMethod
-    public void castToDlnaDevice(PluginCall call) {
-        String controlUrl = call.getString("controlUrl", "");
+    public void castToChromecast(PluginCall call) {
+        String routeId = call.getString("routeId", call.getString("id", ""));
         String streamUrl = call.getString("streamUrl", "");
         String title = call.getString("title", "TNhac Track");
         String artist = call.getString("artist", "TNhac");
         String album = call.getString("album", "TNhac");
+        String coverUrl = call.getString("coverUrl", "");
         String mimeType = call.getString("mimeType", "audio/mpeg");
+        double startTimeSec = call.getDouble("startTimeSec", 0.0);
 
-        if (controlUrl.isEmpty() || streamUrl.isEmpty()) {
-            call.reject("Thiếu controlUrl hoặc streamUrl.");
+        if (streamUrl.isEmpty()) {
+            call.reject("Thiếu liên kết phát nhạc.");
             return;
         }
 
-        executor.submit(() -> {
+        startLocalHttpServer();
+        updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("streamUrl", streamUrl);
+            payload.put("title", title);
+            payload.put("artist", artist);
+            payload.put("album", album);
+            payload.put("coverUrl", coverUrl != null ? coverUrl : "");
+            payload.put("mimeType", mimeType);
+            payload.put("startTimeSec", startTimeSec);
+        } catch (Exception e) {
+            call.reject("Lỗi tạo dữ liệu Chromecast.");
+            return;
+        }
+
+        mainHandler.post(() -> {
             try {
-                String didl = "<DIDL-Lite xmlns=\\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\\" "
-                        + "xmlns:dc=\\"http://purl.org/dc/elements/1.1/\\" "
-                        + "xmlns:upnp=\\"urn:schemas-upnp-org:metadata-1-0/upnp/\\">"
-                        + "<item id=\\"0\\" parentID=\\"-1\\" restricted=\\"1\\">"
-                        + "<dc:title>" + escapeXml(title) + "</dc:title>"
-                        + "<dc:creator>" + escapeXml(artist) + "</dc:creator>"
-                        + "<upnp:album>" + escapeXml(album) + "</upnp:album>"
-                        + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>"
-                        + "<res protocolInfo=\\"http-get:*:" + escapeXml(mimeType) + ":*\\">" + escapeXml(streamUrl) + "</res>"
-                        + "</item></DIDL-Lite>";
+                ensureCastInitializedOrThrow();
+            } catch (Throwable err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Google Cast chưa sẵn sàng.");
+                return;
+            }
 
-                String avSvc = "urn:schemas-upnp-org:service:AVTransport:1";
-                sendSoapRequest(controlUrl, avSvc, "SetAVTransportURI",
-                        "<InstanceID>0</InstanceID><CurrentURI>" + escapeXml(streamUrl) + "</CurrentURI>"
-                                + "<CurrentURIMetaData>" + escapeXml(didl) + "</CurrentURIMetaData>");
-                sendSoapRequest(controlUrl, avSvc, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+            CastSession activeSession = castContext.getSessionManager().getCurrentCastSession();
+            MediaRouter.RouteInfo targetRoute = null;
+            if (!routeId.isEmpty()) {
+                targetRoute = discoveredCastRoutes.get(routeId);
+                if (targetRoute == null) {
+                    for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
+                        if (routeId.equals(r.getId())) {
+                            targetRoute = r;
+                            discoveredCastRoutes.put(routeId, r);
+                            break;
+                        }
+                    }
+                }
+            }
 
-                JSObject res = new JSObject();
-                res.put("ok", true);
-                call.resolve(res);
+            if (activeSession != null && activeSession.isConnected()
+                    && (routeId.isEmpty() || (targetRoute != null && targetRoute.isSelected()))) {
+                attachCastSession(activeSession);
+                loadMediaOnSession(activeSession, payload, call);
+                return;
+            }
+
+            if (targetRoute == null) {
+                call.reject("Không tìm thấy thiết bị Chromecast. Hãy bấm Quét thiết bị lại.");
+                return;
+            }
+
+            if (pendingCastCall != null) {
+                try { pendingCastCall.reject("Đã chuyển sang yêu cầu Chromecast mới."); } catch (Exception ignored) {}
+            }
+            cancelPendingCastTimeout();
+            pendingCastRouteId = routeId;
+            pendingCastPayload = payload;
+            pendingCastCall = call;
+
+            pendingCastTimeoutRunnable = () -> {
+                if (pendingCastCall == call) {
+                    pendingCastPayload = null;
+                    pendingCastCall = null;
+                    pendingCastRouteId = null;
+                    call.reject("Hết thời gian kết nối tới Chromecast.");
+                }
+            };
+            mainHandler.postDelayed(pendingCastTimeoutRunnable, 15000);
+
+            try {
+                mediaRouter.selectRoute(targetRoute);
             } catch (Exception e) {
-                call.reject("Lỗi phát DLNA: " + e.getMessage());
+                cancelPendingCastTimeout();
+                pendingCastPayload = null;
+                pendingCastCall = null;
+                pendingCastRouteId = null;
+                call.reject("Không chọn được thiết bị Chromecast: " + e.getMessage());
+            }
+        });
+    }
+
+    private void loadMediaOnSession(CastSession session, JSONObject payload, PluginCall call) {
+        if (session == null || !session.isConnected()) {
+            if (call != null) call.reject("Phiên Chromecast chưa kết nối.");
+            return;
+        }
+        RemoteMediaClient rmc = session.getRemoteMediaClient();
+        if (rmc == null) {
+            if (call != null) call.reject("Thiết bị Chromecast không hỗ trợ RemoteMediaClient.");
+            return;
+        }
+
+        String streamUrl = payload.optString("streamUrl", "");
+        String title = payload.optString("title", "TNhac Track");
+        String artist = payload.optString("artist", "TNhac");
+        String album = payload.optString("album", "TNhac");
+        String coverUrl = payload.optString("coverUrl", "");
+        String mimeType = payload.optString("mimeType", "audio/mpeg");
+        double startTimeSec = payload.optDouble("startTimeSec", 0.0);
+
+        com.google.android.gms.cast.MediaMetadata meta =
+                new com.google.android.gms.cast.MediaMetadata(com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MUSIC_TRACK);
+        meta.putString(com.google.android.gms.cast.MediaMetadata.KEY_TITLE, title);
+        meta.putString(com.google.android.gms.cast.MediaMetadata.KEY_ARTIST, artist);
+        meta.putString(com.google.android.gms.cast.MediaMetadata.KEY_ALBUM_TITLE, album);
+        if (!coverUrl.isEmpty() && (coverUrl.startsWith("http://") || coverUrl.startsWith("https://"))) {
+            try {
+                meta.addImage(new WebImage(Uri.parse(coverUrl)));
+            } catch (Exception ignored) {}
+        }
+
+        MediaInfo mediaInfo = new MediaInfo.Builder(streamUrl)
+                .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+                .setContentType(mimeType)
+                .setMetadata(meta)
+                .build();
+
+        MediaLoadRequestData loadReq = new MediaLoadRequestData.Builder()
+                .setMediaInfo(mediaInfo)
+                .setAutoplay(true)
+                .setCurrentTime((long) Math.max(0.0, startTimeSec * 1000.0))
+                .build();
+
+        lastFinishedMediaSessionId = -1L;
+        updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
+
+        rmc.load(loadReq).setResultCallback(result -> {
+            if (result != null && result.getStatus().isSuccess()) {
+                emitCastStatusEvent(session, "playing", "none");
+                if (call != null) {
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    CastDevice dev = session.getCastDevice();
+                    res.put("deviceName", dev != null && dev.getFriendlyName() != null ? dev.getFriendlyName() : "Chromecast");
+                    call.resolve(res);
+                }
+            } else {
+                int code = result != null ? result.getStatus().getStatusCode() : -1;
+                if (call != null) {
+                    call.reject("Chromecast không phát được tệp nhạc (mã " + code + ").");
+                }
             }
         });
     }
 
     @PluginMethod
-    public void dlnaControl(PluginCall call) {
-        String controlUrl = call.getString("controlUrl", "");
-        String renderingControlUrl = call.getString("renderingControlUrl", "");
+    public void castControl(PluginCall call) {
         String action = call.getString("action", "");
         double seekSec = call.getDouble("seekSec", 0.0);
-        int volume = call.getInt("volume", 50);
+        int volume = call.getInt("volume", 70);
+        boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
 
-        executor.submit(() -> {
+        mainHandler.post(() -> {
             try {
-                String avSvc = "urn:schemas-upnp-org:service:AVTransport:1";
-                String rcSvc = "urn:schemas-upnp-org:service:RenderingControl:1";
+                ensureCastInitializedOrThrow();
+                CastSession session = castContext.getSessionManager().getCurrentCastSession();
+                if (session == null || !session.isConnected()) {
+                    call.reject("Chưa có phiên Chromecast nào đang kết nối.");
+                    return;
+                }
+                RemoteMediaClient rmc = session.getRemoteMediaClient();
+
                 switch (action) {
                     case "pause":
-                        sendSoapRequest(controlUrl, avSvc, "Pause", "<InstanceID>0</InstanceID>");
+                        if (rmc != null) rmc.pause();
                         break;
                     case "resume":
-                        sendSoapRequest(controlUrl, avSvc, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+                    case "play":
+                        if (rmc != null) rmc.play();
                         break;
                     case "stop":
-                        sendSoapRequest(controlUrl, avSvc, "Stop", "<InstanceID>0</InstanceID>");
+                        if (rmc != null) rmc.stop();
+                        castContext.getSessionManager().endCurrentSession(true);
+                        updateBackgroundServiceState(false, lanRoomActive, false, "TNhac", "Đã dừng Chromecast", "TNhac", 0.0, 0.0);
                         break;
                     case "seek":
-                        int total = Math.max(0, (int) Math.floor(seekSec));
-                        String hms = String.format(Locale.US, "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60);
-                        sendSoapRequest(controlUrl, avSvc, "Seek",
-                                "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>" + hms + "</Target>");
+                        if (rmc != null) {
+                            long posMs = (long) Math.max(0.0, seekSec * 1000.0);
+                            rmc.seek(new MediaSeekOptions.Builder().setPosition(posMs).build());
+                        }
                         break;
                     case "volume":
-                        String targetRc = renderingControlUrl.isEmpty() ? controlUrl : renderingControlUrl;
-                        sendSoapRequest(targetRc, rcSvc, "SetVolume",
-                                "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>"
-                                        + Math.max(0, Math.min(100, volume)) + "</DesiredVolume>");
+                        try {
+                            session.setVolume(Math.max(0.0, Math.min(1.0, volume / 100.0)));
+                        } catch (IOException ioe) {
+                            call.reject("Không chỉnh được âm lượng Chromecast: " + ioe.getMessage());
+                            return;
+                        }
+                        break;
+                    case "mute":
+                        try {
+                            session.setMute(muted);
+                        } catch (IOException ioe) {
+                            call.reject("Không tắt/bật tiếng Chromecast được: " + ioe.getMessage());
+                            return;
+                        }
                         break;
                     default:
-                        call.reject("Lệnh DLNA không hợp lệ.");
+                        call.reject("Lệnh Chromecast không hợp lệ.");
                         return;
                 }
+                emitCastStatusEvent(session, null, "none");
                 JSObject res = new JSObject();
                 res.put("ok", true);
                 call.resolve(res);
+            } catch (Throwable e) {
+                call.reject("Lỗi điều khiển Chromecast: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void disconnectCast(PluginCall call) {
+        mainHandler.post(() -> {
+            try {
+                if (castContext != null) {
+                    castContext.getSessionManager().endCurrentSession(true);
+                }
+            } catch (Exception ignored) {}
+            updateBackgroundServiceState(false, lanRoomActive, false, "TNhac", "Đã ngắt Chromecast", "TNhac", 0.0, 0.0);
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void getCastStatus(PluginCall call) {
+        mainHandler.post(() -> {
+            try {
+                initCastQuietly();
+                CastSession session = castContext != null ? castContext.getSessionManager().getCurrentCastSession() : null;
+                call.resolve(buildCastStatusObject(session, null, "none"));
             } catch (Exception e) {
-                call.reject("Lỗi điều khiển DLNA: " + e.getMessage());
+                JSObject res = new JSObject();
+                res.put("isConnected", false);
+                res.put("state", "disconnected");
+                call.resolve(res);
             }
         });
     }
 
     private WifiManager.MulticastLock acquireMulticastLock() {
         try {
-            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
+            WifiManager wm = (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
                 WifiManager.MulticastLock lock = wm.createMulticastLock("TNhacLock");
                 lock.setReferenceCounted(false);
@@ -1965,74 +2401,130 @@ public class OfflineMusicPlugin extends Plugin {
         }
     }
 
-    // ---------------- Embedded HTTP Server (/local, /cover, /sync-room/*) ----------------
+    // ---------------- Embedded NanoHTTPD Server (/local w/ Range 206, /cover, /sync-room/*) ----------------
 
-    private void handleHttpClient(Socket socket) {
-        try (Socket s = socket) {
-            s.setSoTimeout(15000);
-            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
-            OutputStream out = s.getOutputStream();
+    private static class TnhacNanoServer extends NanoHTTPD {
+        TnhacNanoServer(int port) {
+            super(null, port);
+        }
 
-            String requestLine = readAsciiLine(in);
-            if (requestLine == null || requestLine.isEmpty()) return;
-            String[] parts = requestLine.split(" ");
-            if (parts.length < 2) return;
-            String method = parts[0].toUpperCase(Locale.ROOT);
-            String fullPath = parts[1];
+        @Override
+        public Response serve(IHTTPSession session) {
+            Method method = session.getMethod();
+            String path = session.getUri() != null ? session.getUri() : "/";
+            Map<String, String> headers = session.getHeaders();
+            Map<String, String> params = session.getParms();
 
-            Map<String, String> headers = new HashMap<>();
-            String line;
-            while ((line = readAsciiLine(in)) != null && !line.isEmpty()) {
-                int idx = line.indexOf(':');
-                if (idx > 0) {
-                    headers.put(line.substring(0, idx).trim().toLowerCase(Locale.ROOT),
-                            line.substring(idx + 1).trim());
+            if (Method.OPTIONS.equals(method)) {
+                return withCors(newFixedLengthResponse(Response.Status.NO_CONTENT, "text/plain", ""));
+            }
+
+            try {
+                if ("/local".equals(path)) {
+                    return serveLocalAudioNano(method, params.get("id"), headers.get("range"));
                 }
-            }
-
-            if ("OPTIONS".equals(method)) {
-                sendCorsResponse(out, "204 No Content", "text/plain", new byte[0]);
-                return;
-            }
-
-            String path = fullPath;
-            String query = "";
-            int qIdx = fullPath.indexOf('?');
-            if (qIdx >= 0) {
-                path = fullPath.substring(0, qIdx);
-                query = fullPath.substring(qIdx + 1);
-            }
-            Map<String, String> params = parseQuery(query);
-
-            if ("/local".equals(path)) {
-                serveLocalAudio(out, method, params.get("id"), headers.get("range"));
-                return;
-            }
-            if ("/cover".equals(path)) {
-                serveLocalCover(out, method, params.get("id"));
-                return;
-            }
-            if (path.startsWith("/sync-room/")) {
-                byte[] bodyBytes = new byte[0];
-                if ("POST".equals(method)) {
-                    int len = 0;
-                    try {
-                        len = Integer.parseInt(headers.getOrDefault("content-length", "0"));
-                    } catch (Exception ignored) {}
-                    if (len > 0 && len <= 4 * 1024 * 1024) {
-                        bodyBytes = readExactBytes(in, len);
+                if ("/cover".equals(path)) {
+                    return serveLocalCoverNano(params.get("id"));
+                }
+                if (path.startsWith("/sync-room/")) {
+                    String bodyText = "";
+                    if (Method.POST.equals(method) || Method.PUT.equals(method)) {
+                        String lenHdr = headers.get("content-length");
+                        int len = 0;
+                        if (lenHdr != null) {
+                            try { len = Integer.parseInt(lenHdr.trim()); } catch (Exception ignored) {}
+                        }
+                        if (len > 0 && len <= 4 * 1024 * 1024) {
+                            byte[] bodyBytes = readExactBytes(session.getInputStream(), len);
+                            bodyText = new String(bodyBytes, StandardCharsets.UTF_8);
+                        } else {
+                            Map<String, String> bodyFiles = new HashMap<>();
+                            try {
+                                session.parseBody(bodyFiles);
+                                String pd = bodyFiles.get("postData");
+                                if (pd != null) bodyText = pd;
+                            } catch (Exception ignored) {}
+                        }
                     }
+                    return handleSyncRoomNano(method.name(), path, params, bodyText);
                 }
-                handleSyncRoomHttp(out, method, path, params, new String(bodyBytes, StandardCharsets.UTF_8));
-                return;
+            } catch (Exception e) {
+                return withCors(newFixedLengthResponse(
+                        Response.Status.INTERNAL_ERROR,
+                        "application/json; charset=utf-8",
+                        "{\\"error\\":\\"Server error\\"}"
+                ));
             }
 
-            sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
-                    "{\\"error\\":\\"Not found\\"}".getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {}
+            return withCors(newFixedLengthResponse(
+                    Response.Status.NOT_FOUND,
+                    "application/json; charset=utf-8",
+                    "{\\"error\\":\\"Not found\\"}"
+            ));
+        }
     }
 
-    private void handleSyncRoomHttp(OutputStream out, String method, String path, Map<String, String> params, String bodyText) throws IOException {
+    private static NanoHTTPD.Response withCors(NanoHTTPD.Response res) {
+        res.addHeader("Accept-Ranges", "bytes");
+        res.addHeader("Access-Control-Allow-Origin", "*");
+        res.addHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+        res.addHeader("Access-Control-Allow-Headers", "Content-Type, Range");
+        res.addHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges");
+        res.addHeader("Cache-Control", "no-store");
+        return res;
+    }
+
+    private static String getLanIpv4Static() {
+        String generalLan = null;
+        String fallbackSiteLocal = null;
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface nif = interfaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                String ifName = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                boolean isCellularOrVpn = ifName.startsWith("rmnet") || ifName.startsWith("ccmni")
+                        || ifName.startsWith("tun") || ifName.startsWith("ppp")
+                        || ifName.startsWith("dummy") || ifName.startsWith("v4-");
+                boolean isPreferredWifi = ifName.startsWith("wlan") || ifName.startsWith("ap")
+                        || ifName.startsWith("swlan") || ifName.startsWith("softap")
+                        || ifName.startsWith("wifi") || ifName.startsWith("eth");
+
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && addr.isSiteLocalAddress()) {
+                        String host = addr.getHostAddress();
+                        if (isPreferredWifi) return host;
+                        if (!isCellularOrVpn && generalLan == null) generalLan = host;
+                        if (fallbackSiteLocal == null) fallbackSiteLocal = host;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            if (appContext != null) {
+                WifiManager wm = (WifiManager) appContext.getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    WifiInfo info = wm.getConnectionInfo();
+                    if (info != null) {
+                        int ipInt = info.getIpAddress();
+                        if (ipInt != 0) {
+                            return String.format(Locale.US, "%d.%d.%d.%d",
+                                    (ipInt & 0xff), (ipInt >> 8 & 0xff), (ipInt >> 16 & 0xff), (ipInt >> 24 & 0xff));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (generalLan != null) return generalLan;
+        if (fallbackSiteLocal != null) return fallbackSiteLocal;
+        return "127.0.0.1";
+    }
+
+    private static NanoHTTPD.Response handleSyncRoomNano(String method, String path, Map<String, String> params, String bodyText) {
         if ("/sync-room/info".equals(path) && "GET".equals(method)) {
             JSONObject resp = new JSONObject();
             synchronized (syncLock) {
@@ -2040,13 +2532,12 @@ public class OfflineMusicPlugin extends Plugin {
                     resp.put("ok", lanRoomActive && !lanRoomCode.isEmpty());
                     resp.put("roomCode", lanRoomCode);
                     resp.put("hostName", lanHostName);
-                    resp.put("hostUrl", "http://" + getLanIpv4Address() + ":" + httpPort);
+                    resp.put("hostUrl", "http://" + getLanIpv4Static() + ":" + httpPort);
                     resp.put("peerCount", lanPeers.size());
                 } catch (Exception ignored) {}
             }
-            sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
-                    resp.toString().getBytes(StandardCharsets.UTF_8));
-            return;
+            return withCors(NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.OK, "application/json; charset=utf-8", resp.toString()));
         }
 
         if ("/sync-room/join".equals(path) && "POST".equals(method)) {
@@ -2063,17 +2554,15 @@ public class OfflineMusicPlugin extends Plugin {
                         JSONObject err = new JSONObject();
                         err.put("ok", false);
                         err.put("error", "Phòng chưa được mở trên thiết bị phát.");
-                        sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
-                                err.toString().getBytes(StandardCharsets.UTF_8));
-                        return;
+                        return withCors(NanoHTTPD.newFixedLengthResponse(
+                                NanoHTTPD.Response.Status.NOT_FOUND, "application/json; charset=utf-8", err.toString()));
                     }
                     if (!"host".equals(reqRole) && !reqRoomCode.isEmpty() && !reqRoomCode.equalsIgnoreCase(lanRoomCode)) {
                         JSONObject err = new JSONObject();
                         err.put("ok", false);
                         err.put("error", "Không tìm thấy phòng \\"" + reqRoomCode + "\\" (đang mở: " + lanRoomCode + ").");
-                        sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
-                                err.toString().getBytes(StandardCharsets.UTF_8));
-                        return;
+                        return withCors(NanoHTTPD.newFixedLengthResponse(
+                                NanoHTTPD.Response.Status.NOT_FOUND, "application/json; charset=utf-8", err.toString()));
                     }
                     String assignedRole = "host".equals(reqRole) ? "host" : "guest";
                     JSONObject peer = new JSONObject();
@@ -2089,19 +2578,20 @@ public class OfflineMusicPlugin extends Plugin {
                     resp.put("peers", new JSONArray(lanPeers.values()));
                     resp.put("state", lanRoomState);
                 }
-                sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
-                        resp.toString().getBytes(StandardCharsets.UTF_8));
-                return;
+                return withCors(NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.OK, "application/json; charset=utf-8", resp.toString()));
             } catch (Exception e) {
-                sendCorsResponse(out, "400 Bad Request", "application/json; charset=utf-8",
-                        "{\\"error\\":\\"Invalid JSON\\"}".getBytes(StandardCharsets.UTF_8));
-                return;
+                return withCors(NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.BAD_REQUEST, "application/json; charset=utf-8", "{\\"error\\":\\"Invalid JSON\\"}"));
             }
         }
 
         if ("/sync-room/poll".equals(path) && "GET".equals(method)) {
             long since = 0;
-            try { since = Long.parseLong(params.getOrDefault("since", "0")); } catch (Exception ignored) {}
+            try {
+                String s = params.get("since");
+                if (s != null) since = Long.parseLong(s);
+            } catch (Exception ignored) {}
             JSONObject resp = new JSONObject();
             synchronized (syncLock) {
                 try {
@@ -2118,9 +2608,8 @@ public class OfflineMusicPlugin extends Plugin {
                     resp.put("events", evArr);
                 } catch (Exception ignored) {}
             }
-            sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
-                    resp.toString().getBytes(StandardCharsets.UTF_8));
-            return;
+            return withCors(NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.OK, "application/json; charset=utf-8", resp.toString()));
         }
 
         if ("/sync-room/event".equals(path) && "POST".equals(method)) {
@@ -2159,13 +2648,11 @@ public class OfflineMusicPlugin extends Plugin {
                         appendSyncEvent("sync:p2p_tunnel", fromId, payload);
                     }
                 }
-                sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
-                        "{\\"ok\\":true}".getBytes(StandardCharsets.UTF_8));
-                return;
+                return withCors(NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.OK, "application/json; charset=utf-8", "{\\"ok\\":true}"));
             } catch (Exception e) {
-                sendCorsResponse(out, "400 Bad Request", "application/json; charset=utf-8",
-                        "{\\"error\\":\\"Invalid event\\"}".getBytes(StandardCharsets.UTF_8));
-                return;
+                return withCors(NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.BAD_REQUEST, "application/json; charset=utf-8", "{\\"error\\":\\"Invalid event\\"}"));
             }
         }
 
@@ -2177,16 +2664,15 @@ public class OfflineMusicPlugin extends Plugin {
                     lanPeers.remove(cid);
                 }
             } catch (Exception ignored) {}
-            sendCorsResponse(out, "200 OK", "application/json; charset=utf-8",
-                    "{\\"ok\\":true}".getBytes(StandardCharsets.UTF_8));
-            return;
+            return withCors(NanoHTTPD.newFixedLengthResponse(
+                    NanoHTTPD.Response.Status.OK, "application/json; charset=utf-8", "{\\"ok\\":true}"));
         }
 
-        sendCorsResponse(out, "404 Not Found", "application/json; charset=utf-8",
-                "{\\"error\\":\\"Unknown sync endpoint\\"}".getBytes(StandardCharsets.UTF_8));
+        return withCors(NanoHTTPD.newFixedLengthResponse(
+                NanoHTTPD.Response.Status.NOT_FOUND, "application/json; charset=utf-8", "{\\"error\\":\\"Unknown sync endpoint\\"}"));
     }
 
-    private void appendSyncEvent(String type, String fromClientId, JSONObject payload) {
+    private static void appendSyncEvent(String type, String fromClientId, JSONObject payload) {
         try {
             JSONObject ev = new JSONObject();
             ev.put("seq", lanEventSeq.incrementAndGet());
@@ -2200,15 +2686,18 @@ public class OfflineMusicPlugin extends Plugin {
         } catch (Exception ignored) {}
     }
 
-    private Uri resolveAuthorizedAudioUri(String id) {
-        if (id == null) return null;
+    private static Uri resolveAuthorizedAudioUri(Context ctx, String id) {
+        if (id == null || ctx == null) return null;
         Uri cached = allowedContentUris.get(id);
         if (cached != null) return cached;
-        if (id.startsWith("offline-ms-") && hasAudioPermission()) {
+        boolean permitted = Build.VERSION.SDK_INT >= 33
+                ? ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+                : ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        if (id.startsWith("offline-ms-") && permitted) {
             try {
                 long mediaId = Long.parseLong(id.substring("offline-ms-".length()));
                 Uri contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId);
-                try (Cursor c = getContext().getContentResolver().query(
+                try (Cursor c = ctx.getContentResolver().query(
                         contentUri,
                         new String[]{ MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.MIME_TYPE },
                         null, null, null)) {
@@ -2225,107 +2714,193 @@ public class OfflineMusicPlugin extends Plugin {
         return null;
     }
 
-    private void serveLocalAudio(OutputStream out, String method, String id, String rangeHeader) throws IOException {
-        Uri uri = resolveAuthorizedAudioUri(id);
-        if (uri == null) {
-            sendCorsResponse(out, "404 Not Found", "text/plain", "Not found".getBytes(StandardCharsets.UTF_8));
-            return;
+    private static InputStream openStreamAtOffset(ContentResolver cr, Uri uri, long offset) throws IOException {
+        if (offset <= 0) {
+            return cr.openInputStream(uri);
+        }
+        try {
+            android.content.res.AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r");
+            if (afd != null) {
+                FileInputStream fis = afd.createInputStream();
+                try {
+                    long baseOffset = Math.max(0L, afd.getStartOffset());
+                    fis.getChannel().position(baseOffset + offset);
+                    return new FilterInputStream(fis) {
+                        @Override
+                        public void close() throws IOException {
+                            try {
+                                super.close();
+                            } finally {
+                                try { afd.close(); } catch (Exception ignored) {}
+                            }
+                        }
+                    };
+                } catch (Exception seekErr) {
+                    try { fis.close(); } catch (Exception ignored) {}
+                    try { afd.close(); } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {}
+
+        InputStream is = cr.openInputStream(uri);
+        if (is == null) return null;
+        long toSkip = offset;
+        byte[] skipBuf = new byte[8192];
+        while (toSkip > 0) {
+            long skipped = is.skip(toSkip);
+            if (skipped <= 0) {
+                int r = is.read(skipBuf, 0, (int) Math.min(skipBuf.length, toSkip));
+                if (r == -1) break;
+                toSkip -= r;
+            } else {
+                toSkip -= skipped;
+            }
+        }
+        return is;
+    }
+
+    private static NanoHTTPD.Response serveLocalAudioNano(NanoHTTPD.Method method, String id, String rangeHeader) throws IOException {
+        Context ctx = appContext;
+        Uri uri = resolveAuthorizedAudioUri(ctx, id);
+        if (uri == null || ctx == null) {
+            return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", "Not found"));
         }
         String mime = trackMimeByUri.getOrDefault(id, "audio/mpeg");
-        ContentResolver cr = getContext().getContentResolver();
+        ContentResolver cr = ctx.getContentResolver();
 
-        long fileSize = -1;
-        try (Cursor c = cr.query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                int idx = c.getColumnIndex(OpenableColumns.SIZE);
-                if (idx >= 0) fileSize = c.getLong(idx);
+        long fileSize = -1L;
+        try (android.content.res.AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r")) {
+            if (afd != null && afd.getLength() > 0) {
+                fileSize = afd.getLength();
             }
         } catch (Exception ignored) {}
 
         if (fileSize <= 0) {
+            try (Cursor c = cr.query(uri, new String[]{ OpenableColumns.SIZE }, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                    if (idx >= 0) fileSize = c.getLong(idx);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        if (fileSize <= 0) {
             try (InputStream is = cr.openInputStream(uri)) {
                 if (is == null) {
-                    sendCorsResponse(out, "404 Not Found", "text/plain", new byte[0]);
-                    return;
+                    return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
                 }
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
                 byte[] full = baos.toByteArray();
-                sendCorsResponse(out, "200 OK", mime, "HEAD".equals(method) ? new byte[0] : full, full.length);
-                return;
-            }
-        }
-
-        long start = 0;
-        long end = fileSize - 1;
-        boolean isRange = false;
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-            isRange = true;
-            String spec = rangeHeader.substring(6).trim();
-            int dash = spec.indexOf('-');
-            if (dash >= 0) {
-                String sPart = spec.substring(0, dash).trim();
-                String ePart = spec.substring(dash + 1).trim();
-                if (!sPart.isEmpty()) start = Long.parseLong(sPart);
-                if (!ePart.isEmpty()) end = Math.min(fileSize - 1, Long.parseLong(ePart));
-            }
-        }
-        if (start >= fileSize) start = 0;
-        if (end < start) end = fileSize - 1;
-        long contentLen = end - start + 1;
-
-        StringBuilder hdr = new StringBuilder();
-        hdr.append("HTTP/1.1 ").append(isRange ? "206 Partial Content" : "200 OK").append("\\r\\n");
-        hdr.append("Content-Type: ").append(mime).append("\\r\\n");
-        hdr.append("Accept-Ranges: bytes\\r\\n");
-        hdr.append("Content-Length: ").append(contentLen).append("\\r\\n");
-        if (isRange) {
-            hdr.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(fileSize).append("\\r\\n");
-        }
-        hdr.append("Access-Control-Allow-Origin: *\\r\\n");
-        hdr.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n");
-        hdr.append("Connection: close\\r\\n\\r\\n");
-        out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
-
-        if (!"HEAD".equals(method)) {
-            try (InputStream is = cr.openInputStream(uri)) {
-                if (is != null) {
-                    long toSkip = start;
-                    while (toSkip > 0) {
-                        long skipped = is.skip(toSkip);
-                        if (skipped <= 0) {
-                            if (is.read() == -1) break;
-                            toSkip -= 1;
-                        } else {
-                            toSkip -= skipped;
-                        }
+                long fullLen = full.length;
+                if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+                    long[] bounds = parseByteRange(rangeHeader, fullLen);
+                    if (bounds == null) {
+                        NanoHTTPD.Response err = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.RANGE_NOT_SATISFIABLE, "text/plain", "");
+                        err.addHeader("Content-Range", "bytes */" + fullLen);
+                        return withCors(err);
                     }
-                    byte[] buf = new byte[32768];
-                    long remaining = contentLen;
-                    while (remaining > 0) {
-                        int n = is.read(buf, 0, (int) Math.min(buf.length, remaining));
-                        if (n == -1) break;
-                        out.write(buf, 0, n);
-                        remaining -= n;
-                    }
+                    long start = bounds[0];
+                    long end = bounds[1];
+                    long contentLen = end - start + 1;
+                    ByteArrayInputStream bais = new ByteArrayInputStream(full, (int) start, (int) contentLen);
+                    NanoHTTPD.Response res = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, bais, contentLen);
+                    res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fullLen);
+                    return withCors(res);
                 }
+                return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, mime, new ByteArrayInputStream(full), fullLen));
             }
         }
-        out.flush();
+
+        boolean isRange = rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=");
+        long start = 0L;
+        long end = fileSize - 1L;
+        if (isRange) {
+            long[] bounds = parseByteRange(rangeHeader, fileSize);
+            if (bounds == null) {
+                NanoHTTPD.Response err = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.RANGE_NOT_SATISFIABLE, "text/plain", "");
+                err.addHeader("Content-Range", "bytes */" + fileSize);
+                return withCors(err);
+            }
+            start = bounds[0];
+            end = bounds[1];
+        }
+        long contentLen = end - start + 1L;
+
+        if (NanoHTTPD.Method.HEAD.equals(method)) {
+            NanoHTTPD.Response res = NanoHTTPD.newFixedLengthResponse(
+                    isRange ? NanoHTTPD.Response.Status.PARTIAL_CONTENT : NanoHTTPD.Response.Status.OK,
+                    mime,
+                    new ByteArrayInputStream(new byte[0]),
+                    contentLen
+            );
+            if (isRange) {
+                res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fileSize);
+            }
+            return withCors(res);
+        }
+
+        InputStream stream = openStreamAtOffset(cr, uri, start);
+        if (stream == null) {
+            return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
+        }
+        NanoHTTPD.Response res = NanoHTTPD.newFixedLengthResponse(
+                isRange ? NanoHTTPD.Response.Status.PARTIAL_CONTENT : NanoHTTPD.Response.Status.OK,
+                mime,
+                stream,
+                contentLen
+        );
+        if (isRange) {
+            res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fileSize);
+        }
+        return withCors(res);
     }
 
-    private void serveLocalCover(OutputStream out, String method, String id) throws IOException {
-        Uri uri = resolveAuthorizedAudioUri(id);
-        if (uri == null) {
-            sendCorsResponse(out, "404 Not Found", "text/plain", new byte[0]);
-            return;
+    private static long[] parseByteRange(String rangeHeader, long fileSize) {
+        if (rangeHeader == null || fileSize <= 0) return null;
+        String raw = rangeHeader.trim();
+        int eq = raw.indexOf('=');
+        if (eq < 0) return null;
+        String spec = raw.substring(eq + 1).trim();
+        int comma = spec.indexOf(',');
+        if (comma >= 0) spec = spec.substring(0, comma).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) return null;
+        String sPart = spec.substring(0, dash).trim();
+        String ePart = spec.substring(dash + 1).trim();
+        try {
+            long start;
+            long end;
+            if (sPart.isEmpty()) {
+                long suffix = Long.parseLong(ePart);
+                if (suffix <= 0) return null;
+                start = Math.max(0L, fileSize - suffix);
+                end = fileSize - 1L;
+            } else {
+                start = Long.parseLong(sPart);
+                end = ePart.isEmpty() ? (fileSize - 1L) : Math.min(fileSize - 1L, Long.parseLong(ePart));
+            }
+            if (start < 0 || start >= fileSize || end < start) {
+                return null;
+            }
+            return new long[]{ start, end };
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static NanoHTTPD.Response serveLocalCoverNano(String id) {
+        Context ctx = appContext;
+        Uri uri = resolveAuthorizedAudioUri(ctx, id);
+        if (uri == null || ctx == null) {
+            return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
         }
         byte[] art = null;
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
-            mmr.setDataSource(getContext(), uri);
+            mmr.setDataSource(ctx, uri);
             art = mmr.getEmbeddedPicture();
         } catch (Exception ignored) {
         } finally {
@@ -2334,7 +2909,7 @@ public class OfflineMusicPlugin extends Plugin {
 
         if (art == null && Build.VERSION.SDK_INT >= 29) {
             try {
-                Bitmap bmp = getContext().getContentResolver().loadThumbnail(uri, new Size(512, 512), null);
+                Bitmap bmp = ctx.getContentResolver().loadThumbnail(uri, new Size(512, 512), null);
                 if (bmp != null) {
                     ByteArrayOutputStream baos = new ByteArrayOutputStream();
                     bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos);
@@ -2345,25 +2920,23 @@ public class OfflineMusicPlugin extends Plugin {
         }
 
         if (art == null && id != null && id.startsWith("offline-ms-")) {
-            try {
-                try (Cursor ac = getContext().getContentResolver().query(
-                        uri,
-                        new String[]{ MediaStore.Audio.Media.ALBUM_ID },
-                        null, null, null)) {
-                    if (ac != null && ac.moveToFirst()) {
-                        long albumId = ac.getLong(0);
-                        if (albumId > 0) {
-                            Uri artUri = ContentUris.withAppendedId(
-                                    Uri.parse("content://media/external/audio/albumart"), albumId);
-                            try (InputStream ais = getContext().getContentResolver().openInputStream(artUri)) {
-                                if (ais != null) {
-                                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                                    byte[] buf = new byte[16384];
-                                    int n;
-                                    while ((n = ais.read(buf)) != -1) baos.write(buf, 0, n);
-                                    byte[] loaded = baos.toByteArray();
-                                    if (loaded.length > 0) art = loaded;
-                                }
+            try (Cursor ac = ctx.getContentResolver().query(
+                    uri,
+                    new String[]{ MediaStore.Audio.Media.ALBUM_ID },
+                    null, null, null)) {
+                if (ac != null && ac.moveToFirst()) {
+                    long albumId = ac.getLong(0);
+                    if (albumId > 0) {
+                        Uri artUri = ContentUris.withAppendedId(
+                                Uri.parse("content://media/external/audio/albumart"), albumId);
+                        try (InputStream ais = ctx.getContentResolver().openInputStream(artUri)) {
+                            if (ais != null) {
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                                byte[] buf = new byte[16384];
+                                int n;
+                                while ((n = ais.read(buf)) != -1) baos.write(buf, 0, n);
+                                byte[] loaded = baos.toByteArray();
+                                if (loaded.length > 0) art = loaded;
                             }
                         }
                     }
@@ -2372,50 +2945,10 @@ public class OfflineMusicPlugin extends Plugin {
         }
 
         if (art == null || art.length == 0) {
-            sendCorsResponse(out, "404 Not Found", "text/plain", new byte[0]);
-            return;
+            return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
         }
-        sendCorsResponse(out, "200 OK", "image/jpeg", "HEAD".equals(method) ? new byte[0] : art, art.length);
-    }
-
-    private void sendCorsResponse(OutputStream out, String status, String contentType, byte[] body) throws IOException {
-        sendCorsResponse(out, status, contentType, body, body.length);
-    }
-
-    private void sendCorsResponse(OutputStream out, String status, String contentType, byte[] body, int declaredLength) throws IOException {
-        String hdr = "HTTP/1.1 " + status + "\\r\\n"
-                + "Content-Type: " + contentType + "\\r\\n"
-                + "Content-Length: " + declaredLength + "\\r\\n"
-                + "Accept-Ranges: bytes\\r\\n"
-                + "Access-Control-Allow-Origin: *\\r\\n"
-                + "Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\\r\\n"
-                + "Access-Control-Allow-Headers: Content-Type, Range\\r\\n"
-                + "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\\r\\n"
-                + "Connection: close\\r\\n\\r\\n";
-        out.write(hdr.getBytes(StandardCharsets.US_ASCII));
-        if (body.length > 0) {
-            out.write(body);
-        }
-        out.flush();
-    }
-
-    private static String readAsciiLine(InputStream in) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        int prev = -1;
-        int b;
-        while ((b = in.read()) != -1) {
-            if (b == '\\n') {
-                byte[] raw = baos.toByteArray();
-                int len = raw.length;
-                if (len > 0 && raw[len - 1] == '\\r') len--;
-                return new String(raw, 0, len, StandardCharsets.US_ASCII);
-            }
-            baos.write(b);
-            prev = b;
-            if (baos.size() > 8192) break;
-        }
-        if (baos.size() == 0 && prev == -1) return null;
-        return baos.toString(StandardCharsets.US_ASCII.name());
+        return withCors(NanoHTTPD.newFixedLengthResponse(
+                NanoHTTPD.Response.Status.OK, "image/jpeg", new ByteArrayInputStream(art), art.length));
     }
 
     private static byte[] readExactBytes(InputStream in, int length) throws IOException {
@@ -2431,25 +2964,53 @@ public class OfflineMusicPlugin extends Plugin {
         System.arraycopy(buf, 0, trimmed, 0, offset);
         return trimmed;
     }
+}
+`;
 
-    private static Map<String, String> parseQuery(String query) {
-        Map<String, String> map = new HashMap<>();
-        if (query == null || query.isEmpty()) return map;
-        for (String pair : query.split("&")) {
-            int idx = pair.indexOf('=');
-            try {
-                if (idx >= 0) {
-                    String k = URLDecoder.decode(pair.substring(0, idx), "UTF-8");
-                    String v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8");
-                    map.put(k, v);
-                } else {
-                    map.put(URLDecoder.decode(pair, "UTF-8"), "");
-                }
-            } catch (Exception ignored) {}
-        }
-        return map;
+const CAST_OPTIONS_PROVIDER_JAVA = `package com.tnhac.player;
+
+import android.content.Context;
+
+import com.google.android.gms.cast.CastMediaControlIntent;
+import com.google.android.gms.cast.framework.CastOptions;
+import com.google.android.gms.cast.framework.OptionsProvider;
+import com.google.android.gms.cast.framework.SessionProvider;
+import com.google.android.gms.cast.framework.media.CastMediaOptions;
+import com.google.android.gms.cast.framework.media.NotificationOptions;
+
+import java.util.List;
+
+public class CastOptionsProvider implements OptionsProvider {
+    @Override
+    public CastOptions getCastOptions(Context context) {
+        NotificationOptions notificationOptions = new NotificationOptions.Builder()
+                .setTargetActivityClassName(MainActivity.class.getName())
+                .build();
+        CastMediaOptions mediaOptions = new CastMediaOptions.Builder()
+                .setNotificationOptions(notificationOptions)
+                .build();
+        return new CastOptions.Builder()
+                .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+                .setCastMediaOptions(mediaOptions)
+                .setStopReceiverApplicationWhenEndingSession(true)
+                .build();
+    }
+
+    @Override
+    public List<SessionProvider> getAdditionalSessionProviders(Context context) {
+        return null;
     }
 }
+`;
+
+const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
 `;
 
 const MUSIC_PLAYBACK_SERVICE_JAVA = `package com.tnhac.player;
@@ -2486,8 +3047,11 @@ public class MusicPlaybackService extends Service {
     private WifiManager.WifiLock wifiLock;
 
     private static volatile boolean serviceRunning = false;
+    private static volatile boolean keepAliveFlag = false;
     private boolean isForeground = false;
     private boolean currentPlaying = false;
+    private boolean currentKeepServerAlive = false;
+    private boolean currentCasting = false;
     private String currentTitle = "TNhac";
     private String currentArtist = "Trình phát nhạc";
     private String currentAlbum = "TNhac";
@@ -2496,6 +3060,10 @@ public class MusicPlaybackService extends Service {
 
     public static boolean isRunning() {
         return serviceRunning;
+    }
+
+    public static boolean shouldKeepServerAlive() {
+        return serviceRunning && keepAliveFlag;
     }
 
     @Override
@@ -2536,10 +3104,14 @@ public class MusicPlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
-            return START_NOT_STICKY;
+            return keepAliveFlag ? START_STICKY : START_NOT_STICKY;
         }
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            keepAliveFlag = false;
+            currentPlaying = false;
+            currentKeepServerAlive = false;
+            currentCasting = false;
             releaseLocks();
             stopForegroundCompat(true);
             isForeground = false;
@@ -2564,6 +3136,10 @@ public class MusicPlaybackService extends Service {
         }
 
         currentPlaying = intent.getBooleanExtra("playing", false);
+        currentKeepServerAlive = intent.getBooleanExtra("keepServerAlive", false);
+        currentCasting = intent.getBooleanExtra("casting", false);
+        keepAliveFlag = currentPlaying || currentKeepServerAlive || currentCasting;
+
         String t = intent.getStringExtra("title");
         String a = intent.getStringExtra("artist");
         String al = intent.getStringExtra("album");
@@ -2576,7 +3152,7 @@ public class MusicPlaybackService extends Service {
         updateMediaSession();
         Notification notification = buildNotification();
 
-        if (currentPlaying) {
+        if (currentPlaying || currentKeepServerAlive || currentCasting) {
             acquireLocks();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -2600,15 +3176,18 @@ public class MusicPlaybackService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        releaseLocks();
-        stopForegroundCompat(true);
-        stopSelf();
+        if (!keepAliveFlag) {
+            releaseLocks();
+            stopForegroundCompat(true);
+            stopSelf();
+        }
         super.onTaskRemoved(rootIntent);
     }
 
     @Override
     public void onDestroy() {
         serviceRunning = false;
+        keepAliveFlag = false;
         releaseLocks();
         if (mediaSession != null) {
             mediaSession.setActive(false);
@@ -2638,7 +3217,7 @@ public class MusicPlaybackService extends Service {
                     "Phát nhạc nền TNhac",
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Giữ nhạc phát liên tục khi tắt màn hình hoặc chuyển ứng dụng");
+            channel.setDescription("Giữ nhạc & máy chủ HTTP phát Chromecast liên tục khi chạy nền");
             channel.setShowBadge(false);
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
@@ -2667,9 +3246,9 @@ public class MusicPlaybackService extends Service {
         PlaybackState state = new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(
-                        currentPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                        (currentPlaying || currentCasting) ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
                         currentPositionMs,
-                        currentPlaying ? 1.0f : 0.0f
+                        (currentPlaying || currentCasting) ? 1.0f : 0.0f
                 )
                 .build();
         mediaSession.setPlaybackState(state);
@@ -2701,10 +3280,11 @@ public class MusicPlaybackService extends Service {
                 makeActionPendingIntent(ACTION_PREV, 1)
         ).build();
 
+        boolean activePlay = currentPlaying || currentCasting;
         Notification.Action playPauseAction = new Notification.Action.Builder(
-                currentPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                currentPlaying ? "Tạm dừng" : "Phát tiếp",
-                makeActionPendingIntent(currentPlaying ? ACTION_PAUSE : ACTION_PLAY, 2)
+                activePlay ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                activePlay ? "Tạm dừng" : "Phát tiếp",
+                makeActionPendingIntent(activePlay ? ACTION_PAUSE : ACTION_PLAY, 2)
         ).build();
 
         Notification.Action nextAction = new Notification.Action.Builder(
@@ -2713,6 +3293,14 @@ public class MusicPlaybackService extends Service {
                 makeActionPendingIntent(ACTION_NEXT, 3)
         ).build();
 
+        String sub = currentCasting
+                ? "Đang phát Chromecast · Giữ máy chủ chạy nền"
+                : currentPlaying
+                    ? "Đang phát nền"
+                    : currentKeepServerAlive
+                        ? "Máy chủ TNhac đang chạy nền"
+                        : "Đã tạm dừng";
+
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
@@ -2720,9 +3308,9 @@ public class MusicPlaybackService extends Service {
         builder.setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle(currentTitle)
                 .setContentText(currentArtist)
-                .setSubText(currentPlaying ? "Đang phát nền" : "Đã tạm dừng")
+                .setSubText(sub)
                 .setContentIntent(contentIntent)
-                .setOngoing(currentPlaying)
+                .setOngoing(activePlay || currentKeepServerAlive)
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(prevAction)
@@ -2850,6 +3438,17 @@ function patchAndroidManifest(manifestPath) {
     xml = xml.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
   }
 
+  if (!xml.includes('android:networkSecurityConfig')) {
+    xml = xml.replace('<application', '<application\n        android:networkSecurityConfig="@xml/network_security_config"');
+  }
+
+  if (!xml.includes('OPTIONS_PROVIDER_CLASS_NAME')) {
+    xml = xml.replace(
+      '</application>',
+      `    <meta-data\n            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"\n            android:value="com.tnhac.player.CastOptionsProvider" />\n    </application>`
+    );
+  }
+
   if (!xml.includes('MusicPlaybackService')) {
     xml = xml.replace(
       '</application>',
@@ -2871,8 +3470,13 @@ function main() {
 
   fs.mkdirSync(javaPackagePath, { recursive: true });
   fs.writeFileSync(path.join(javaPackagePath, 'OfflineMusicPlugin.java'), OFFLINE_MUSIC_PLUGIN_JAVA, 'utf8');
+  fs.writeFileSync(path.join(javaPackagePath, 'CastOptionsProvider.java'), CAST_OPTIONS_PROVIDER_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MusicPlaybackService.java'), MUSIC_PLAYBACK_SERVICE_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MainActivity.java'), MAIN_ACTIVITY_JAVA, 'utf8');
+
+  const xmlResDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+  fs.mkdirSync(xmlResDir, { recursive: true });
+  fs.writeFileSync(path.join(xmlResDir, 'network_security_config.xml'), NETWORK_SECURITY_CONFIG_XML, 'utf8');
 
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
   patchAndroidManifest(manifestPath);
@@ -2880,11 +3484,17 @@ function main() {
   const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
   if (fs.existsSync(appBuildGradlePath)) {
     let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
-    if (!gradle.includes('androidx.documentfile:documentfile')) {
-      gradle = gradle.replace(
-        'dependencies {',
-        'dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"'
-      );
+    const depsToAdd = [
+      'implementation "androidx.documentfile:documentfile:1.0.1"',
+      'implementation "org.nanohttpd:nanohttpd:2.3.1"',
+      'implementation "com.google.android.gms:play-services-cast-framework:22.0.0"',
+      'implementation "androidx.mediarouter:mediarouter:1.7.0"',
+    ];
+    for (const dep of depsToAdd) {
+      const artifactKey = dep.split('"')[1]?.split(':').slice(0, 2).join(':');
+      if (artifactKey && !gradle.includes(artifactKey)) {
+        gradle = gradle.replace('dependencies {', `dependencies {\n    ${dep}`);
+      }
     }
 
     const rawVersionCode = Number.parseInt(process.env.APK_VERSION_CODE || '1', 10);
@@ -2938,8 +3548,11 @@ function main() {
     let proguard = fs.readFileSync(proguardPath, 'utf8');
     if (!proguard.includes('com.tnhac.player')) {
       proguard += '\n-keep class com.tnhac.player.** { *; }\n';
-      fs.writeFileSync(proguardPath, proguard, 'utf8');
     }
+    if (!proguard.includes('CastOptionsProvider')) {
+      proguard += '-keep class com.tnhac.player.CastOptionsProvider { *; }\n';
+    }
+    fs.writeFileSync(proguardPath, proguard, 'utf8');
   }
 
   console.log('[prepare-android] Android project prepared successfully.');
