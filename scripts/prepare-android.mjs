@@ -186,7 +186,9 @@ public class OfflineMusicPlugin extends Plugin {
     private volatile JSONObject pendingCastPayload;
     private volatile PluginCall pendingCastCall;
     private Runnable pendingCastTimeoutRunnable;
-    private volatile long lastFinishedMediaSessionId = -1L;
+    private final AtomicLong castTrackSeq = new AtomicLong(0);
+    private volatile long lastFinishedCastSeq = -1L;
+    private volatile boolean castTrackActiveObserved = false;
 
     private final SessionManagerListener<CastSession> castSessionManagerListener = new SessionManagerListener<CastSession>() {
         @Override
@@ -1913,11 +1915,19 @@ public class OfflineMusicPlugin extends Plugin {
                 String stateStr = mapCastState(playerState);
                 String idleStr = mapCastIdleReason(idleReason);
 
+                if (playerState == MediaStatus.PLAYER_STATE_PLAYING
+                        || playerState == MediaStatus.PLAYER_STATE_BUFFERING
+                        || playerState == MediaStatus.PLAYER_STATE_LOADING
+                        || playerState == MediaStatus.PLAYER_STATE_PAUSED) {
+                    castTrackActiveObserved = true;
+                }
+
                 if (playerState == MediaStatus.PLAYER_STATE_IDLE
                         && idleReason == MediaStatus.IDLE_REASON_FINISHED) {
-                    long mSid = status.getMediaSessionId();
-                    if (mSid != lastFinishedMediaSessionId) {
-                        lastFinishedMediaSessionId = mSid;
+                    long seq = castTrackSeq.get();
+                    if (seq > 0 && castTrackActiveObserved && seq != lastFinishedCastSeq) {
+                        lastFinishedCastSeq = seq;
+                        castTrackActiveObserved = false;
                         emitCastStatusEvent(session, stateStr, "finished");
                     }
                     return;
@@ -1962,7 +1972,7 @@ public class OfflineMusicPlugin extends Plugin {
     private static String mapCastIdleReason(int idleReason) {
         switch (idleReason) {
             case MediaStatus.IDLE_REASON_FINISHED: return "finished";
-            case MediaStatus.IDLE_REASON_CANCELLED: return "cancelled";
+            case MediaStatus.IDLE_REASON_CANCELED: return "cancelled";
             case MediaStatus.IDLE_REASON_INTERRUPTED: return "interrupted";
             case MediaStatus.IDLE_REASON_ERROR: return "error";
             default: return "none";
@@ -2023,8 +2033,8 @@ public class OfflineMusicPlugin extends Plugin {
             if (ms != null) {
                 if (stateStr == null) stateStr = mapCastState(ms.getPlayerState());
                 if ("none".equals(reasonStr)) reasonStr = mapCastIdleReason(ms.getIdleReason());
-                ret.put("mediaSessionId", ms.getMediaSessionId());
             }
+            ret.put("mediaSessionId", castTrackSeq.get());
             ret.put("state", stateStr != null ? stateStr : "idle");
             ret.put("idleReason", reasonStr);
             ret.put("positionSec", Math.max(0.0, rmc.getApproximateStreamPosition() / 1000.0));
@@ -2260,7 +2270,8 @@ public class OfflineMusicPlugin extends Plugin {
                 .setCurrentTime((long) Math.max(0.0, startTimeSec * 1000.0))
                 .build();
 
-        lastFinishedMediaSessionId = -1L;
+        castTrackActiveObserved = false;
+        castTrackSeq.incrementAndGet();
         updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
 
         rmc.load(loadReq).setResultCallback(result -> {
