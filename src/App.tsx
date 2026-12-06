@@ -40,13 +40,7 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
-import {
-  KnittedPlayerWidget,
-  KnittedYarnBallIcon,
-  resolveWidgetWidth,
-  WIDGET_SIZE_WIDTHS,
-  type WidgetSizePreset,
-} from './components/KnittedPlayerWidget';
+import { KnittedPlayerWidget } from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
@@ -114,6 +108,7 @@ import {
   addNativeMediaControlListener,
   addNativeVolumeChangeListener,
   clearOfflineIdb,
+  consumeNativePendingWidgetAction,
   filesToOfflineTracks,
   getNativeSystemVolume,
   getOfflineTrackBlob,
@@ -152,6 +147,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
 const FAVORITES_STORAGE_KEY = 'ttpod_white_favorites_v1';
 const TRACK_META_OVERRIDES_STORAGE_KEY = 'tnhac_track_meta_overrides_v1';
+const LAST_TRACK_ID_STORAGE_KEY = 'tnhac_last_track_id_v1';
 
 interface TrackMetaOverride {
   title?: string;
@@ -400,7 +396,13 @@ export default function App() {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   // Playback state
-  const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
+  const [currentTrackId, setCurrentTrackId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_TRACK_ID_STORAGE_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -426,7 +428,6 @@ export default function App() {
   eqPresetRef.current = eqPreset;
   const [openToolbarMenu, setOpenToolbarMenu] = useState<'visualizer' | 'eq' | 'trackMore' | null>(null);
   const [trackEditMode, setTrackEditMode] = useState<'tag' | 'cover' | null>(null);
-  const [floatingWidgetOpen, setFloatingWidgetOpen] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [lyricsSearchState, setLyricsSearchState] = useState<VisualizerLyricsSearchState>({
     searching: false,
@@ -511,6 +512,18 @@ export default function App() {
     const extras = remoteTracks.filter((rt) => !ids.has(rt.id));
     return [...base, ...extras];
   }, [tracks, offlineTracks, remoteTracks]);
+  const allTracksRef = useRef<Track[]>(allTracks);
+  allTracksRef.current = allTracks;
+  const pendingWidgetActionRef = useRef<'play' | 'next' | 'prev' | null>(null);
+
+  useEffect(() => {
+    if (!currentTrackId) return;
+    try {
+      localStorage.setItem(LAST_TRACK_ID_STORAGE_KEY, currentTrackId);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [currentTrackId]);
 
   // Persist appearance preferences
   useEffect(() => {
@@ -1562,7 +1575,10 @@ export default function App() {
   }, [currentTrack, getActiveAudioEl, getTrackAudioUrl]);
 
   const togglePlayPause = useCallback(async () => {
-    if (chromecast.activeDevice && currentTrack) {
+    const targetTrack = currentTrack || allTracks[0] || null;
+    if (!targetTrack) return;
+
+    if (chromecast.activeDevice) {
       audioRef.current?.pause();
       plainAudioRef.current?.pause();
       if (chromecast.castStatus.state === 'playing' || (chromecast.castStatus.state !== 'paused' && isPlaying)) {
@@ -1572,22 +1588,81 @@ export default function App() {
         await chromecast.controlPlayback('resume');
         setIsPlaying(true);
       } else {
-        await chromecast.castTrack(chromecast.activeDevice, currentTrack, currentTime);
+        await chromecast.castTrack(chromecast.activeDevice, targetTrack, currentTime);
         setIsPlaying(true);
       }
       return;
     }
 
+    if (!currentTrack) {
+      await playTrack(targetTrack);
+      return;
+    }
+
     const audioEl = getActiveAudioEl();
-    if (!audioEl || !currentTrack) return;
+    if (!audioEl) return;
     setAudioError('');
-    if (!useCorsFallbackRef.current) ensureAudioGraph();
 
     if (audioEl.paused) {
       setTrackEnded(false);
-      const streamUrl = await resolvePlayableStreamUrl(currentTrack);
+      const resumeTime = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+      const streamUrl = await resolvePlayableStreamUrl(targetTrack);
+
+      if (!useCorsFallbackRef.current) {
+        ensureAudioGraph();
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          await Promise.race([
+            audioCtxRef.current.resume().catch(() => {}),
+            new Promise<void>((r) => window.setTimeout(r, 140)),
+          ]);
+          const postResume = audioCtxRef.current?.state as AudioContextState | undefined;
+          if (
+            typeof document !== 'undefined' &&
+            document.hidden &&
+            postResume &&
+            postResume !== 'running' &&
+            plainAudioRef.current &&
+            streamUrl
+          ) {
+            setUseCorsFallback(true);
+            useCorsFallbackRef.current = true;
+            const plainEl = plainAudioRef.current;
+            plainEl.preload = 'auto';
+            plainEl.volume = isCapacitorNative() ? 1 : volume;
+            plainEl.muted = muted;
+            plainEl.dataset.trackId = targetTrack.id;
+            if (plainEl.src !== streamUrl && !plainEl.src.endsWith(streamUrl)) {
+              plainEl.src = streamUrl;
+            }
+            if (resumeTime > 0) {
+              try {
+                plainEl.currentTime = resumeTime;
+              } catch {
+                // Ignore seek before metadata
+              }
+            }
+            plainEl
+              .play()
+              .then(() => {
+                setIsPlaying(true);
+                if (sync.connected && !suppressingSyncBroadcastRef.current) {
+                  sync.broadcastCommand('play', {
+                    track: targetTrack,
+                    currentTime: plainEl.currentTime,
+                    isPlaying: true,
+                  });
+                }
+              })
+              .catch(() => {
+                diagnoseFailureRef.current(plainEl, true, targetTrack);
+              });
+            return;
+          }
+        }
+      }
+
       audioEl.preload = 'auto';
-      audioEl.dataset.trackId = currentTrack.id;
+      audioEl.dataset.trackId = targetTrack.id;
       if (streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
         audioEl.src = streamUrl;
       }
@@ -1597,27 +1672,40 @@ export default function App() {
           setIsPlaying(true);
           if (sync.connected && !suppressingSyncBroadcastRef.current) {
             sync.broadcastCommand('play', {
-              track: currentTrack,
+              track: targetTrack,
               currentTime: audioEl.currentTime,
               isPlaying: true,
             });
           }
         })
         .catch(() => {
-          diagnoseFailureRef.current(audioEl, useCorsFallbackRef.current, currentTrack);
+          diagnoseFailureRef.current(audioEl, useCorsFallbackRef.current, targetTrack);
         });
     } else {
       audioEl.pause();
       setIsPlaying(false);
       if (sync.connected && !suppressingSyncBroadcastRef.current) {
         sync.broadcastCommand('pause', {
-          track: currentTrack,
+          track: targetTrack,
           currentTime: audioEl.currentTime,
           isPlaying: false,
         });
       }
     }
-  }, [chromecast, currentTime, currentTrack, ensureAudioGraph, getActiveAudioEl, isPlaying, resolvePlayableStreamUrl, sync]);
+  }, [
+    allTracks,
+    chromecast,
+    currentTime,
+    currentTrack,
+    ensureAudioGraph,
+    getActiveAudioEl,
+    isPlaying,
+    muted,
+    playTrack,
+    resolvePlayableStreamUrl,
+    sync,
+    volume,
+  ]);
 
   const handleNext = useCallback(() => {
     if (allTracks.length === 0) return;
@@ -1886,16 +1974,32 @@ export default function App() {
       });
     }
 
+    const runWidgetActionNowOrQueue = (act: 'play' | 'next' | 'prev') => {
+      if (allTracksRef.current.length === 0) {
+        pendingWidgetActionRef.current = act;
+        return;
+      }
+      if (act === 'play') {
+        if (!isPlayingRef.current) {
+          void togglePlayPauseRef.current();
+        }
+      } else if (act === 'next') {
+        handleNextRef.current();
+      } else if (act === 'prev') {
+        handlePrevRef.current();
+      }
+    };
+
     let cleanupNative = () => {};
     addNativeMediaControlListener((action, seekSec) => {
       if (action === 'play') {
-        if (!isPlayingRef.current) togglePlayPauseRef.current();
+        runWidgetActionNowOrQueue('play');
       } else if (action === 'pause') {
-        if (isPlayingRef.current) togglePlayPauseRef.current();
+        if (isPlayingRef.current) void togglePlayPauseRef.current();
       } else if (action === 'next') {
-        handleNextRef.current();
+        runWidgetActionNowOrQueue('next');
       } else if (action === 'prev') {
-        handlePrevRef.current();
+        runWidgetActionNowOrQueue('prev');
       } else if (action === 'seek' && typeof seekSec === 'number') {
         handleSeekRef.current(seekSec);
       }
@@ -1903,10 +2007,47 @@ export default function App() {
       cleanupNative = fn;
     });
 
+    const checkPendingWidgetAction = () => {
+      if (!isCapacitorNative()) return;
+      void consumeNativePendingWidgetAction().then((pending) => {
+        if (pending) {
+          runWidgetActionNowOrQueue(pending);
+        }
+      });
+    };
+
+    checkPendingWidgetAction();
+    const handleVisibilityCheck = () => {
+      if (!document.hidden) {
+        checkPendingWidgetAction();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityCheck);
+
     return () => {
       cleanupNative();
+      document.removeEventListener('visibilitychange', handleVisibilityCheck);
     };
   }, [getActiveAudioEl]);
+
+  // Execute queued home-screen widget action once initial tracks hydrate
+  useEffect(() => {
+    if (allTracks.length === 0 || !pendingWidgetActionRef.current) return;
+    const act = pendingWidgetActionRef.current;
+    pendingWidgetActionRef.current = null;
+    const timer = window.setTimeout(() => {
+      if (act === 'play') {
+        if (!isPlayingRef.current) {
+          void togglePlayPauseRef.current();
+        }
+      } else if (act === 'next') {
+        handleNextRef.current();
+      } else if (act === 'prev') {
+        handlePrevRef.current();
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [allTracks.length]);
 
   const toggleFavorite = useCallback((trackId: string) => {
     setFavorites((prev) =>
@@ -2817,22 +2958,7 @@ export default function App() {
                       </div>
                     )}
 
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setFloatingWidgetOpen((prev) => !prev)}
-                        aria-pressed={floatingWidgetOpen}
-                        aria-label={floatingWidgetOpen ? 'Ẩn widget đan len' : 'Mở widget đan len cute'}
-                        title="Widget đan len cute"
-                        className={`w-8 h-8 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center transition-colors ${
-                          floatingWidgetOpen
-                            ? 'border-[#C7A074] bg-[#FAF3E6] shadow-xs'
-                            : 'border-[#E6D4BC] bg-[#FAF3E6]/75 hover:bg-[#FAF3E6]'
-                        }`}
-                      >
-                        <KnittedYarnBallIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                      </button>
-                    </div>
+                    <div aria-hidden="true" />
                   </div>
 
                   {/* Progress Seekbar above Transport Row */}
@@ -3187,43 +3313,6 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Floating Draggable & Resizable 3D Glass Widget */}
-      {floatingWidgetOpen && (
-        <KnittedPlayerWidget
-          variant="floating"
-          track={currentTrack}
-          appearance={appearance}
-          isPlaying={isPlaying}
-          currentTime={currentTime}
-          duration={duration}
-          onTogglePlay={togglePlayPause}
-          onPrev={handlePrev}
-          onNext={handleNext}
-          onOpenPlayer={() => setActiveTab('player')}
-          onClose={() => setFloatingWidgetOpen(false)}
-          onResizeWidth={(nextWidth) =>
-            setAppearance((prev) => ({
-              ...prev,
-              widgetWidth: nextWidth,
-              widgetSize:
-                nextWidth <= 242 ? 'compact' : nextWidth <= 290 ? 'medium' : 'large',
-            }))
-          }
-          onCycleSize={() =>
-            setAppearance((prev) => {
-              const curW = resolveWidgetWidth(prev);
-              const nextPreset: WidgetSizePreset =
-                curW <= 240 ? 'medium' : curW <= 290 ? 'large' : 'compact';
-              return {
-                ...prev,
-                widgetSize: nextPreset,
-                widgetWidth: WIDGET_SIZE_WIDTHS[nextPreset],
-              };
-            })
-          }
-        />
-      )}
-
       {/* Cài đặt Drawer (lazy-loaded & mounted only when open) */}
       {settingsOpen && (
         <Suspense fallback={null}>
@@ -3243,8 +3332,6 @@ export default function App() {
             onTogglePlay={togglePlayPause}
             onPrev={handlePrev}
             onNext={handleNext}
-            floatingWidgetOpen={floatingWidgetOpen}
-            onToggleFloatingWidget={() => setFloatingWidgetOpen((prev) => !prev)}
           />
         </Suspense>
       )}

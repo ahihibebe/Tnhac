@@ -52,8 +52,6 @@ interface AppearanceDrawerProps {
   onTogglePlay?: () => void;
   onPrev?: () => void;
   onNext?: () => void;
-  floatingWidgetOpen?: boolean;
-  onToggleFloatingWidget?: () => void;
 }
 
 const WALLPAPER_PRESETS = [
@@ -202,8 +200,6 @@ export function AppearanceDrawer({
   onTogglePlay,
   onPrev,
   onNext,
-  floatingWidgetOpen = false,
-  onToggleFloatingWidget,
 }: AppearanceDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'utilities' | 'admin' | 'info'>('wallpaper');
   const [copiedInfoKey, setCopiedInfoKey] = useState<'fb' | 'bank' | null>(null);
@@ -1081,27 +1077,10 @@ export function AppearanceDrawer({
                   </button>
                 </div>
 
-                {onToggleFloatingWidget && (
-                  <button
-                    type="button"
-                    onClick={onToggleFloatingWidget}
-                    className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors ${
-                      floatingWidgetOpen
-                        ? 'border-sky-600 bg-sky-50 text-sky-700'
-                        : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-                    }`}
-                  >
-                    <KnittedYarnBallIcon className="w-4 h-4 shrink-0" />
-                    <span>
-                      {floatingWidgetOpen ? 'Ẩn widget nổi kính 3D' : 'Bật widget nổi kính 3D'}
-                    </span>
-                  </button>
-                )}
-
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Trên widget nổi, có thể kéo góc dưới phải hoặc bấm nút thu gọn để chỉnh kích thước trực tiếp. Trên Android APK, giữ màn hình chính → Widget → chọn{' '}
-                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Đan len cute</span>{' '}
-                  và kéo viền để thu gọn.
+                  Widget kính 3D là tiện ích nền trong suốt hiển thị trực tiếp trên màn hình chính Android (giữ màn hình chính → Widget → chọn{' '}
+                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Đan len cute</span>
+                  , kéo viền để thu gọn). Bấm nút Phát ngay trên widget sẽ tự động phát nhạc luôn.
                 </p>
               </section>
 

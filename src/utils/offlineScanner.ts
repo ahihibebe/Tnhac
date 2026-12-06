@@ -136,6 +136,7 @@ interface NativeOfflineMusicPlugin {
   }): Promise<{ ok: boolean }>;
   getSystemVolume?(): Promise<SystemVolumeInfo>;
   setSystemVolume?(opts: { volume: number; showUi?: boolean }): Promise<SystemVolumeInfo>;
+  consumePendingWidgetAction?(): Promise<{ action?: string; ts?: number }>;
   scanOfflineMusic(): Promise<{
     tracks: NativeTrackRaw[];
     folderName: string;
@@ -1758,6 +1759,21 @@ export async function addNativeMediaControlListener(
     };
   } catch {
     return () => {};
+  }
+}
+
+export async function consumeNativePendingWidgetAction(): Promise<'play' | 'next' | 'prev' | null> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.consumePendingWidgetAction) return null;
+  try {
+    const res = await plugin.consumePendingWidgetAction();
+    const act = res?.action;
+    if (act === 'play' || act === 'next' || act === 'prev') {
+      return act;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

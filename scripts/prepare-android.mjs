@@ -174,6 +174,7 @@ public class OfflineMusicPlugin extends Plugin {
     private Object audioDeviceCallback;
     private ContentObserver systemVolumeObserver;
     private static volatile WeakReference<OfflineMusicPlugin> activeInstance = new WeakReference<>(null);
+    private static volatile boolean appInForeground = false;
 
     // Google Cast / Chromecast state
     private CastContext castContext;
@@ -293,13 +294,28 @@ public class OfflineMusicPlugin extends Plugin {
         super.load();
         appContext = getContext().getApplicationContext();
         activeInstance = new WeakReference<>(this);
+        appInForeground = true;
         startLocalHttpServer();
         registerSystemVolumeListeners();
         mainHandler.post(this::initCastQuietly);
     }
 
     @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        activeInstance = new WeakReference<>(this);
+        appInForeground = true;
+    }
+
+    @Override
+    protected void handleOnPause() {
+        appInForeground = false;
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        appInForeground = false;
         OfflineMusicPlugin cur = activeInstance.get();
         if (cur == this) {
             activeInstance = new WeakReference<>(null);
@@ -792,6 +808,10 @@ public class OfflineMusicPlugin extends Plugin {
         return activeInstance.get() != null;
     }
 
+    public static boolean isAppInForeground() {
+        return appInForeground && activeInstance.get() != null;
+    }
+
     public static void dispatchMediaAction(String action, long seekMs) {
         OfflineMusicPlugin plugin = activeInstance.get();
         if (plugin == null) return;
@@ -800,7 +820,25 @@ public class OfflineMusicPlugin extends Plugin {
         if (seekMs >= 0) {
             data.put("seekSec", seekMs / 1000.0);
         }
-        plugin.notifyListeners("mediaControlAction", data);
+        plugin.mainHandler.post(() -> plugin.notifyListeners("mediaControlAction", data));
+    }
+
+    @PluginMethod
+    public void consumePendingWidgetAction(PluginCall call) {
+        String action = "";
+        long ts = 0L;
+        try {
+            Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
+            String[] result = TnhacKnittedWidgetProvider.consumePendingAction(ctx);
+            if (result != null && result.length >= 2) {
+                action = result[0] != null ? result[0] : "";
+                ts = Long.parseLong(result[1] != null ? result[1] : "0");
+            }
+        } catch (Exception ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("action", action);
+        ret.put("ts", ts);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -3770,6 +3808,44 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
     private static final String KEY_TITLE = "title";
     private static final String KEY_ARTIST = "artist";
     private static final String KEY_PLAYING = "playing";
+    private static final String KEY_PENDING_ACTION = "pending_action";
+    private static final String KEY_PENDING_TIME = "pending_time";
+    private static final long PENDING_ACTION_TTL_MS = 25000L;
+
+    public static void savePendingAction(Context ctx, String action) {
+        if (ctx == null || action == null || action.isEmpty()) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                    .putString(KEY_PENDING_ACTION, action)
+                    .putLong(KEY_PENDING_TIME, System.currentTimeMillis())
+                    .commit();
+        } catch (Exception ignored) {}
+    }
+
+    public static void clearPendingAction(Context ctx) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().remove(KEY_PENDING_ACTION).remove(KEY_PENDING_TIME).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static String[] consumePendingAction(Context ctx) {
+        if (ctx == null) return new String[] { "", "0" };
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String action = prefs.getString(KEY_PENDING_ACTION, "");
+            long ts = prefs.getLong(KEY_PENDING_TIME, 0L);
+            if (action != null && !action.isEmpty()) {
+                prefs.edit().remove(KEY_PENDING_ACTION).remove(KEY_PENDING_TIME).apply();
+                if (ts > 0L && (System.currentTimeMillis() - ts) <= PENDING_ACTION_TTL_MS) {
+                    return new String[] { action, String.valueOf(ts) };
+                }
+            }
+        } catch (Exception ignored) {}
+        return new String[] { "", "0" };
+    }
 
     public static void saveAndUpdateWidgets(Context ctx, String title, String artist, boolean playing) {
         if (ctx == null) return;
@@ -3797,7 +3873,8 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
         String artist = prefs.getString(KEY_ARTIST, "Chạm để mở trình phát");
-        boolean playing = prefs.getBoolean(KEY_PLAYING, false);
+        boolean playing = prefs.getBoolean(KEY_PLAYING, false)
+                && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
         for (int appWidgetId : appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing);
         }
@@ -3809,7 +3886,8 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
         String artist = prefs.getString(KEY_ARTIST, "Chạm để mở trình phát");
-        boolean playing = prefs.getBoolean(KEY_PLAYING, false);
+        boolean playing = prefs.getBoolean(KEY_PLAYING, false)
+                && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
         updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing);
     }
 
@@ -3818,27 +3896,39 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         super.onReceive(context, intent);
         if (intent == null) return;
         String action = intent.getAction();
+        boolean canDispatchInBackground = OfflineMusicPlugin.isPluginAlive()
+                && (OfflineMusicPlugin.isAppInForeground() || MusicPlaybackService.isRunning());
+
         if (ACTION_WIDGET_PLAY_PAUSE.equals(action)) {
             SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            boolean wasPlaying = prefs.getBoolean(KEY_PLAYING, false);
+            boolean alivePlaying = prefs.getBoolean(KEY_PLAYING, false)
+                    && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
             String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
             String artist = prefs.getString(KEY_ARTIST, "Đan len cute");
-            if (OfflineMusicPlugin.isPluginAlive()) {
-                OfflineMusicPlugin.dispatchMediaAction(wasPlaying ? "pause" : "play", -1L);
-                saveAndUpdateWidgets(context, title, artist, !wasPlaying);
+            String targetAction = alivePlaying ? "pause" : "play";
+            if (canDispatchInBackground) {
+                clearPendingAction(context);
+                OfflineMusicPlugin.dispatchMediaAction(targetAction, -1L);
+                saveAndUpdateWidgets(context, title, artist, !alivePlaying);
             } else {
+                savePendingAction(context, "play");
+                saveAndUpdateWidgets(context, title, artist, true);
                 openApp(context);
             }
         } else if (ACTION_WIDGET_NEXT.equals(action)) {
-            if (OfflineMusicPlugin.isPluginAlive()) {
+            if (canDispatchInBackground) {
+                clearPendingAction(context);
                 OfflineMusicPlugin.dispatchMediaAction("next", -1L);
             } else {
+                savePendingAction(context, "next");
                 openApp(context);
             }
         } else if (ACTION_WIDGET_PREV.equals(action)) {
-            if (OfflineMusicPlugin.isPluginAlive()) {
+            if (canDispatchInBackground) {
+                clearPendingAction(context);
                 OfflineMusicPlugin.dispatchMediaAction("prev", -1L);
             } else {
+                savePendingAction(context, "prev");
                 openApp(context);
             }
         }
@@ -3925,30 +4015,32 @@ const WIDGET_KNITTED_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 const WIDGET_KNITTED_CARD_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 3D bottom-right glass depth edge -->
-    <item android:left="1.5dp" android:top="1.5dp">
+    <!-- 3D bottom-right glass depth bevel ring (transparent interior) -->
+    <item android:left="2dp" android:top="2dp">
         <shape android:shape="rectangle">
-            <solid android:color="#40475569" />
+            <solid android:color="#00000000" />
             <corners android:radius="24dp" />
+            <stroke android:width="2dp" android:color="#52334155" />
         </shape>
     </item>
-    <!-- 3D top-left specular glass bevel rim -->
+    <!-- 3D top-left specular glass bevel ring (transparent interior) -->
     <item android:right="1.5dp" android:bottom="1.5dp">
         <shape android:shape="rectangle">
-            <solid android:color="#D9FFFFFF" />
+            <solid android:color="#00000000" />
             <corners android:radius="24dp" />
+            <stroke android:width="1.5dp" android:color="#E6FFFFFF" />
         </shape>
     </item>
-    <!-- Transparent frosted glass core -->
+    <!-- Transparent 3D frosted glass core so launcher wallpaper shines through -->
     <item android:left="1.5dp" android:top="1.5dp" android:right="1.5dp" android:bottom="2dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:startColor="#55FFFFFF"
-                android:centerColor="#32FFFFFF"
-                android:endColor="#24E2E8F0" />
+                android:startColor="#48FFFFFF"
+                android:centerColor="#24FFFFFF"
+                android:endColor="#1AE2E8F0" />
             <corners android:radius="22.5dp" />
-            <stroke android:width="1dp" android:color="#BFFFFFFF" />
+            <stroke android:width="1dp" android:color="#A6FFFFFF" />
         </shape>
     </item>
 </layer-list>
@@ -3958,10 +4050,10 @@ const WIDGET_KNITTED_STITCH_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <gradient
         android:angle="315"
-        android:startColor="#30FFFFFF"
-        android:endColor="#14FFFFFF" />
+        android:startColor="#24FFFFFF"
+        android:endColor="#0DFFFFFF" />
     <corners android:radius="18dp" />
-    <stroke android:width="1dp" android:color="#80FFFFFF" />
+    <stroke android:width="1dp" android:color="#73FFFFFF" />
 </shape>
 `;
 
