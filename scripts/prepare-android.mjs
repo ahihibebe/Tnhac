@@ -3492,6 +3492,56 @@ function main() {
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
   patchAndroidManifest(manifestPath);
 
+  const installKnittedAppIcons = () => {
+    const srcIconsDir = path.join(rootDir, 'public', 'android-icons');
+    if (!fs.existsSync(srcIconsDir)) return;
+    const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+    const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
+    for (const d of densities) {
+      const dstDir = path.join(resDir, `mipmap-${d}`);
+      fs.mkdirSync(dstDir, { recursive: true });
+      const copies = [
+        [`ic_launcher_${d}.png`, 'ic_launcher.png'],
+        [`ic_launcher_round_${d}.png`, 'ic_launcher_round.png'],
+        [`ic_launcher_foreground_${d}.png`, 'ic_launcher_foreground.png'],
+      ];
+      for (const [srcName, dstName] of copies) {
+        const srcFile = path.join(srcIconsDir, srcName);
+        if (fs.existsSync(srcFile)) {
+          fs.copyFileSync(srcFile, path.join(dstDir, dstName));
+        }
+      }
+      // Remove any Capacitor default webp/xml launcher icons that could shadow our PNGs
+      for (const stale of ['ic_launcher.webp', 'ic_launcher_round.webp', 'ic_launcher_foreground.webp']) {
+        const stalePath = path.join(dstDir, stale);
+        if (fs.existsSync(stalePath)) fs.unlinkSync(stalePath);
+      }
+    }
+
+    for (const drawableSub of ['drawable', 'drawable-v24']) {
+      for (const vecFile of ['ic_launcher_foreground.xml', 'ic_launcher_background.xml']) {
+        const p = path.join(resDir, drawableSub, vecFile);
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+      }
+    }
+
+    const valuesDir = path.join(resDir, 'values');
+    fs.mkdirSync(valuesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(valuesDir, 'ic_launcher_background.xml'),
+      `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#F5EFE2</color>\n</resources>\n`,
+      'utf8'
+    );
+
+    const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+    fs.mkdirSync(anydpiDir, { recursive: true });
+    const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/ic_launcher_background" />\n    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n</adaptive-icon>\n`;
+    fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml, 'utf8');
+    fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml, 'utf8');
+  };
+
+  installKnittedAppIcons();
+
   const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
   if (fs.existsSync(appBuildGradlePath)) {
     let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');

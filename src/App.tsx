@@ -12,7 +12,6 @@ import {
   ListOrdered,
   Mic,
   MoreVertical,
-  Music2,
   Pause,
   Play,
   Repeat,
@@ -45,6 +44,7 @@ import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer, type VisualizerLyricsSearchState } from './components/TTPodVisualizer';
+import tnhacKnittedIcon from './assets/images/tnhac_knitted_icon_1796478106560.jpg';
 import type { LibrarySourceTab } from './components/LibraryPanel';
 import type { TrackMetadataSavePayload } from './components/TrackEditModal';
 
@@ -2219,16 +2219,21 @@ export default function App() {
           className="sticky top-0 z-30 border-b border-slate-200/80"
         >
           <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-14 sm:h-16 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-4">
-            {/* Brand with Music Icon */}
+            {/* Brand with Cute Knitted Yarn Icon after TNhac */}
             <button
               type="button"
               onClick={() => setActiveTab('player')}
               className="justify-self-start inline-flex items-center gap-2 text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-sky-700 transition-colors"
             >
-              <span className="w-8 h-8 rounded-xl bg-sky-50 border border-sky-200/80 text-sky-600 flex items-center justify-center shrink-0">
-                <Music2 className="w-4 h-4" />
-              </span>
               <span>TNhac</span>
+              <span className="w-8 h-8 rounded-full overflow-hidden bg-[#F5EFE2] border border-amber-200/80 shadow-xs flex items-center justify-center shrink-0">
+                <img
+                  src={tnhacKnittedIcon}
+                  alt="Biểu tượng đan len TNhac"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover scale-[1.08]"
+                />
+              </span>
             </button>
 
             {/* Mathematically Centered TApp-style Nav Menu */}
