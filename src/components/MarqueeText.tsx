@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react';
 
 interface MarqueeTextProps {
-  text: string;
+  text?: string;
+  lines?: string[];
+  alwaysScroll?: boolean;
   className?: string;
   center?: boolean;
 }
@@ -53,15 +55,28 @@ function observeVisibility(el: Element, cb: (visible: boolean) => void): () => v
 }
 
 export const MarqueeText = memo(function MarqueeText({
-  text,
+  text = '',
+  lines,
+  alwaysScroll = false,
   className = '',
   center = false,
 }: MarqueeTextProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLSpanElement | null>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [inView, setInView] = useState(true);
   const [durationSec, setDurationSec] = useState(12);
+  const [lineIndex, setLineIndex] = useState(0);
+
+  const normalizedLines = lines && lines.length > 0 ? lines : [text];
+  const isMultiLine = normalizedLines.length > 1;
+  const activeText = normalizedLines[lineIndex % normalizedLines.length] ?? text;
+  const linesSignature = normalizedLines.join('\n');
+
+  useEffect(() => {
+    setLineIndex(0);
+  }, [linesSignature]);
 
   useEffect(() => {
     const containerEl = containerRef.current;
@@ -76,11 +91,15 @@ export const MarqueeText = memo(function MarqueeText({
       if (!containerEl || !textEl) return;
       const available = containerEl.clientWidth;
       const needed = textEl.offsetWidth;
+      setContainerWidth(available);
       const overflow = available > 0 && needed > available + 2;
       setIsOverflowing(overflow);
-      if (overflow) {
-        const nextDuration = Math.max(8, Math.min(26, needed / 32));
-        setDurationSec(nextDuration);
+      if (isMultiLine) {
+        const totalTravel = Math.max(240, available + needed);
+        setDurationSec(Math.max(6.5, Math.min(20, totalTravel / 42)));
+      } else if (overflow || alwaysScroll) {
+        const effectiveSpan = Math.max(needed + 40, available + 40);
+        setDurationSec(Math.max(8, Math.min(26, effectiveSpan / 34)));
       }
     };
 
@@ -90,20 +109,49 @@ export const MarqueeText = memo(function MarqueeText({
       cancelAnimationFrame(raf);
       unsub();
     };
-  }, [text]);
+  }, [activeText, alwaysScroll, isMultiLine]);
 
-  if (!isOverflowing) {
+  if (isMultiLine) {
+    return (
+      <div
+        ref={containerRef}
+        className={`relative overflow-hidden whitespace-nowrap min-w-0 text-left ${className}`}
+        style={{
+          maskImage:
+            'linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%)',
+          WebkitMaskImage:
+            'linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%)',
+        }}
+      >
+        <span
+          key={`${lineIndex}-${activeText}`}
+          onAnimationEnd={() => setLineIndex((prev) => (prev + 1) % normalizedLines.length)}
+          className={`inline-block whitespace-nowrap pl-[100%] will-change-transform ${
+            inView ? 'animate-tnhac-ticker-sweep' : ''
+          }`}
+          style={{ animationDuration: `${durationSec}s` }}
+        >
+          <span ref={textRef}>{activeText}</span>
+        </span>
+      </div>
+    );
+  }
+
+  if (!alwaysScroll && !isOverflowing) {
     return (
       <div
         ref={containerRef}
         className={`overflow-hidden whitespace-nowrap min-w-0 ${center ? 'text-center' : ''} ${className}`}
       >
         <span ref={textRef} className="inline-block whitespace-nowrap">
-          {text}
+          {activeText}
         </span>
       </div>
     );
   }
+
+  const slotMinWidth =
+    alwaysScroll && !isOverflowing && containerWidth > 0 ? `${containerWidth + 32}px` : undefined;
 
   return (
     <div
@@ -122,11 +170,18 @@ export const MarqueeText = memo(function MarqueeText({
         }`}
         style={{ animationDuration: `${durationSec}s` }}
       >
-        <span className="inline-block whitespace-nowrap pr-10">
-          <span ref={textRef}>{text}</span>
+        <span
+          className="inline-block whitespace-nowrap pr-10"
+          style={slotMinWidth ? { minWidth: slotMinWidth } : undefined}
+        >
+          <span ref={textRef}>{activeText}</span>
         </span>
-        <span aria-hidden="true" className="inline-block whitespace-nowrap pr-10">
-          {text}
+        <span
+          aria-hidden="true"
+          className="inline-block whitespace-nowrap pr-10"
+          style={slotMinWidth ? { minWidth: slotMinWidth } : undefined}
+        >
+          {activeText}
         </span>
       </div>
     </div>

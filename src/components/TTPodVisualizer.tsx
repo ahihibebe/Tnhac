@@ -246,8 +246,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           const totalGap = gap * (barCount - 1);
           const barWidth = Math.max(4, (width - 16 - totalGap) / barCount);
           const startX = (width - (barWidth * barCount + totalGap)) / 2;
-          const baselineY = height - 22;
-          const maxBarHeight = Math.max(40, baselineY - 18);
+          const baselineY = height - 14;
+          const maxBarHeight = Math.max(48, baselineY - 12);
 
           ctx.strokeStyle = hasVisibleCover
             ? 'rgba(255, 255, 255, 0.35)'
@@ -312,8 +312,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             drawRoundedBar(ctx, x, Math.max(4, peakY), barWidth, 2.5, 1.25);
           }
         } else if (activeMode === 'wave') {
-          const midY = height * 0.52;
-          const ampScale = height * 0.34;
+          const midY = height * 0.54;
+          const ampScale = height * 0.42;
 
           let avgEnergy = 0;
           if (activeAnalyser && playing) {
@@ -621,13 +621,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   };
 
   return (
-    <div className="relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-xl">
+    <div className="relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-2xl">
       {audioBadge && mode !== 'lyrics' && (
-        <div
-          className={`pointer-events-none absolute z-20 flex flex-col items-end gap-1 ${
-            mode === 'cover' ? 'top-3.5 right-4' : 'top-2 right-2'
-          }`}
-        >
+        <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-1">
           {audioBadge.isHiRes ? (
             <span className="inline-flex items-center rounded-lg border border-green-400/80 bg-green-500 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-bold tracking-tight text-white shadow-xs whitespace-nowrap">
               Hires-Audio
@@ -675,24 +671,29 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         </div>
       )}
 
-      {/* Single persistent background cover layer (framed when mode === 'cover') */}
+      {/* Full-bleed background cover with uncropped full artwork & ambient backdrop */}
       <div
-        className={`pointer-events-none absolute overflow-hidden transition-all duration-150 ${
-          mode === 'cover'
-            ? 'inset-x-3 inset-y-2 rounded-2xl border border-white/70 bg-white/40 shadow-[0_18px_36px_-10px_rgba(15,23,42,0.48),0_8px_16px_-6px_rgba(2,132,199,0.28)]'
-            : 'inset-0 rounded-xl'
-        }`}
+        className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl transition-opacity duration-150 bg-slate-950/5"
         style={{ opacity: mode === 'lyrics' ? Math.max(0.35, coverOpacity) : coverOpacity }}
       >
         <TrackCoverImage
           track={track}
           coverUrl={coverUrl}
           appearance={appearance}
+          alt=""
+          defaultStyleEnabled={false}
+          className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55"
+        />
+        <TrackCoverImage
+          track={track}
+          coverUrl={coverUrl}
+          appearance={appearance}
           alt={trackTitle}
-          className="w-full h-full object-cover"
+          fit="contain"
+          className="relative w-full h-full object-contain"
         />
         {mode === 'bars' && (
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-900/40 to-slate-900/25" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-900/35 to-slate-900/20" />
         )}
         {mode === 'lyrics' && (
           <div className="absolute inset-0 bg-slate-950/72 backdrop-blur-[2px]" />
@@ -702,10 +703,10 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         )}
       </div>
 
-      {/* Persistent canvas keeps ResizeObserver & 2D context alive across mode switches */}
+      {/* Persistent canvas fills entire stage down to bottom edge */}
       <canvas
         ref={canvasRef}
-        className={`relative z-10 w-full h-full block transition-opacity duration-150 ${
+        className={`absolute inset-0 z-10 w-full h-full block transition-opacity duration-150 ${
           mode === 'cover' || mode === 'lyrics'
             ? 'opacity-0 pointer-events-none'
             : 'opacity-100'

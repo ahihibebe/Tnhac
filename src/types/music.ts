@@ -77,4 +77,6 @@ export interface AppearanceSettings {
   defaultCoverScale: number; // 50 to 400 (% pinch-zoom scale)
   defaultCoverOffsetX: number; // -60 to 60 (% horizontal pan offset)
   defaultCoverOffsetY: number; // -60 to 60 (% vertical pan offset)
+  marqueeTxtFileName?: string;
+  marqueeTxtLines?: string[];
 }

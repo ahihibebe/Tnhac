@@ -135,6 +135,8 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   defaultCoverScale: 100,
   defaultCoverOffsetX: 0,
   defaultCoverOffsetY: 0,
+  marqueeTxtFileName: '',
+  marqueeTxtLines: [],
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
@@ -286,6 +288,14 @@ function loadSavedAppearance(): AppearanceSettings {
         typeof parsed.defaultCoverOffsetX === 'number' ? parsed.defaultCoverOffsetX : 0,
       defaultCoverOffsetY:
         typeof parsed.defaultCoverOffsetY === 'number' ? parsed.defaultCoverOffsetY : 0,
+      marqueeTxtFileName:
+        typeof parsed.marqueeTxtFileName === 'string' ? parsed.marqueeTxtFileName : '',
+      marqueeTxtLines: Array.isArray(parsed.marqueeTxtLines)
+        ? parsed.marqueeTxtLines
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : [],
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -2082,6 +2092,24 @@ export default function App() {
     };
   }, [appearance.barOpacity, appearance.blurAmount]);
 
+  const headerTickerLines = useMemo<string[]>(() => {
+    if (chromecast.activeDevice?.name) {
+      return [`Đang kết nối ${chromecast.activeDevice.name}`];
+    }
+    if (sync.connected && sync.roomCode) {
+      return [`Đang nghe chung ${sync.roomCode}`];
+    }
+    if (appearance.marqueeTxtLines && appearance.marqueeTxtLines.length > 0) {
+      return appearance.marqueeTxtLines;
+    }
+    return ['Chúc các thầy nghe nhạc vui vẻ sinh đẻ nhiều'];
+  }, [
+    chromecast.activeDevice?.name,
+    sync.connected,
+    sync.roomCode,
+    appearance.marqueeTxtLines,
+  ]);
+
   const handleTracksUpdated = useCallback(
     (nextTracks: Track[], nextB2?: B2ConfigStatus) => {
       setTracks(nextTracks);
@@ -2218,25 +2246,35 @@ export default function App() {
           style={surfaceStyle}
           className="sticky top-0 z-30 border-b border-slate-200/80"
         >
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-14 sm:h-16 grid grid-cols-[auto_1fr] sm:grid-cols-[1fr_auto_1fr] items-center gap-4">
-            {/* Brand with Cute Knitted Yarn Icon after TNhac */}
-            <button
-              type="button"
-              onClick={() => setActiveTab('player')}
-              className="justify-self-start inline-flex items-center gap-2 text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-sky-700 transition-colors"
-            >
-              <span>TNhac</span>
-              <span className="w-8 h-8 rounded-full overflow-hidden bg-[#F5EFE2] border border-amber-200/80 shadow-xs flex items-center justify-center shrink-0">
-                <img
-                  src={tnhacKnittedIcon}
-                  alt="Biểu tượng đan len TNhac"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover scale-[1.08]"
-                />
-              </span>
-            </button>
+          <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
+            {/* Brand: Cute Knitted Yarn Icon BEFORE "Trình Phát TNhạc" + Scrolling Ticker */}
+            <div className="min-w-0 w-full flex items-center gap-2 sm:gap-2.5 justify-self-stretch">
+              <button
+                type="button"
+                onClick={() => setActiveTab('player')}
+                className="inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base lg:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-sky-700 transition-colors"
+              >
+                <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full overflow-hidden bg-[#F5EFE2] border border-amber-200/80 shadow-xs flex items-center justify-center shrink-0">
+                  <img
+                    src={tnhacKnittedIcon}
+                    alt="Biểu tượng đan len TNhac"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover scale-[1.08]"
+                  />
+                </span>
+                <span>Trình Phát TNhạc</span>
+              </button>
 
-            {/* Mathematically Centered TApp-style Nav Menu */}
+              <div className="flex-1 min-w-[64px] overflow-hidden">
+                <MarqueeText
+                  lines={headerTickerLines}
+                  alwaysScroll
+                  className="text-xs sm:text-[13px] font-medium text-sky-700"
+                />
+              </div>
+            </div>
+
+            {/* Centered Nav Menu */}
             <nav
               aria-label="Điều hướng chính"
               className="hidden sm:inline-flex justify-self-center items-center gap-1 p-1 rounded-xl bg-slate-100/85 border border-slate-200/70"
@@ -2247,7 +2285,7 @@ export default function App() {
                   setSettingsOpen(false);
                   setActiveTab('player');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'player' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -2264,7 +2302,7 @@ export default function App() {
                   setSettingsOpen(false);
                   setActiveTab('library');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'library' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -2279,7 +2317,7 @@ export default function App() {
                   setSettingsOpen(false);
                   setActiveTab('offline');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'offline' && !settingsOpen
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -2291,7 +2329,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   settingsOpen || activeTab === 'admin'
                     ? 'bg-white text-sky-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -2303,11 +2341,11 @@ export default function App() {
             </nav>
 
             {/* Right Cast / Multi-device Sync Quick Button */}
-            <div className="justify-self-end flex items-center gap-2">
+            <div className="justify-self-end flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setCastModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                   sync.connected || chromecast.activeDevice
                     ? 'border-sky-600 bg-sky-50 text-sky-700'
                     : 'border-slate-200 bg-white/90 text-slate-700 hover:bg-slate-50'
@@ -2317,12 +2355,20 @@ export default function App() {
                 {sync.connected ? (
                   <>
                     <Users className="w-3.5 h-3.5 text-sky-600" />
-                    <span>Phòng {sync.roomCode} ({sync.peers.length})</span>
+                    <span className="hidden md:inline">
+                      Phòng {sync.roomCode} ({sync.peers.length})
+                    </span>
                   </>
                 ) : (
                   <>
                     <Cast className="w-3.5 h-3.5 text-sky-600" />
-                    <span className="hidden xs:inline max-w-[140px] truncate">
+                    <span
+                      className={
+                        chromecast.activeDevice
+                          ? 'hidden md:inline max-w-[120px] truncate'
+                          : 'hidden lg:inline max-w-[140px] truncate'
+                      }
+                    >
                       {chromecast.activeDevice ? chromecast.activeDevice.name : 'Cast / Nhiều máy'}
                     </span>
                   </>
@@ -2336,7 +2382,7 @@ export default function App() {
         <main
           className={`flex-1 max-w-[1320px] w-full mx-auto ${
             activeTab === 'player'
-              ? 'px-2.5 sm:px-6 pt-2 pb-[64px] sm:py-3 flex flex-col'
+              ? 'px-2.5 sm:px-6 pt-2 pb-[60px] sm:py-3 flex flex-col'
               : 'px-4 sm:px-6 pt-4 pb-20 sm:py-6'
           }`}
         >
@@ -2555,7 +2601,7 @@ export default function App() {
                 </div>
 
                 {/* Real-time TTPod Spectrum / Waveform / Karaoke Lyrics Stage */}
-                <div className="flex-1 min-h-[210px] sm:min-h-[260px] flex rounded-2xl border border-slate-100 bg-slate-50/40 p-1.5">
+                <div className="flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl border border-slate-100 bg-slate-50/40 overflow-hidden">
                   <TTPodVisualizer
                     analyser={analyserState}
                     isPlaying={isPlaying && activeTab === 'player'}

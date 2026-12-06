@@ -5,6 +5,7 @@ import {
   Copy,
   Disc3,
   ExternalLink,
+  FileText,
   HeartHandshake,
   ImagePlus,
   Info,
@@ -12,6 +13,7 @@ import {
   Palette,
   RotateCcw,
   Shield,
+  Trash2,
   UserRound,
   X,
 } from 'lucide-react';
@@ -94,6 +96,24 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function parseTickerLinesFromTxt(raw: string): string[] {
+  const results: string[] = [];
+  const rawLines = raw.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const quotedMatches = Array.from(trimmed.matchAll(/["“]([^"”]+)["”]/g))
+      .map((m) => m[1].trim())
+      .filter(Boolean);
+    if (quotedMatches.length > 0) {
+      results.push(...quotedMatches);
+    } else {
+      results.push(trimmed);
+    }
+  }
+  return results;
+}
+
 async function compressImageDataUrlIfNeeded(file: File): Promise<string> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -171,6 +191,8 @@ export function AppearanceDrawer({
   const [coverError, setCoverError] = useState('');
   const [coverNotice, setCoverNotice] = useState('');
   const [coverFileName, setCoverFileName] = useState('');
+  const [txtError, setTxtError] = useState('');
+  const [txtNotice, setTxtNotice] = useState('');
 
   const coverFrameRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef(settings);
@@ -305,6 +327,48 @@ export function AppearanceDrawer({
     } catch {
       setUploadError('Địa chỉ URL hình ảnh không hợp lệ.');
     }
+  };
+
+  const handleTickerTxtUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    setTxtError('');
+    setTxtNotice('');
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.txt') && file.type !== 'text/plain') {
+      setTxtError('Vui lòng chọn tệp văn bản (.txt).');
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      setTxtError('Tệp .txt tối đa 512 KB.');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const lines = parseTickerLinesFromTxt(text);
+      if (lines.length === 0) {
+        setTxtError('Không tìm thấy nội dung chữ chạy trong tệp .txt này.');
+        return;
+      }
+      setTxtNotice(`Đã nạp ${lines.length} dòng từ ${file.name}`);
+      onChange({
+        ...settings,
+        marqueeTxtFileName: file.name,
+        marqueeTxtLines: lines,
+      });
+    } catch {
+      setTxtError('Không thể đọc nội dung tệp .txt này.');
+    }
+  };
+
+  const clearTickerTxt = () => {
+    setTxtError('');
+    setTxtNotice('Đã xoá tệp chữ chạy .txt, dùng câu mặc định.');
+    onChange({
+      ...settings,
+      marqueeTxtFileName: '',
+      marqueeTxtLines: [],
+    });
   };
 
   const handleDefaultCoverUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -762,6 +826,66 @@ export function AppearanceDrawer({
                     className="w-full ttpod-range"
                   />
                 </div>
+              </section>
+
+              {/* Header Scrolling Ticker from .txt file */}
+              <section className="space-y-3 pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Chữ chạy sau tên ứng dụng (.txt)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Chuyển lần lượt từng dòng trong dấu &quot; &quot; của tệp .txt
+                    </p>
+                  </div>
+                  {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearTickerTxt}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Xóa</span>
+                    </button>
+                  )}
+                </div>
+
+                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-sm font-medium text-slate-700">
+                  <FileText className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Chọn tệp .txt chữ chạy</span>
+                  <input
+                    type="file"
+                    accept=".txt,text/plain"
+                    onChange={handleTickerTxtUpload}
+                    className="sr-only"
+                  />
+                </label>
+
+                {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-800 truncate">
+                        {settings.marqueeTxtFileName || 'Tệp .txt đã chọn'}
+                      </span>
+                      <span className="font-mono text-sky-700 shrink-0">
+                        {settings.marqueeTxtLines.length} dòng
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 line-clamp-2">
+                      {settings.marqueeTxtLines.slice(0, 3).join(' · ')}
+                    </p>
+                  </div>
+                )}
+
+                {txtNotice && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{txtNotice}</span>
+                  </p>
+                )}
+
+                {txtError && <p className="text-xs text-red-600">{txtError}</p>}
               </section>
             </>
           ) : drawerTab === 'cover' ? (

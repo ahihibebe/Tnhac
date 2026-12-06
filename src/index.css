@@ -101,6 +101,20 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   animation: tnhac-marquee linear infinite;
 }
 
+@keyframes tnhac-ticker-sweep {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+.animate-tnhac-ticker-sweep {
+  padding-left: 100%;
+  animation: tnhac-ticker-sweep linear 1 forwards;
+}
+
 @keyframes tnhac-mario-run {
   0%, 100% {
     transform: translateY(0) rotate(2deg);
@@ -421,6 +435,7 @@ input[type="range"].ttpod-range::-moz-range-thumb {
 @media (prefers-reduced-motion: reduce) {
   .animate-vinyl-spin,
   .animate-tnhac-marquee,
+  .animate-tnhac-ticker-sweep,
   .animate-mario-run,
   .animate-mario-leg-front,
   .animate-mario-leg-back,
@@ -439,5 +454,6 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   .animate-shard-br,
   .animate-coin-pop {
     animation: none;
+    padding-left: 0;
   }
 }

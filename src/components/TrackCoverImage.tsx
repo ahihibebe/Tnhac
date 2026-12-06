@@ -49,6 +49,7 @@ interface TrackCoverImageProps {
   alt: string;
   className?: string;
   defaultStyleEnabled?: boolean;
+  fit?: 'cover' | 'contain';
 }
 
 export const TrackCoverImage = memo(function TrackCoverImage({
@@ -58,6 +59,7 @@ export const TrackCoverImage = memo(function TrackCoverImage({
   alt,
   className = 'w-full h-full object-cover',
   defaultStyleEnabled = true,
+  fit,
 }: TrackCoverImageProps) {
   const candidates = useMemo(() => {
     const list: string[] = [];
@@ -103,8 +105,19 @@ export const TrackCoverImage = memo(function TrackCoverImage({
     ? customDefaultUrl || BUILTIN_DEFAULT_COVER
     : candidates[attemptIdx];
 
+  const isCustomTransform =
+    (typeof appearance?.defaultCoverScale === 'number' && appearance.defaultCoverScale !== 100) ||
+    (typeof appearance?.defaultCoverOffsetX === 'number' && appearance.defaultCoverOffsetX !== 0) ||
+    (typeof appearance?.defaultCoverOffsetY === 'number' && appearance.defaultCoverOffsetY !== 0);
+
   const defaultStyle: CSSProperties | undefined =
-    isUsingDefault && defaultStyleEnabled ? getDefaultCoverStyle(appearance) : undefined;
+    isUsingDefault && defaultStyleEnabled
+      ? fit === 'contain' && !isCustomTransform
+        ? { ...getDefaultCoverStyle(appearance), objectFit: 'contain' }
+        : getDefaultCoverStyle(appearance)
+      : fit
+        ? { objectFit: fit }
+        : undefined;
 
   return (
     <img
