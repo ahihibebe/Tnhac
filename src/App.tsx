@@ -40,7 +40,13 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
-import { KnittedPlayerWidget, KnittedYarnBallIcon } from './components/KnittedPlayerWidget';
+import {
+  KnittedPlayerWidget,
+  KnittedYarnBallIcon,
+  resolveWidgetWidth,
+  WIDGET_SIZE_WIDTHS,
+  type WidgetSizePreset,
+} from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
@@ -138,6 +144,9 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   marqueeTxtFileName: '',
   marqueeTxtLines: [],
   knittedWidgetEnabled: true,
+  widgetSize: 'medium',
+  widgetWidth: 264,
+  widgetGlassOpacity: 22,
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
@@ -299,6 +308,21 @@ function loadSavedAppearance(): AppearanceSettings {
         : [],
       knittedWidgetEnabled:
         typeof parsed.knittedWidgetEnabled === 'boolean' ? parsed.knittedWidgetEnabled : true,
+      widgetSize:
+        parsed.widgetSize === 'compact' ||
+        parsed.widgetSize === 'medium' ||
+        parsed.widgetSize === 'large'
+          ? parsed.widgetSize
+          : 'medium',
+      widgetWidth:
+        typeof parsed.widgetWidth === 'number' && Number.isFinite(parsed.widgetWidth)
+          ? Math.max(200, Math.min(360, parsed.widgetWidth))
+          : 264,
+      widgetGlassOpacity:
+        typeof parsed.widgetGlassOpacity === 'number' &&
+        Number.isFinite(parsed.widgetGlassOpacity)
+          ? Math.max(6, Math.min(75, parsed.widgetGlassOpacity))
+          : 22,
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -3163,7 +3187,7 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Floating Draggable Cute Knitted Yarn Widget */}
+      {/* Floating Draggable & Resizable 3D Glass Widget */}
       {floatingWidgetOpen && (
         <KnittedPlayerWidget
           variant="floating"
@@ -3177,6 +3201,26 @@ export default function App() {
           onNext={handleNext}
           onOpenPlayer={() => setActiveTab('player')}
           onClose={() => setFloatingWidgetOpen(false)}
+          onResizeWidth={(nextWidth) =>
+            setAppearance((prev) => ({
+              ...prev,
+              widgetWidth: nextWidth,
+              widgetSize:
+                nextWidth <= 242 ? 'compact' : nextWidth <= 290 ? 'medium' : 'large',
+            }))
+          }
+          onCycleSize={() =>
+            setAppearance((prev) => {
+              const curW = resolveWidgetWidth(prev);
+              const nextPreset: WidgetSizePreset =
+                curW <= 240 ? 'medium' : curW <= 290 ? 'large' : 'compact';
+              return {
+                ...prev,
+                widgetSize: nextPreset,
+                widgetWidth: WIDGET_SIZE_WIDTHS[nextPreset],
+              };
+            })
+          }
         />
       )}
 

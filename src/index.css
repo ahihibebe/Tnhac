@@ -29,22 +29,53 @@
   }
 
   .tnhac-knit-card {
-    background-color: #faf3e6;
+    background-color: rgba(255, 255, 255, var(--tnhac-widget-alpha, 0.24));
+    backdrop-filter: blur(18px) saturate(165%);
+    -webkit-backdrop-filter: blur(18px) saturate(165%);
+  }
+
+  .tnhac-glass-3d-shell {
+    position: relative;
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, calc(var(--tnhac-widget-alpha, 0.24) + 0.16)) 0%,
+      rgba(255, 255, 255, var(--tnhac-widget-alpha, 0.24)) 52%,
+      rgba(226, 232, 240, calc(var(--tnhac-widget-alpha, 0.24) * 0.85)) 100%
+    );
+    backdrop-filter: blur(20px) saturate(175%);
+    -webkit-backdrop-filter: blur(20px) saturate(175%);
+    border-top: 1.5px solid rgba(255, 255, 255, 0.92);
+    border-left: 1.5px solid rgba(255, 255, 255, 0.84);
+    border-right: 1.5px solid rgba(148, 163, 184, 0.44);
+    border-bottom: 2px solid rgba(100, 116, 139, 0.46);
+    box-shadow:
+      inset 1px 1px 1px rgba(255, 255, 255, 0.92),
+      inset -1px -2px 5px rgba(100, 116, 139, 0.26),
+      inset 0 10px 22px rgba(255, 255, 255, 0.22),
+      0 16px 34px -8px rgba(15, 23, 42, 0.30),
+      0 4px 12px -2px rgba(15, 23, 42, 0.14);
+  }
+
+  .tnhac-glass-3d-inner {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.30) 0%,
+      rgba(255, 255, 255, 0.08) 55%,
+      rgba(255, 255, 255, 0.18) 100%
+    );
+    border-top: 1px solid rgba(255, 255, 255, 0.68);
+    border-left: 1px solid rgba(255, 255, 255, 0.58);
+    border-right: 1px solid rgba(203, 213, 225, 0.36);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.36);
+    box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.45);
+  }
+
+  .tnhac-glass-preview-stage {
+    background-color: #dbeafe;
     background-image:
-      repeating-linear-gradient(
-        135deg,
-        rgba(205, 168, 122, 0.1) 0px,
-        rgba(205, 168, 122, 0.1) 2px,
-        transparent 2px,
-        transparent 8px
-      ),
-      repeating-linear-gradient(
-        45deg,
-        rgba(255, 255, 255, 0.52) 0px,
-        rgba(255, 255, 255, 0.52) 2px,
-        transparent 2px,
-        transparent 8px
-      );
+      radial-gradient(circle at 18% 22%, rgba(56, 189, 248, 0.55) 0%, transparent 52%),
+      radial-gradient(circle at 82% 76%, rgba(167, 139, 250, 0.45) 0%, transparent 55%),
+      linear-gradient(135deg, #e0f2fe 0%, #ede9fe 50%, #fef3c7 100%);
   }
 }
 

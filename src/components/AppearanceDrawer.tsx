@@ -13,6 +13,7 @@ import {
   Palette,
   RotateCcw,
   Shield,
+  Sparkles,
   Trash2,
   UserRound,
   X,
@@ -26,7 +27,13 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from 'react';
 import type { AppearanceSettings, B2ConfigStatus, Track } from '../types/music';
-import { KnittedPlayerWidget, KnittedYarnBallIcon } from './KnittedPlayerWidget';
+import {
+  KnittedPlayerWidget,
+  KnittedYarnBallIcon,
+  resolveWidgetWidth,
+  WIDGET_SIZE_WIDTHS,
+  type WidgetSizePreset,
+} from './KnittedPlayerWidget';
 import { BUILTIN_DEFAULT_COVER, getDefaultCoverStyle } from './TrackCoverImage';
 
 interface AppearanceDrawerProps {
@@ -198,7 +205,7 @@ export function AppearanceDrawer({
   floatingWidgetOpen = false,
   onToggleFloatingWidget,
 }: AppearanceDrawerProps) {
-  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'admin' | 'info'>('wallpaper');
+  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'utilities' | 'admin' | 'info'>('wallpaper');
   const [copiedInfoKey, setCopiedInfoKey] = useState<'fb' | 'bank' | null>(null);
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
@@ -212,6 +219,9 @@ export function AppearanceDrawer({
   const [coverFileName, setCoverFileName] = useState('');
   const [txtError, setTxtError] = useState('');
   const [txtNotice, setTxtNotice] = useState('');
+  const [manualTickerInput, setManualTickerInput] = useState(() =>
+    (settings.marqueeTxtLines || []).join('\n')
+  );
 
   const coverFrameRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef(settings);
@@ -369,6 +379,7 @@ export function AppearanceDrawer({
         setTxtError('Không tìm thấy nội dung chữ chạy trong tệp .txt này.');
         return;
       }
+      setManualTickerInput(lines.join('\n'));
       setTxtNotice(`Đã nạp ${lines.length} dòng từ ${file.name}`);
       onChange({
         ...settings,
@@ -380,9 +391,26 @@ export function AppearanceDrawer({
     }
   };
 
+  const applyManualTicker = () => {
+    setTxtError('');
+    setTxtNotice('');
+    const lines = parseTickerLinesFromTxt(manualTickerInput);
+    if (lines.length === 0) {
+      setTxtError('Vui lòng nhập ít nhất 1 dòng nội dung chữ chạy.');
+      return;
+    }
+    setTxtNotice(`Đã áp dụng ${lines.length} dòng chữ chạy tự nhập.`);
+    onChange({
+      ...settings,
+      marqueeTxtFileName: 'Tự nhập',
+      marqueeTxtLines: lines,
+    });
+  };
+
   const clearTickerTxt = () => {
     setTxtError('');
-    setTxtNotice('Đã xoá tệp chữ chạy .txt, dùng câu mặc định.');
+    setManualTickerInput('');
+    setTxtNotice('Đã xóa chữ chạy tùy chỉnh, dùng câu mặc định.');
     onChange({
       ...settings,
       marqueeTxtFileName: '',
@@ -576,7 +604,7 @@ export function AppearanceDrawer({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Cài đặt TNhac</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ảnh nền, ảnh cover, Quản trị &amp; Thông tin
+              Ảnh nền, Ảnh cover, Tiện ích, Quản trị &amp; Info
             </p>
           </div>
           <button
@@ -591,11 +619,11 @@ export function AppearanceDrawer({
 
         {/* Sub-tabs inside Cài đặt */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-slate-100">
             <button
               type="button"
               onClick={() => setDrawerTab('wallpaper')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'wallpaper'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -607,19 +635,31 @@ export function AppearanceDrawer({
             <button
               type="button"
               onClick={() => setDrawerTab('cover')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'cover'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Disc3 className="w-3.5 h-3.5 shrink-0" />
-              <span>Ảnh cover</span>
+              <span>Cover</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('utilities')}
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                drawerTab === 'utilities'
+                  ? 'bg-white text-sky-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Tiện ích</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab('admin')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'admin'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -631,7 +671,7 @@ export function AppearanceDrawer({
             <button
               type="button"
               onClick={() => setDrawerTab('info')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                 drawerTab === 'info'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -846,89 +886,176 @@ export function AppearanceDrawer({
                   />
                 </div>
               </section>
-
-              {/* Header Scrolling Ticker from .txt file */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Chữ chạy sau tên ứng dụng (.txt)
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Chuyển lần lượt từng dòng trong dấu &quot; &quot; của tệp .txt
-                    </p>
-                  </div>
-                  {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearTickerTxt}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Xóa</span>
-                    </button>
-                  )}
-                </div>
-
-                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-sm font-medium text-slate-700">
-                  <FileText className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Chọn tệp .txt chữ chạy</span>
-                  <input
-                    type="file"
-                    accept=".txt,text/plain"
-                    onChange={handleTickerTxtUpload}
-                    className="sr-only"
-                  />
-                </label>
-
-                {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-800 truncate">
-                        {settings.marqueeTxtFileName || 'Tệp .txt đã chọn'}
-                      </span>
-                      <span className="font-mono text-sky-700 shrink-0">
-                        {settings.marqueeTxtLines.length} dòng
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 line-clamp-2">
-                      {settings.marqueeTxtLines.slice(0, 3).join(' · ')}
-                    </p>
-                  </div>
-                )}
-
-                {txtNotice && (
-                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{txtNotice}</span>
-                  </p>
-                )}
-
-                {txtError && <p className="text-xs text-red-600">{txtError}</p>}
-              </section>
-
-              {/* Cute Knitted Yarn Widget for Player & Android Home Screen */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
+            </>
+          ) : drawerTab === 'utilities' ? (
+            <>
+              {/* 3D Transparent Glass Widget Preview, Resizer & Controls */}
+              <section className="space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <KnittedYarnBallIcon className="w-5 h-5 shrink-0" />
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-900">
-                        Widget đan len cute cho trình phát
+                        Widget kính 3D trong suốt
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Áp dụng giao diện len đan cho thanh phát thu nhỏ, widget nổi &amp; màn hình chính Android
+                        Nền trong suốt viền kính 3D, thu gọn kích thước &amp; xem trước trực tiếp
                       </p>
                     </div>
                   </div>
+                  <span className="text-[11px] font-mono font-semibold text-sky-700 shrink-0 tabular-nums">
+                    {resolveWidgetWidth(settings)} px
+                  </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E6D4BC] bg-[#FAF3E6]/70 px-3.5 py-2.5">
+                {/* Live Interactive Widget Preview Stage */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
+                    <span>Xem trước widget</span>
+                    <span className="font-mono text-slate-500">
+                      Độ mờ nền: {settings.widgetGlassOpacity ?? 22}%
+                    </span>
+                  </div>
+                  <div
+                    style={
+                      settings.wallpaperUrl
+                        ? {
+                            backgroundImage: `url(${settings.wallpaperUrl})`,
+                            backgroundSize: 'cover',
+                            backgroundPosition: 'center',
+                          }
+                        : undefined
+                    }
+                    className={`relative rounded-2xl border border-slate-200/80 p-4 flex items-center justify-center overflow-hidden min-h-[178px] ${
+                      settings.wallpaperUrl ? '' : 'tnhac-glass-preview-stage'
+                    }`}
+                  >
+                    <KnittedPlayerWidget
+                      variant="preview"
+                      track={currentTrack}
+                      appearance={settings}
+                      isPlaying={isPlaying}
+                      currentTime={currentTime}
+                      duration={duration}
+                      onTogglePlay={onTogglePlay ?? (() => {})}
+                      onPrev={onPrev ?? (() => {})}
+                      onNext={onNext ?? (() => {})}
+                      onCycleSize={() => {
+                        const curW = resolveWidgetWidth(settings);
+                        const nextPreset: WidgetSizePreset =
+                          curW <= 240 ? 'medium' : curW <= 290 ? 'large' : 'compact';
+                        onChange({
+                          ...settings,
+                          widgetSize: nextPreset,
+                          widgetWidth: WIDGET_SIZE_WIDTHS[nextPreset],
+                        });
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Widget Size Presets */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-medium text-slate-700">
+                    Kích thước widget (thu gọn nhanh)
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'compact', label: 'Siêu gọn', width: WIDGET_SIZE_WIDTHS.compact },
+                        { id: 'medium', label: 'Gọn vừa', width: WIDGET_SIZE_WIDTHS.medium },
+                        { id: 'large', label: 'Tiêu chuẩn', width: WIDGET_SIZE_WIDTHS.large },
+                      ] as const
+                    ).map((preset) => {
+                      const activeWidth = resolveWidgetWidth(settings);
+                      const isSelected =
+                        settings.widgetSize === preset.id &&
+                        Math.abs(activeWidth - preset.width) <= 8;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            onChange({
+                              ...settings,
+                              widgetSize: preset.id,
+                              widgetWidth: preset.width,
+                            })
+                          }
+                          className={`px-2 py-2 rounded-xl border text-center transition-colors ${
+                            isSelected
+                              ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <span className="block text-xs">{preset.label}</span>
+                          <span className="block text-[10px] font-mono text-slate-400">
+                            {preset.width}px
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Fine Width Resizer Slider */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">Chiều rộng widget</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      {resolveWidgetWidth(settings)} px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={200}
+                    max={360}
+                    step={4}
+                    value={resolveWidgetWidth(settings)}
+                    onChange={(e) => {
+                      const nextW = Number(e.target.value);
+                      const nextSize: WidgetSizePreset =
+                        nextW <= 242 ? 'compact' : nextW <= 290 ? 'medium' : 'large';
+                      onChange({
+                        ...settings,
+                        widgetSize: nextSize,
+                        widgetWidth: nextW,
+                      });
+                    }}
+                    className="w-full ttpod-range"
+                  />
+                </div>
+
+                {/* Glass Transparency Slider */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">Độ trong suốt nền kính</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      {settings.widgetGlassOpacity ?? 22}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={6}
+                    max={75}
+                    value={settings.widgetGlassOpacity ?? 22}
+                    onChange={(e) =>
+                      onChange({
+                        ...settings,
+                        widgetGlassOpacity: Number(e.target.value),
+                      })
+                    }
+                    className="w-full ttpod-range"
+                  />
+                </div>
+
+                {/* Mini Bar Toggle */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#3B2818]">
-                      Thanh phát thu nhỏ đan len
+                    <p className="text-xs font-semibold text-slate-800">
+                      Thanh phát thu nhỏ kính 3D
                     </p>
-                    <p className="text-[11px] text-[#785B43]">
+                    <p className="text-[11px] text-slate-500">
                       Hiển thị khi chuyển sang Nhạc Online hoặc Danh sách
                     </p>
                   </div>
@@ -961,33 +1088,103 @@ export function AppearanceDrawer({
                     className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors ${
                       floatingWidgetOpen
                         ? 'border-sky-600 bg-sky-50 text-sky-700'
-                        : 'border-[#DEC7A7] bg-[#FAF3E6] text-[#4A3525] hover:bg-[#F5E9D6]'
+                        : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
                     }`}
                   >
                     <KnittedYarnBallIcon className="w-4 h-4 shrink-0" />
                     <span>
-                      {floatingWidgetOpen ? 'Ẩn widget nổi đan len' : 'Bật widget nổi đan len'}
+                      {floatingWidgetOpen ? 'Ẩn widget nổi kính 3D' : 'Bật widget nổi kính 3D'}
                     </span>
                   </button>
                 )}
 
-                <KnittedPlayerWidget
-                  variant="preview"
-                  track={currentTrack}
-                  appearance={settings}
-                  isPlaying={isPlaying}
-                  currentTime={currentTime}
-                  duration={duration}
-                  onTogglePlay={onTogglePlay ?? (() => {})}
-                  onPrev={onPrev ?? (() => {})}
-                  onNext={onNext ?? (() => {})}
-                />
-
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Trên điện thoại Android (APK), giữ màn hình chính → Widget → chọn{' '}
+                  Trên widget nổi, có thể kéo góc dưới phải hoặc bấm nút thu gọn để chỉnh kích thước trực tiếp. Trên Android APK, giữ màn hình chính → Widget → chọn{' '}
                   <span className="font-semibold text-slate-700">Trình Phát TNhạc · Đan len cute</span>{' '}
-                  để điều khiển nhạc ngoài màn hình chính.
+                  và kéo viền để thu gọn.
                 </p>
+              </section>
+
+              {/* Header Scrolling Ticker (.txt file or manual input) */}
+              <section className="space-y-3 pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Chữ chạy sau tên ứng dụng (.txt / Tự nhập)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Chuyển lần lượt từng dòng (hoặc cụm trong dấu &quot; &quot;) sau tên ứng dụng
+                    </p>
+                  </div>
+                  {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearTickerTxt}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Xóa</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Manual Entry Option */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Tự nhập nội dung chữ chạy (mỗi dòng 1 câu)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={manualTickerInput}
+                    onChange={(e) => setManualTickerInput(e.target.value)}
+                    placeholder={'Ví dụ:\n"Chúc bạn nghe nhạc vui vẻ"\n"TNhạc lossless chất lượng cao"'}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600 resize-y leading-relaxed"
+                  />
+                  <button
+                    type="button"
+                    onClick={applyManualTicker}
+                    className="w-full py-2 px-3.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors"
+                  >
+                    Áp dụng chữ tự nhập
+                  </button>
+                </div>
+
+                {/* Upload .txt Option */}
+                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-xs sm:text-sm font-medium text-slate-700">
+                  <FileText className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Hoặc chọn tệp .txt chữ chạy</span>
+                  <input
+                    type="file"
+                    accept=".txt,text/plain"
+                    onChange={handleTickerTxtUpload}
+                    className="sr-only"
+                  />
+                </label>
+
+                {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-800 truncate">
+                        {settings.marqueeTxtFileName || 'Nội dung đã chọn'}
+                      </span>
+                      <span className="font-mono text-sky-700 shrink-0">
+                        {settings.marqueeTxtLines.length} dòng
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 line-clamp-2">
+                      {settings.marqueeTxtLines.slice(0, 3).join(' · ')}
+                    </p>
+                  </div>
+                )}
+
+                {txtNotice && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{txtNotice}</span>
+                  </p>
+                )}
+
+                {txtError && <p className="text-xs text-red-600">{txtError}</p>}
               </section>
             </>
           ) : drawerTab === 'cover' ? (

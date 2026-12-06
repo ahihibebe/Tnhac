@@ -3757,6 +3757,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.view.View;
 import android.widget.RemoteViews;
 
 public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
@@ -3799,6 +3801,16 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         for (int appWidgetId : appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing);
         }
+    }
+
+    @Override
+    public void onAppWidgetOptionsChanged(Context context, AppWidgetManager appWidgetManager, int appWidgetId, Bundle newOptions) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions);
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+        String artist = prefs.getString(KEY_ARTIST, "Chạm để mở trình phát");
+        boolean playing = prefs.getBoolean(KEY_PLAYING, false);
+        updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing);
     }
 
     @Override
@@ -3866,6 +3878,17 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
                 playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
         );
 
+        try {
+            Bundle opts = appWidgetManager.getAppWidgetOptions(appWidgetId);
+            int minW = opts != null ? opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 220) : 220;
+            int minH = opts != null ? opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 96) : 96;
+            boolean compactHeight = minH > 0 && minH < 90;
+            boolean ultraCompactWidth = minW > 0 && minW < 180;
+            views.setViewVisibility(R.id.widget_header, (compactHeight || minW < 210) ? View.GONE : View.VISIBLE);
+            views.setViewVisibility(R.id.widget_artist, compactHeight ? View.GONE : View.VISIBLE);
+            views.setViewVisibility(R.id.widget_cover, ultraCompactWidth ? View.GONE : View.VISIBLE);
+        } catch (Exception ignored) {}
+
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch == null) {
             launch = new Intent(context, MainActivity.class);
@@ -3890,10 +3913,10 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
 
 const WIDGET_KNITTED_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="250dp"
-    android:minHeight="110dp"
-    android:minResizeWidth="180dp"
-    android:minResizeHeight="90dp"
+    android:minWidth="210dp"
+    android:minHeight="84dp"
+    android:minResizeWidth="140dp"
+    android:minResizeHeight="64dp"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_tnhac_knitted"
@@ -3901,44 +3924,66 @@ const WIDGET_KNITTED_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
 `;
 
 const WIDGET_KNITTED_CARD_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#FAF3E6" />
-    <corners android:radius="24dp" />
-    <stroke android:width="1.5dp" android:color="#DAC09C" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 3D bottom-right glass depth edge -->
+    <item android:left="1.5dp" android:top="1.5dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#40475569" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- 3D top-left specular glass bevel rim -->
+    <item android:right="1.5dp" android:bottom="1.5dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#D9FFFFFF" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- Transparent frosted glass core -->
+    <item android:left="1.5dp" android:top="1.5dp" android:right="1.5dp" android:bottom="2dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#55FFFFFF"
+                android:centerColor="#32FFFFFF"
+                android:endColor="#24E2E8F0" />
+            <corners android:radius="22.5dp" />
+            <stroke android:width="1dp" android:color="#BFFFFFFF" />
+        </shape>
+    </item>
+</layer-list>
 `;
 
 const WIDGET_KNITTED_STITCH_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#66FFFDF8" />
+    <gradient
+        android:angle="315"
+        android:startColor="#30FFFFFF"
+        android:endColor="#14FFFFFF" />
     <corners android:radius="18dp" />
-    <stroke
-        android:width="1.2dp"
-        android:color="#C7A074"
-        android:dashWidth="6dp"
-        android:dashGap="4dp" />
+    <stroke android:width="1dp" android:color="#80FFFFFF" />
 </shape>
 `;
 
 const WIDGET_KNITTED_COVER_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#EFE2CC" />
+    <solid android:color="#52FFFFFF" />
     <corners android:radius="14dp" />
-    <stroke android:width="1dp" android:color="#D4B68F" />
+    <stroke android:width="1.2dp" android:color="#CCFFFFFF" />
 </shape>
 `;
 
 const WIDGET_KNITTED_BTN_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="#FFFDF9" />
-    <stroke android:width="1dp" android:color="#DEC7A7" />
+    <solid android:color="#78FFFFFF" />
+    <stroke android:width="1dp" android:color="#D9FFFFFF" />
 </shape>
 `;
 
 const WIDGET_KNITTED_PLAY_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="#0284C7" />
-    <stroke android:width="1.5dp" android:color="#E8D5B8" />
+    <solid android:color="#E60284C7" />
+    <stroke android:width="1.5dp" android:color="#D9FFFFFF" />
 </shape>
 `;
 
@@ -3956,15 +4001,15 @@ const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
         android:background="@drawable/widget_knitted_stitch_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="10dp">
+        android:padding="8dp">
 
         <ImageView
             android:id="@+id/widget_cover"
-            android:layout_width="70dp"
-            android:layout_height="70dp"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
             android:background="@drawable/widget_knitted_cover_bg"
             android:contentDescription="Trình Phát TNhạc"
-            android:padding="3dp"
+            android:padding="2.5dp"
             android:scaleType="centerCrop"
             android:src="@drawable/widget_knitted_default_icon" />
 
@@ -3973,17 +4018,21 @@ const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:orientation="vertical"
-            android:paddingStart="12dp"
+            android:paddingStart="10dp"
             android:paddingEnd="2dp">
 
             <TextView
+                android:id="@+id/widget_header"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
+                android:shadowColor="#B3FFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
                 android:singleLine="true"
-                android:text="Trình Phát TNhạc · Đan len"
-                android:textColor="#8C6239"
-                android:textSize="10.5sp"
+                android:text="Trình Phát TNhạc"
+                android:textColor="#1E293B"
+                android:textSize="10sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -3992,10 +4041,13 @@ const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
                 android:ellipsize="end"
+                android:shadowColor="#CCFFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
                 android:singleLine="true"
                 android:text="Chưa phát bài hát"
-                android:textColor="#3B2818"
-                android:textSize="14sp"
+                android:textColor="#0F172A"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -4003,52 +4055,55 @@ const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
+                android:shadowColor="#B3FFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
                 android:singleLine="true"
                 android:text="Chạm để mở trình phát"
-                android:textColor="#785B43"
-                android:textSize="11.5sp" />
+                android:textColor="#334155"
+                android:textSize="11sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="5dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageButton
                     android:id="@+id/widget_btn_prev"
-                    android:layout_width="34dp"
-                    android:layout_height="34dp"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
                     android:background="@drawable/widget_knitted_btn_bg"
                     android:contentDescription="Bài trước"
-                    android:padding="7dp"
+                    android:padding="6dp"
                     android:scaleType="centerInside"
                     android:src="@android:drawable/ic_media_previous"
-                    android:tint="#4A3525" />
+                    android:tint="#0F172A" />
 
                 <ImageButton
                     android:id="@+id/widget_btn_play"
-                    android:layout_width="38dp"
-                    android:layout_height="38dp"
-                    android:layout_marginStart="10dp"
-                    android:layout_marginEnd="10dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="8dp"
                     android:background="@drawable/widget_knitted_play_bg"
                     android:contentDescription="Phát hoặc tạm dừng"
-                    android:padding="7dp"
+                    android:padding="6dp"
                     android:scaleType="centerInside"
                     android:src="@android:drawable/ic_media_play"
                     android:tint="#FFFFFF" />
 
                 <ImageButton
                     android:id="@+id/widget_btn_next"
-                    android:layout_width="34dp"
-                    android:layout_height="34dp"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
                     android:background="@drawable/widget_knitted_btn_bg"
                     android:contentDescription="Bài tiếp theo"
-                    android:padding="7dp"
+                    android:padding="6dp"
                     android:scaleType="centerInside"
                     android:src="@android:drawable/ic_media_next"
-                    android:tint="#4A3525" />
+                    android:tint="#0F172A" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

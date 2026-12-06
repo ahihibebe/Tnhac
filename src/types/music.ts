@@ -80,4 +80,7 @@ export interface AppearanceSettings {
   marqueeTxtFileName?: string;
   marqueeTxtLines?: string[];
   knittedWidgetEnabled?: boolean;
+  widgetSize?: 'compact' | 'medium' | 'large';
+  widgetWidth?: number;
+  widgetGlassOpacity?: number;
 }

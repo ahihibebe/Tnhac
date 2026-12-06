@@ -215,11 +215,11 @@ export function CastModal({
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
           {tab === 'chromecast' ? (
             <>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs text-slate-600">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <p className="text-xs text-slate-600 leading-relaxed min-w-0">
                   Tìm Google TV, Android TV, loa Google Nest hoặc thiết bị hỗ trợ Google Cast trong cùng mạng Wi-Fi.
                 </p>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
                   {isCapacitorNative() && onOpenSystemCastChooser && (
                     <button
                       type="button"
