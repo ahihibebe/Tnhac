@@ -91,7 +91,12 @@ export interface SystemVolumeInfo {
 
 interface NativeOfflineMusicPlugin {
   addListener?: (
-    eventName: 'offlineScanProgress' | 'mediaControlAction' | 'systemVolumeChanged' | 'castStatusChanged',
+    eventName:
+      | 'offlineScanProgress'
+      | 'mediaControlAction'
+      | 'systemVolumeChanged'
+      | 'castStatusChanged'
+      | 'castDevicesUpdated',
     cb: (data: {
       scanned?: number;
       total?: number;
@@ -116,6 +121,7 @@ interface NativeOfflineMusicPlugin {
       positionSec?: number;
       durationSec?: number;
       mediaSessionId?: number;
+      devices?: NativeCastDevice[];
     }) => void
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
   setBackgroundPlaybackState?(opts: {
@@ -148,10 +154,22 @@ interface NativeOfflineMusicPlugin {
     lanBaseUrl: string;
     deviceName?: string;
   }>;
+  getDiscoveredCastDevices?(): Promise<{ devices: NativeCastDevice[] }>;
   discoverCastDevices?(opts?: { timeoutMs?: number }): Promise<{ devices: NativeCastDevice[] }>;
   castToChromecast?(opts: {
     routeId: string;
     id?: string;
+    deviceId?: string;
+    deviceName?: string;
+    streamUrl: string;
+    title: string;
+    artist: string;
+    album?: string;
+    coverUrl?: string;
+    mimeType?: string;
+    startTimeSec?: number;
+  }): Promise<{ ok: boolean; deviceName?: string }>;
+  openCastChooserDialog?(opts: {
     streamUrl: string;
     title: string;
     artist: string;
@@ -1519,6 +1537,8 @@ export async function discoverNativeCastDevices(timeoutMs = 2800): Promise<Nativ
 export async function castToNativeChromecast(opts: {
   routeId: string;
   id?: string;
+  deviceId?: string;
+  deviceName?: string;
   streamUrl: string;
   title: string;
   artist: string;
@@ -1532,6 +1552,22 @@ export async function castToNativeChromecast(opts: {
     throw new Error('NATIVE_CAST_UNAVAILABLE');
   }
   return plugin.castToChromecast(opts);
+}
+
+export async function openNativeCastChooserDialog(opts: {
+  streamUrl: string;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  mimeType?: string;
+  startTimeSec?: number;
+}): Promise<{ ok: boolean; deviceName?: string }> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.openCastChooserDialog) {
+    throw new Error('NATIVE_CAST_UNAVAILABLE');
+  }
+  return plugin.openCastChooserDialog(opts);
 }
 
 export async function nativeCastControl(opts: {
@@ -1587,6 +1623,38 @@ export async function addNativeCastListener(
         durationSec: ev.durationSec,
         mediaSessionId: ev.mediaSessionId,
       });
+    });
+    return () => {
+      try {
+        void handle.remove();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getNativeDiscoveredCastDevices(): Promise<NativeCastDevice[]> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.getDiscoveredCastDevices) return [];
+  try {
+    const res = await plugin.getDiscoveredCastDevices();
+    return Array.isArray(res?.devices) ? res.devices : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function addNativeCastDevicesListener(
+  cb: (devices: NativeCastDevice[]) => void
+): Promise<() => void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.addListener) return () => {};
+  try {
+    const handle = await plugin.addListener('castDevicesUpdated', (ev) => {
+      cb(Array.isArray(ev.devices) ? ev.devices : []);
     });
     return () => {
       try {

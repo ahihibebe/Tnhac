@@ -23,6 +23,7 @@ import {
 } from '../hooks/useMultiDeviceSync';
 import type { P2pTransferStatus } from '../hooks/useWifiP2pAudio';
 import type { Track } from '../types/music';
+import { isCapacitorNative } from '../utils/api';
 import type { NativeCastStatus, NativeLanSyncRoomInfo } from '../utils/offlineScanner';
 
 interface CastModalProps {
@@ -41,6 +42,7 @@ interface CastModalProps {
   castError: string;
   onScanCast: () => void;
   onCastDevice: (device: CastDeviceInfo) => void;
+  onOpenSystemCastChooser?: () => void;
   onControlCast: (
     action: 'play' | 'pause' | 'resume' | 'stop' | 'seek' | 'volume' | 'mute',
     opts?: { seekSec?: number; volume?: number; muted?: boolean }
@@ -82,6 +84,7 @@ export function CastModal({
   castError,
   onScanCast,
   onCastDevice,
+  onOpenSystemCastChooser,
   onControlCast,
   onPrevTrack,
   onNextTrack,
@@ -135,8 +138,10 @@ export function CastModal({
   useEffect(() => {
     if (open && tab === 'sync') {
       void handleScanWifiRooms();
+    } else if (open && tab === 'chromecast') {
+      void onScanCast();
     }
-  }, [open, tab, handleScanWifiRooms]);
+  }, [open, tab, handleScanWifiRooms, onScanCast]);
 
   if (!open) return null;
 
@@ -214,15 +219,29 @@ export function CastModal({
                 <p className="text-xs text-slate-600">
                   Tìm Google TV, Android TV, loa Google Nest hoặc thiết bị hỗ trợ Google Cast trong cùng mạng Wi-Fi.
                 </p>
-                <button
-                  type="button"
-                  onClick={onScanCast}
-                  disabled={castScanning}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${castScanning ? 'animate-spin' : ''}`} />
-                  <span>{castScanning ? 'Đang tìm...' : 'Quét thiết bị'}</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isCapacitorNative() && onOpenSystemCastChooser && (
+                    <button
+                      type="button"
+                      onClick={onOpenSystemCastChooser}
+                      disabled={!currentTrack || castSending}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                      title="Mở hộp thoại chọn Chromecast chuẩn của Google Cast"
+                    >
+                      <Cast className="w-3.5 h-3.5 text-sky-600" />
+                      <span>Hộp thoại Cast</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onScanCast}
+                    disabled={castScanning}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${castScanning ? 'animate-spin' : ''}`} />
+                    <span>{castScanning ? 'Đang tìm...' : 'Quét thiết bị'}</span>
+                  </button>
+                </div>
               </div>
 
               <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 cursor-pointer">
@@ -253,9 +272,15 @@ export function CastModal({
 
               {castDevices.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center space-y-2">
-                  <Cast className="w-6 h-6 text-slate-300 mx-auto" />
+                  {castScanning ? (
+                    <RefreshCw className="w-6 h-6 text-sky-500 mx-auto animate-spin" />
+                  ) : (
+                    <Cast className="w-6 h-6 text-slate-300 mx-auto" />
+                  )}
                   <p className="text-xs text-slate-500">
-                    Bấm "Quét thiết bị" để dò TV / loa Chromecast trên cùng Wi-Fi.
+                    {castScanning
+                      ? 'Đang tự động tìm thiết bị Chromecast trên cùng mạng Wi-Fi...'
+                      : 'Chưa phát hiện thiết bị Chromecast nào trên Wi-Fi. Danh sách sẽ tự cập nhật khi tìm thấy hoặc bấm "Quét thiết bị".'}
                   </p>
                 </div>
               ) : (

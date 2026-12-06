@@ -50,6 +50,7 @@ import android.util.Size;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
+import androidx.mediarouter.app.MediaRouteChooserDialog;
 import androidx.mediarouter.media.MediaRouteSelector;
 import androidx.mediarouter.media.MediaRouter;
 
@@ -179,13 +180,19 @@ public class OfflineMusicPlugin extends Plugin {
     private MediaRouter mediaRouter;
     private MediaRouteSelector castSelector;
     private boolean castSessionListenerRegistered = false;
+    private MediaRouter.Callback persistentCastCallback;
+    private MediaRouter.Callback activeCastScanCallback;
+    private WifiManager.MulticastLock castConnectMulticastLock;
     private final Map<String, MediaRouter.RouteInfo> discoveredCastRoutes = new ConcurrentHashMap<>();
     private volatile CastSession currentCastSession;
     private volatile RemoteMediaClient.Callback remoteMediaCallback;
     private volatile String pendingCastRouteId;
+    private volatile String pendingCastDeviceId;
+    private volatile String pendingCastDeviceName;
     private volatile JSONObject pendingCastPayload;
     private volatile PluginCall pendingCastCall;
     private Runnable pendingCastTimeoutRunnable;
+    private Runnable pendingCastRetryRunnable;
     private final AtomicLong castTrackSeq = new AtomicLong(0);
     private volatile long lastFinishedCastSeq = -1L;
     private volatile boolean castTrackActiveObserved = false;
@@ -199,15 +206,19 @@ public class OfflineMusicPlugin extends Plugin {
         @Override
         public void onSessionStarted(CastSession session, String sessionId) {
             attachCastSession(session);
+            emitCastDevicesEvent();
             JSONObject payload = pendingCastPayload;
             PluginCall call = pendingCastCall;
             if (payload != null) {
                 pendingCastPayload = null;
                 pendingCastCall = null;
                 pendingCastRouteId = null;
-                cancelPendingCastTimeout();
+                pendingCastDeviceId = null;
+                pendingCastDeviceName = null;
+                cleanupPendingCastAttempt();
                 loadMediaOnSession(session, payload, call);
             } else {
+                cleanupPendingCastAttempt();
                 emitCastStatusEvent(session, null, "none");
             }
         }
@@ -218,11 +229,14 @@ public class OfflineMusicPlugin extends Plugin {
             pendingCastPayload = null;
             pendingCastCall = null;
             pendingCastRouteId = null;
-            cancelPendingCastTimeout();
+            pendingCastDeviceId = null;
+            pendingCastDeviceName = null;
+            cleanupPendingCastAttempt();
             if (call != null) {
                 call.reject("Không thể kết nối Chromecast (mã " + error + ").");
             }
             emitCastDisconnectedEvent("error");
+            emitCastDevicesEvent();
         }
 
         @Override
@@ -234,6 +248,7 @@ public class OfflineMusicPlugin extends Plugin {
         public void onSessionEnded(CastSession session, int error) {
             detachCastSession(session);
             emitCastDisconnectedEvent(error != 0 ? "error" : "stopped");
+            emitCastDevicesEvent();
         }
 
         @Override
@@ -244,15 +259,19 @@ public class OfflineMusicPlugin extends Plugin {
         @Override
         public void onSessionResumed(CastSession session, boolean wasSuspended) {
             attachCastSession(session);
+            emitCastDevicesEvent();
             JSONObject payload = pendingCastPayload;
             PluginCall call = pendingCastCall;
             if (payload != null) {
                 pendingCastPayload = null;
                 pendingCastCall = null;
                 pendingCastRouteId = null;
-                cancelPendingCastTimeout();
+                pendingCastDeviceId = null;
+                pendingCastDeviceName = null;
+                cleanupPendingCastAttempt();
                 loadMediaOnSession(session, payload, call);
             } else {
+                cleanupPendingCastAttempt();
                 emitCastStatusEvent(session, null, "none");
             }
         }
@@ -286,8 +305,14 @@ public class OfflineMusicPlugin extends Plugin {
             activeInstance = new WeakReference<>(null);
         }
         unregisterSystemVolumeListeners();
-        cancelPendingCastTimeout();
+        cleanupPendingCastAttempt();
         mainHandler.post(() -> {
+            try {
+                if (mediaRouter != null && persistentCastCallback != null) {
+                    mediaRouter.removeCallback(persistentCastCallback);
+                    persistentCastCallback = null;
+                }
+            } catch (Exception ignored) {}
             try {
                 if (castContext != null && castSessionListenerRegistered) {
                     castContext.getSessionManager().removeSessionManagerListener(castSessionManagerListener, CastSession.class);
@@ -763,6 +788,10 @@ public class OfflineMusicPlugin extends Plugin {
         });
     }
 
+    public static boolean isPluginAlive() {
+        return activeInstance.get() != null;
+    }
+
     public static void dispatchMediaAction(String action, long seekMs) {
         OfflineMusicPlugin plugin = activeInstance.get();
         if (plugin == null) return;
@@ -807,6 +836,10 @@ public class OfflineMusicPlugin extends Plugin {
             if (playing || keepServerAlive || casting) {
                 startLocalHttpServer();
             }
+            String safeTitle = title != null && !title.trim().isEmpty() ? title : "Trình Phát TNhạc";
+            String safeArtist = artist != null && !artist.trim().isEmpty() ? artist : "Đan len cute";
+            TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, safeTitle, safeArtist, playing || casting);
+
             Intent svc = new Intent(ctx, MusicPlaybackService.class);
             svc.setAction(MusicPlaybackService.ACTION_UPDATE);
             svc.putExtra("playing", playing);
@@ -1857,19 +1890,58 @@ public class OfflineMusicPlugin extends Plugin {
 
     private synchronized void initCastQuietly() {
         try {
-            Context ctx = appContext != null ? appContext : getContext();
+            Activity act = getActivity();
+            Context ctx = act != null ? act : (appContext != null ? appContext : getContext());
             if (ctx == null) return;
+            if (castContext == null) {
+                castContext = CastContext.getSharedInstance(ctx);
+            }
             if (castSelector == null) {
-                castSelector = new MediaRouteSelector.Builder()
-                        .addControlCategory(CastMediaControlIntent.categoryForCast(
-                                CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
-                        .build();
+                MediaRouteSelector merged = castContext != null ? castContext.getMergedSelector() : null;
+                if (merged != null) {
+                    castSelector = merged;
+                } else {
+                    castSelector = new MediaRouteSelector.Builder()
+                            .addControlCategory(CastMediaControlIntent.categoryForCast(
+                                    CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
+                            .build();
+                }
             }
             if (mediaRouter == null) {
                 mediaRouter = MediaRouter.getInstance(ctx);
             }
-            if (castContext == null) {
-                castContext = CastContext.getSharedInstance(ctx);
+            if (mediaRouter != null && castSelector != null && persistentCastCallback == null) {
+                persistentCastCallback = new MediaRouter.Callback() {
+                    @Override
+                    public void onRouteAdded(MediaRouter router, MediaRouter.RouteInfo route) {
+                        if (route != null && !route.isDefault() && route.matchesSelector(castSelector)) {
+                            discoveredCastRoutes.put(route.getId(), route);
+                            emitCastDevicesEvent();
+                        }
+                    }
+
+                    @Override
+                    public void onRouteChanged(MediaRouter router, MediaRouter.RouteInfo route) {
+                        if (route != null && !route.isDefault() && route.matchesSelector(castSelector)) {
+                            discoveredCastRoutes.put(route.getId(), route);
+                            emitCastDevicesEvent();
+                        }
+                    }
+
+                    @Override
+                    public void onRouteRemoved(MediaRouter router, MediaRouter.RouteInfo route) {
+                        if (route != null) {
+                            discoveredCastRoutes.remove(route.getId());
+                            emitCastDevicesEvent();
+                        }
+                    }
+                };
+                mediaRouter.addCallback(
+                        castSelector,
+                        persistentCastCallback,
+                        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY
+                );
+                emitCastDevicesEvent();
             }
             if (castContext != null && !castSessionListenerRegistered) {
                 castContext.getSessionManager().addSessionManagerListener(
@@ -1984,6 +2056,109 @@ public class OfflineMusicPlugin extends Plugin {
             mainHandler.removeCallbacks(pendingCastTimeoutRunnable);
             pendingCastTimeoutRunnable = null;
         }
+        if (pendingCastRetryRunnable != null) {
+            mainHandler.removeCallbacks(pendingCastRetryRunnable);
+            pendingCastRetryRunnable = null;
+        }
+    }
+
+    private void stopCastConnectResources() {
+        if (activeCastScanCallback != null && mediaRouter != null) {
+            try {
+                mediaRouter.removeCallback(activeCastScanCallback);
+            } catch (Exception ignored) {}
+            activeCastScanCallback = null;
+        }
+        if (castConnectMulticastLock != null) {
+            releaseMulticastLock(castConnectMulticastLock);
+            castConnectMulticastLock = null;
+        }
+    }
+
+    private void cleanupPendingCastAttempt() {
+        cancelPendingCastTimeout();
+        stopCastConnectResources();
+    }
+
+    private void startCastConnectResources() {
+        if (castConnectMulticastLock == null) {
+            castConnectMulticastLock = acquireMulticastLock();
+        }
+        if (mediaRouter != null && castSelector != null && activeCastScanCallback == null) {
+            activeCastScanCallback = new MediaRouter.Callback() {
+                @Override
+                public void onRouteAdded(MediaRouter router, MediaRouter.RouteInfo route) {
+                    if (route != null && !route.isDefault() && route.matchesSelector(castSelector)) {
+                        discoveredCastRoutes.put(route.getId(), route);
+                        emitCastDevicesEvent();
+                    }
+                }
+
+                @Override
+                public void onRouteChanged(MediaRouter router, MediaRouter.RouteInfo route) {
+                    if (route != null && !route.isDefault() && route.matchesSelector(castSelector)) {
+                        discoveredCastRoutes.put(route.getId(), route);
+                        emitCastDevicesEvent();
+                    }
+                }
+
+                @Override
+                public void onRouteRemoved(MediaRouter router, MediaRouter.RouteInfo route) {
+                    if (route != null) {
+                        discoveredCastRoutes.remove(route.getId());
+                        emitCastDevicesEvent();
+                    }
+                }
+            };
+            try {
+                mediaRouter.addCallback(
+                        castSelector,
+                        activeCastScanCallback,
+                        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY | MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN
+                );
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private MediaRouter.RouteInfo findFreshCastRoute(String routeId, String deviceId, String deviceName) {
+        if (mediaRouter == null) return null;
+        for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
+            if (r == null || r.isDefault()) continue;
+            if (castSelector != null && !r.matchesSelector(castSelector)) continue;
+            if (routeId != null && !routeId.isEmpty() && routeId.equals(r.getId())) {
+                discoveredCastRoutes.put(r.getId(), r);
+                return r;
+            }
+        }
+        if (deviceId != null && !deviceId.isEmpty()) {
+            for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
+                if (r == null || r.isDefault()) continue;
+                if (castSelector != null && !r.matchesSelector(castSelector)) continue;
+                try {
+                    if (r.getExtras() != null) {
+                        CastDevice cd = CastDevice.getFromBundle(r.getExtras());
+                        if (cd != null && deviceId.equals(cd.getDeviceId())) {
+                            discoveredCastRoutes.put(r.getId(), r);
+                            return r;
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        if (deviceName != null && !deviceName.isEmpty()) {
+            for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
+                if (r == null || r.isDefault()) continue;
+                if (castSelector != null && !r.matchesSelector(castSelector)) continue;
+                if (deviceName.equalsIgnoreCase(r.getName())) {
+                    discoveredCastRoutes.put(r.getId(), r);
+                    return r;
+                }
+            }
+        }
+        if (routeId != null && !routeId.isEmpty()) {
+            return discoveredCastRoutes.get(routeId);
+        }
+        return null;
     }
 
     private void emitCastStatusEvent(CastSession session, String overrideState, String idleReason) {
@@ -2046,6 +2221,60 @@ public class OfflineMusicPlugin extends Plugin {
         return ret;
     }
 
+    private JSArray buildCastDevicesArray() {
+        JSArray outDevices = new JSArray();
+        if (mediaRouter == null || castSelector == null) return outDevices;
+        Set<String> seenIds = new HashSet<>();
+        for (MediaRouter.RouteInfo route : mediaRouter.getRoutes()) {
+            if (route == null || route.isDefault() || !route.matchesSelector(castSelector)) continue;
+            String id = route.getId();
+            if (id == null || !seenIds.add(id)) continue;
+            discoveredCastRoutes.put(id, route);
+
+            JSObject dev = new JSObject();
+            dev.put("id", id);
+            dev.put("routeId", id);
+            dev.put("name", route.getName() != null ? route.getName() : "Chromecast");
+            dev.put("description", route.getDescription() != null ? route.getDescription().toString() : "");
+            CastDevice castDev = null;
+            try {
+                if (route.getExtras() != null) {
+                    castDev = CastDevice.getFromBundle(route.getExtras());
+                }
+            } catch (Exception ignored) {}
+            dev.put("deviceId", castDev != null && castDev.getDeviceId() != null ? castDev.getDeviceId() : "");
+            dev.put("modelName", castDev != null && castDev.getModelName() != null ? castDev.getModelName() : "Chromecast");
+            dev.put("ip", castDev != null && castDev.getInetAddress() != null ? castDev.getInetAddress().getHostAddress() : "");
+            dev.put("isConnected", route.isSelected() && currentCastSession != null && currentCastSession.isConnected());
+            outDevices.put(dev);
+        }
+        return outDevices;
+    }
+
+    private void emitCastDevicesEvent() {
+        try {
+            JSObject ev = new JSObject();
+            ev.put("devices", buildCastDevicesArray());
+            notifyListeners("castDevicesUpdated", ev);
+        } catch (Exception ignored) {}
+    }
+
+    @PluginMethod
+    public void getDiscoveredCastDevices(PluginCall call) {
+        mainHandler.post(() -> {
+            try {
+                initCastQuietly();
+                JSObject res = new JSObject();
+                res.put("devices", buildCastDevicesArray());
+                call.resolve(res);
+            } catch (Throwable err) {
+                JSObject res = new JSObject();
+                res.put("devices", new JSArray());
+                call.resolve(res);
+            }
+        });
+    }
+
     @PluginMethod
     public void discoverCastDevices(PluginCall call) {
         int timeoutMs = call.getInt("timeoutMs", 2800);
@@ -2064,6 +2293,7 @@ public class OfflineMusicPlugin extends Plugin {
                 public void onRouteAdded(MediaRouter router, MediaRouter.RouteInfo route) {
                     if (route.matchesSelector(castSelector) && !route.isDefault()) {
                         discoveredCastRoutes.put(route.getId(), route);
+                        emitCastDevicesEvent();
                     }
                 }
 
@@ -2071,12 +2301,14 @@ public class OfflineMusicPlugin extends Plugin {
                 public void onRouteChanged(MediaRouter router, MediaRouter.RouteInfo route) {
                     if (route.matchesSelector(castSelector) && !route.isDefault()) {
                         discoveredCastRoutes.put(route.getId(), route);
+                        emitCastDevicesEvent();
                     }
                 }
 
                 @Override
                 public void onRouteRemoved(MediaRouter router, MediaRouter.RouteInfo route) {
                     discoveredCastRoutes.remove(route.getId());
+                    emitCastDevicesEvent();
                 }
             };
 
@@ -2086,6 +2318,7 @@ public class OfflineMusicPlugin extends Plugin {
                         scanCb,
                         MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY | MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN
                 );
+                emitCastDevicesEvent();
             } catch (Exception e) {
                 releaseMulticastLock(lock);
                 call.reject("Lỗi quét thiết bị Chromecast: " + e.getMessage());
@@ -2098,33 +2331,8 @@ public class OfflineMusicPlugin extends Plugin {
                 } catch (Exception ignored) {}
                 releaseMulticastLock(lock);
 
-                JSArray outDevices = new JSArray();
-                Set<String> seenIds = new HashSet<>();
-                for (MediaRouter.RouteInfo route : mediaRouter.getRoutes()) {
-                    if (route.isDefault() || !route.matchesSelector(castSelector)) continue;
-                    String id = route.getId();
-                    if (!seenIds.add(id)) continue;
-                    discoveredCastRoutes.put(id, route);
-
-                    JSObject dev = new JSObject();
-                    dev.put("id", id);
-                    dev.put("routeId", id);
-                    dev.put("name", route.getName() != null ? route.getName() : "Chromecast");
-                    dev.put("description", route.getDescription() != null ? route.getDescription().toString() : "");
-                    CastDevice castDev = null;
-                    try {
-                        if (route.getExtras() != null) {
-                            castDev = CastDevice.getFromBundle(route.getExtras());
-                        }
-                    } catch (Exception ignored) {}
-                    dev.put("modelName", castDev != null && castDev.getModelName() != null ? castDev.getModelName() : "Chromecast");
-                    dev.put("ip", castDev != null && castDev.getInetAddress() != null ? castDev.getInetAddress().getHostAddress() : "");
-                    dev.put("isConnected", route.isSelected() && currentCastSession != null && currentCastSession.isConnected());
-                    outDevices.put(dev);
-                }
-
                 JSObject res = new JSObject();
-                res.put("devices", outDevices);
+                res.put("devices", buildCastDevicesArray());
                 call.resolve(res);
             }, clampedMs);
         });
@@ -2133,6 +2341,8 @@ public class OfflineMusicPlugin extends Plugin {
     @PluginMethod
     public void castToChromecast(PluginCall call) {
         String routeId = call.getString("routeId", call.getString("id", ""));
+        String deviceId = call.getString("deviceId", "");
+        String deviceName = call.getString("deviceName", "");
         String streamUrl = call.getString("streamUrl", "");
         String title = call.getString("title", "TNhac Track");
         String artist = call.getString("artist", "TNhac");
@@ -2171,29 +2381,31 @@ public class OfflineMusicPlugin extends Plugin {
                 return;
             }
 
+            startCastConnectResources();
             CastSession activeSession = castContext.getSessionManager().getCurrentCastSession();
-            MediaRouter.RouteInfo targetRoute = null;
-            if (!routeId.isEmpty()) {
-                targetRoute = discoveredCastRoutes.get(routeId);
-                if (targetRoute == null) {
-                    for (MediaRouter.RouteInfo r : mediaRouter.getRoutes()) {
-                        if (routeId.equals(r.getId())) {
-                            targetRoute = r;
-                            discoveredCastRoutes.put(routeId, r);
-                            break;
-                        }
-                    }
+            MediaRouter.RouteInfo targetRoute = findFreshCastRoute(routeId, deviceId, deviceName);
+
+            boolean sameConnectedDevice = false;
+            if (activeSession != null && activeSession.isConnected()) {
+                CastDevice activeDev = activeSession.getCastDevice();
+                if (routeId.isEmpty() || (targetRoute != null && targetRoute.isSelected())) {
+                    sameConnectedDevice = true;
+                } else if (activeDev != null && !deviceId.isEmpty() && deviceId.equals(activeDev.getDeviceId())) {
+                    sameConnectedDevice = true;
+                } else if (activeDev != null && !deviceName.isEmpty() && deviceName.equalsIgnoreCase(activeDev.getFriendlyName())) {
+                    sameConnectedDevice = true;
                 }
             }
 
-            if (activeSession != null && activeSession.isConnected()
-                    && (routeId.isEmpty() || (targetRoute != null && targetRoute.isSelected()))) {
+            if (sameConnectedDevice) {
+                cleanupPendingCastAttempt();
                 attachCastSession(activeSession);
                 loadMediaOnSession(activeSession, payload, call);
                 return;
             }
 
             if (targetRoute == null) {
+                cleanupPendingCastAttempt();
                 call.reject("Không tìm thấy thiết bị Chromecast. Hãy bấm Quét thiết bị lại.");
                 return;
             }
@@ -2203,6 +2415,8 @@ public class OfflineMusicPlugin extends Plugin {
             }
             cancelPendingCastTimeout();
             pendingCastRouteId = routeId;
+            pendingCastDeviceId = deviceId;
+            pendingCastDeviceName = deviceName;
             pendingCastPayload = payload;
             pendingCastCall = call;
 
@@ -2211,19 +2425,167 @@ public class OfflineMusicPlugin extends Plugin {
                     pendingCastPayload = null;
                     pendingCastCall = null;
                     pendingCastRouteId = null;
+                    pendingCastDeviceId = null;
+                    pendingCastDeviceName = null;
+                    cleanupPendingCastAttempt();
+                    call.reject("Hết thời gian kết nối tới Chromecast. Hãy thử dùng 'Hộp thoại Cast' hoặc kiểm tra cùng Wi-Fi 2.4/5GHz.");
+                }
+            };
+            mainHandler.postDelayed(pendingCastTimeoutRunnable, 24000);
+
+            if (activeSession != null && activeSession.isConnecting()) {
+                return;
+            }
+
+            boolean needUnselectFirst = false;
+            if (activeSession != null && activeSession.isConnected()) {
+                try {
+                    castContext.getSessionManager().endCurrentSession(true);
+                } catch (Exception ignored) {}
+                needUnselectFirst = true;
+            } else if (targetRoute.isSelected()) {
+                try {
+                    mediaRouter.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED);
+                } catch (Exception ignored) {}
+                needUnselectFirst = true;
+            }
+
+            Runnable selectAction = () -> {
+                if (pendingCastCall != call) return;
+                MediaRouter.RouteInfo fresh = findFreshCastRoute(pendingCastRouteId, pendingCastDeviceId, pendingCastDeviceName);
+                MediaRouter.RouteInfo routeToSelect = fresh != null ? fresh : targetRoute;
+                try {
+                    routeToSelect.select();
+                } catch (Exception e) {
+                    if (pendingCastCall == call) {
+                        pendingCastPayload = null;
+                        pendingCastCall = null;
+                        pendingCastRouteId = null;
+                        pendingCastDeviceId = null;
+                        pendingCastDeviceName = null;
+                        cleanupPendingCastAttempt();
+                        call.reject("Không chọn được thiết bị Chromecast: " + e.getMessage());
+                    }
+                }
+            };
+
+            if (needUnselectFirst) {
+                mainHandler.postDelayed(selectAction, 350);
+            } else {
+                mainHandler.post(selectAction);
+            }
+
+            pendingCastRetryRunnable = () -> {
+                if (pendingCastCall != call) return;
+                CastSession checkSession = castContext != null ? castContext.getSessionManager().getCurrentCastSession() : null;
+                if (checkSession == null || (!checkSession.isConnected() && !checkSession.isConnecting())) {
+                    MediaRouter.RouteInfo retryRoute = findFreshCastRoute(pendingCastRouteId, pendingCastDeviceId, pendingCastDeviceName);
+                    if (retryRoute != null) {
+                        try {
+                            if (retryRoute.isSelected()) {
+                                mediaRouter.unselect(MediaRouter.UNSELECT_REASON_DISCONNECTED);
+                                mainHandler.postDelayed(() -> {
+                                    if (pendingCastCall == call) {
+                                        try { retryRoute.select(); } catch (Exception ignored) {}
+                                    }
+                                }, 250);
+                            } else {
+                                retryRoute.select();
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+            };
+            mainHandler.postDelayed(pendingCastRetryRunnable, 5500);
+        });
+    }
+
+    @PluginMethod
+    public void openCastChooserDialog(PluginCall call) {
+        String streamUrl = call.getString("streamUrl", "");
+        String title = call.getString("title", "TNhac Track");
+        String artist = call.getString("artist", "TNhac");
+        String album = call.getString("album", "TNhac");
+        String coverUrl = call.getString("coverUrl", "");
+        String mimeType = call.getString("mimeType", "audio/mpeg");
+        double startTimeSec = call.getDouble("startTimeSec", 0.0);
+
+        if (streamUrl.isEmpty()) {
+            call.reject("Thiếu liên kết phát nhạc.");
+            return;
+        }
+
+        startLocalHttpServer();
+        updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("streamUrl", streamUrl);
+            payload.put("title", title);
+            payload.put("artist", artist);
+            payload.put("album", album);
+            payload.put("coverUrl", coverUrl != null ? coverUrl : "");
+            payload.put("mimeType", mimeType);
+            payload.put("startTimeSec", startTimeSec);
+        } catch (Exception e) {
+            call.reject("Lỗi tạo dữ liệu Chromecast.");
+            return;
+        }
+
+        mainHandler.post(() -> {
+            try {
+                ensureCastInitializedOrThrow();
+            } catch (Throwable err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "Google Cast chưa sẵn sàng.");
+                return;
+            }
+            Activity act = getActivity();
+            if (act == null || act.isFinishing()) {
+                call.reject("Không thể mở hộp thoại chọn Chromecast lúc này.");
+                return;
+            }
+
+            startCastConnectResources();
+            if (pendingCastCall != null) {
+                try { pendingCastCall.reject("Đã chuyển sang yêu cầu Chromecast mới."); } catch (Exception ignored) {}
+            }
+            cancelPendingCastTimeout();
+            pendingCastRouteId = null;
+            pendingCastDeviceId = null;
+            pendingCastDeviceName = null;
+            pendingCastPayload = payload;
+            pendingCastCall = call;
+
+            pendingCastTimeoutRunnable = () -> {
+                if (pendingCastCall == call) {
+                    pendingCastPayload = null;
+                    pendingCastCall = null;
+                    cleanupPendingCastAttempt();
                     call.reject("Hết thời gian kết nối tới Chromecast.");
                 }
             };
-            mainHandler.postDelayed(pendingCastTimeoutRunnable, 15000);
+            mainHandler.postDelayed(pendingCastTimeoutRunnable, 30000);
 
             try {
-                mediaRouter.selectRoute(targetRoute);
+                MediaRouteChooserDialog dialog = new MediaRouteChooserDialog(act);
+                dialog.setRouteSelector(castSelector);
+                dialog.setOnCancelListener(d -> {
+                    if (pendingCastCall == call) {
+                        CastSession cs = castContext != null ? castContext.getSessionManager().getCurrentCastSession() : null;
+                        if (cs == null || (!cs.isConnected() && !cs.isConnecting())) {
+                            pendingCastPayload = null;
+                            pendingCastCall = null;
+                            cleanupPendingCastAttempt();
+                            call.reject("Đã đóng hộp thoại Chromecast.");
+                        }
+                    }
+                });
+                dialog.show();
             } catch (Exception e) {
-                cancelPendingCastTimeout();
                 pendingCastPayload = null;
                 pendingCastCall = null;
-                pendingCastRouteId = null;
-                call.reject("Không chọn được thiết bị Chromecast: " + e.getMessage());
+                cleanupPendingCastAttempt();
+                call.reject("Không mở được hộp thoại Google Cast: " + e.getMessage());
             }
         });
     }
@@ -3161,6 +3523,12 @@ public class MusicPlaybackService extends Service {
         currentPositionMs = Math.max(0L, intent.getLongExtra("positionMs", 0L));
 
         updateMediaSession();
+        TnhacKnittedWidgetProvider.saveAndUpdateWidgets(
+                this,
+                currentTitle,
+                currentArtist,
+                currentPlaying || currentCasting
+        );
         Notification notification = buildNotification();
 
         if (currentPlaying || currentKeepServerAlive || currentCasting) {
@@ -3380,6 +3748,313 @@ public class MusicPlaybackService extends Service {
 }
 `;
 
+const TNHAC_KNITTED_WIDGET_PROVIDER_JAVA = `package com.tnhac.player;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.widget.RemoteViews;
+
+public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
+    public static final String ACTION_WIDGET_PLAY_PAUSE = "com.tnhac.player.WIDGET_PLAY_PAUSE";
+    public static final String ACTION_WIDGET_NEXT = "com.tnhac.player.WIDGET_NEXT";
+    public static final String ACTION_WIDGET_PREV = "com.tnhac.player.WIDGET_PREV";
+
+    private static final String PREFS_NAME = "tnhac_knitted_widget_prefs";
+    private static final String KEY_TITLE = "title";
+    private static final String KEY_ARTIST = "artist";
+    private static final String KEY_PLAYING = "playing";
+
+    public static void saveAndUpdateWidgets(Context ctx, String title, String artist, boolean playing) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                    .putString(KEY_TITLE, title != null && !title.isEmpty() ? title : "Trình Phát TNhạc")
+                    .putString(KEY_ARTIST, artist != null && !artist.isEmpty() ? artist : "Đan len cute")
+                    .putBoolean(KEY_PLAYING, playing)
+                    .apply();
+
+            AppWidgetManager awm = AppWidgetManager.getInstance(ctx.getApplicationContext());
+            ComponentName cn = new ComponentName(ctx.getApplicationContext(), TnhacKnittedWidgetProvider.class);
+            int[] ids = awm.getAppWidgetIds(cn);
+            if (ids != null && ids.length > 0) {
+                for (int appWidgetId : ids) {
+                    updateSingleWidget(ctx.getApplicationContext(), awm, appWidgetId, title, artist, playing);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+        String artist = prefs.getString(KEY_ARTIST, "Chạm để mở trình phát");
+        boolean playing = prefs.getBoolean(KEY_PLAYING, false);
+        for (int appWidgetId : appWidgetIds) {
+            updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing);
+        }
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        super.onReceive(context, intent);
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (ACTION_WIDGET_PLAY_PAUSE.equals(action)) {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            boolean wasPlaying = prefs.getBoolean(KEY_PLAYING, false);
+            String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+            String artist = prefs.getString(KEY_ARTIST, "Đan len cute");
+            if (OfflineMusicPlugin.isPluginAlive()) {
+                OfflineMusicPlugin.dispatchMediaAction(wasPlaying ? "pause" : "play", -1L);
+                saveAndUpdateWidgets(context, title, artist, !wasPlaying);
+            } else {
+                openApp(context);
+            }
+        } else if (ACTION_WIDGET_NEXT.equals(action)) {
+            if (OfflineMusicPlugin.isPluginAlive()) {
+                OfflineMusicPlugin.dispatchMediaAction("next", -1L);
+            } else {
+                openApp(context);
+            }
+        } else if (ACTION_WIDGET_PREV.equals(action)) {
+            if (OfflineMusicPlugin.isPluginAlive()) {
+                OfflineMusicPlugin.dispatchMediaAction("prev", -1L);
+            } else {
+                openApp(context);
+            }
+        }
+    }
+
+    private static void openApp(Context context) {
+        try {
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            if (launch == null) {
+                launch = new Intent(context, MainActivity.class);
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            context.startActivity(launch);
+        } catch (Exception ignored) {}
+    }
+
+    private static PendingIntent buildActionIntent(Context context, String action, int requestCode) {
+        Intent i = new Intent(context, TnhacKnittedWidgetProvider.class);
+        i.setAction(action);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(context, requestCode, i, flags);
+    }
+
+    private static void updateSingleWidget(
+            Context context,
+            AppWidgetManager appWidgetManager,
+            int appWidgetId,
+            String title,
+            String artist,
+            boolean playing
+    ) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_tnhac_knitted);
+        views.setTextViewText(R.id.widget_title, title != null && !title.isEmpty() ? title : "Trình Phát TNhạc");
+        views.setTextViewText(R.id.widget_artist, artist != null && !artist.isEmpty() ? artist : "Chạm để phát nhạc");
+        views.setImageViewResource(
+                R.id.widget_btn_play,
+                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
+        );
+
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (launch == null) {
+            launch = new Intent(context, MainActivity.class);
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(
+                context,
+                10,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        views.setOnClickPendingIntent(R.id.widget_root, openPi);
+        views.setOnClickPendingIntent(R.id.widget_cover, openPi);
+        views.setOnClickPendingIntent(R.id.widget_btn_prev, buildActionIntent(context, ACTION_WIDGET_PREV, 11));
+        views.setOnClickPendingIntent(R.id.widget_btn_play, buildActionIntent(context, ACTION_WIDGET_PLAY_PAUSE, 12));
+        views.setOnClickPendingIntent(R.id.widget_btn_next, buildActionIntent(context, ACTION_WIDGET_NEXT, 13));
+
+        appWidgetManager.updateAppWidget(appWidgetId, views);
+    }
+}
+`;
+
+const WIDGET_KNITTED_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="90dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_tnhac_knitted"
+    android:widgetCategory="home_screen" />
+`;
+
+const WIDGET_KNITTED_CARD_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FAF3E6" />
+    <corners android:radius="24dp" />
+    <stroke android:width="1.5dp" android:color="#DAC09C" />
+</shape>
+`;
+
+const WIDGET_KNITTED_STITCH_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#66FFFDF8" />
+    <corners android:radius="18dp" />
+    <stroke
+        android:width="1.2dp"
+        android:color="#C7A074"
+        android:dashWidth="6dp"
+        android:dashGap="4dp" />
+</shape>
+`;
+
+const WIDGET_KNITTED_COVER_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#EFE2CC" />
+    <corners android:radius="14dp" />
+    <stroke android:width="1dp" android:color="#D4B68F" />
+</shape>
+`;
+
+const WIDGET_KNITTED_BTN_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#FFFDF9" />
+    <stroke android:width="1dp" android:color="#DEC7A7" />
+</shape>
+`;
+
+const WIDGET_KNITTED_PLAY_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#0284C7" />
+    <stroke android:width="1.5dp" android:color="#E8D5B8" />
+</shape>
+`;
+
+const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_knitted_card_bg"
+    android:padding="5dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_knitted_stitch_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="10dp">
+
+        <ImageView
+            android:id="@+id/widget_cover"
+            android:layout_width="70dp"
+            android:layout_height="70dp"
+            android:background="@drawable/widget_knitted_cover_bg"
+            android:contentDescription="Trình Phát TNhạc"
+            android:padding="3dp"
+            android:scaleType="centerCrop"
+            android:src="@drawable/widget_knitted_default_icon" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingStart="12dp"
+            android:paddingEnd="2dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="Trình Phát TNhạc · Đan len"
+                android:textColor="#8C6239"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="Chưa phát bài hát"
+                android:textColor="#3B2818"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="Chạm để mở trình phát"
+                android:textColor="#785B43"
+                android:textSize="11.5sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/widget_btn_prev"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@drawable/widget_knitted_btn_bg"
+                    android:contentDescription="Bài trước"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_media_previous"
+                    android:tint="#4A3525" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_play"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/widget_knitted_play_bg"
+                    android:contentDescription="Phát hoặc tạm dừng"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_media_play"
+                    android:tint="#FFFFFF" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_next"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@drawable/widget_knitted_btn_bg"
+                    android:contentDescription="Bài tiếp theo"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_media_next"
+                    android:tint="#4A3525" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+`;
+
 const MAIN_ACTIVITY_JAVA = `package com.tnhac.player;
 
 import android.media.AudioManager;
@@ -3389,6 +4064,7 @@ import android.os.Looper;
 import android.view.KeyEvent;
 import android.webkit.WebSettings;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.gms.cast.framework.CastContext;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -3396,6 +4072,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OfflineMusicPlugin.class);
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        try {
+            CastContext.getSharedInstance(this);
+        } catch (Throwable ignored) {}
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings settings = this.bridge.getWebView().getSettings();
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
@@ -3428,6 +4107,7 @@ function patchAndroidManifest(manifestPath) {
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+    '<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
@@ -3460,6 +4140,20 @@ function patchAndroidManifest(manifestPath) {
     );
   }
 
+  if (!xml.includes('MediaTransferReceiver')) {
+    xml = xml.replace(
+      '</application>',
+      `    <receiver\n            android:name="androidx.mediarouter.media.MediaTransferReceiver"\n            android:exported="true" />\n    </application>`
+    );
+  }
+
+  if (!xml.includes('TnhacKnittedWidgetProvider')) {
+    xml = xml.replace(
+      '</application>',
+      `    <receiver\n            android:name=".TnhacKnittedWidgetProvider"\n            android:exported="true"\n            android:label="Trình Phát TNhạc · Đan len cute">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n            </intent-filter>\n            <meta-data\n                android:name="android.appwidget.provider"\n                android:resource="@xml/tnhac_knitted_widget_info" />\n        </receiver>\n    </application>`
+    );
+  }
+
   if (!xml.includes('MusicPlaybackService')) {
     xml = xml.replace(
       '</application>',
@@ -3483,11 +4177,32 @@ function main() {
   fs.writeFileSync(path.join(javaPackagePath, 'OfflineMusicPlugin.java'), OFFLINE_MUSIC_PLUGIN_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'CastOptionsProvider.java'), CAST_OPTIONS_PROVIDER_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MusicPlaybackService.java'), MUSIC_PLAYBACK_SERVICE_JAVA, 'utf8');
+  fs.writeFileSync(path.join(javaPackagePath, 'TnhacKnittedWidgetProvider.java'), TNHAC_KNITTED_WIDGET_PROVIDER_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MainActivity.java'), MAIN_ACTIVITY_JAVA, 'utf8');
 
-  const xmlResDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml');
+  const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+  const xmlResDir = path.join(resDir, 'xml');
+  const layoutResDir = path.join(resDir, 'layout');
+  const drawableResDir = path.join(resDir, 'drawable');
+  const drawableNodpiDir = path.join(resDir, 'drawable-nodpi');
   fs.mkdirSync(xmlResDir, { recursive: true });
+  fs.mkdirSync(layoutResDir, { recursive: true });
+  fs.mkdirSync(drawableResDir, { recursive: true });
+  fs.mkdirSync(drawableNodpiDir, { recursive: true });
+
   fs.writeFileSync(path.join(xmlResDir, 'network_security_config.xml'), NETWORK_SECURITY_CONFIG_XML, 'utf8');
+  fs.writeFileSync(path.join(xmlResDir, 'tnhac_knitted_widget_info.xml'), WIDGET_KNITTED_INFO_XML, 'utf8');
+  fs.writeFileSync(path.join(layoutResDir, 'widget_tnhac_knitted.xml'), WIDGET_KNITTED_LAYOUT_XML, 'utf8');
+  fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_card_bg.xml'), WIDGET_KNITTED_CARD_BG_XML, 'utf8');
+  fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_stitch_bg.xml'), WIDGET_KNITTED_STITCH_BG_XML, 'utf8');
+  fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_cover_bg.xml'), WIDGET_KNITTED_COVER_BG_XML, 'utf8');
+  fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_btn_bg.xml'), WIDGET_KNITTED_BTN_BG_XML, 'utf8');
+  fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_play_bg.xml'), WIDGET_KNITTED_PLAY_BG_XML, 'utf8');
+
+  const widgetDefaultIconSrc = path.join(rootDir, 'public', 'app-icon.png');
+  if (fs.existsSync(widgetDefaultIconSrc)) {
+    fs.copyFileSync(widgetDefaultIconSrc, path.join(drawableNodpiDir, 'widget_knitted_default_icon.png'));
+  }
 
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
   patchAndroidManifest(manifestPath);
@@ -3495,7 +4210,6 @@ function main() {
   const installKnittedAppIcons = () => {
     const srcIconsDir = path.join(rootDir, 'public', 'android-icons');
     if (!fs.existsSync(srcIconsDir)) return;
-    const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
     const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
     for (const d of densities) {
       const dstDir = path.join(resDir, `mipmap-${d}`);
@@ -3549,7 +4263,7 @@ function main() {
       'implementation "androidx.documentfile:documentfile:1.0.1"',
       'implementation "org.nanohttpd:nanohttpd:2.3.1"',
       'implementation "com.google.android.gms:play-services-cast-framework:22.0.0"',
-      'implementation "androidx.mediarouter:mediarouter:1.7.0"',
+      'implementation "androidx.mediarouter:mediarouter:1.8.1"',
     ];
     for (const dep of depsToAdd) {
       const artifactKey = dep.split('"')[1]?.split(':').slice(0, 2).join(':');

@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Track } from '../types/music';
 import { isCapacitorNative, resolveApiUrl } from '../utils/api';
 import {
+  addNativeCastDevicesListener,
   addNativeCastListener,
   castToNativeChromecast,
   disconnectNativeCast,
   discoverNativeCastDevices,
   getNativeCastStatus,
+  getNativeDiscoveredCastDevices,
   getNativeServerInfo,
   hasNativeOfflineScanner,
   nativeCastControl,
+  openNativeCastChooserDialog,
   toLanProxyUrl,
   type NativeCastDevice,
   type NativeCastStatus,
@@ -213,6 +216,40 @@ export function useChromecast(opts?: { onTrackEnded?: () => void }) {
     };
   }, []);
 
+  // Automatically keep available Chromecast devices populated & synced in real time on native
+  useEffect(() => {
+    if (!isCapacitorNative() || !hasNativeOfflineScanner()) return;
+    let disposed = false;
+    let removeDevicesListener = () => {};
+
+    void getNativeDiscoveredCastDevices().then((cached) => {
+      if (disposed || !Array.isArray(cached) || cached.length === 0) return;
+      setDevices(cached);
+    });
+
+    void addNativeCastDevicesListener((liveDevices) => {
+      if (disposed) return;
+      setDevices(liveDevices);
+    }).then((unsub) => {
+      if (disposed) unsub();
+      else removeDevicesListener = unsub;
+    });
+
+    // Trigger an initial background warm-scan so devices appear immediately when Cast modal opens
+    void discoverNativeCastDevices(2200)
+      .then((found) => {
+        if (!disposed && Array.isArray(found) && found.length > 0) {
+          setDevices(found);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      removeDevicesListener();
+    };
+  }, []);
+
   const ensureWebCastSdk = useCallback(async (): Promise<WebCastWindow> => {
     const w = window as unknown as WebCastWindow;
     if (w.cast?.framework?.CastContext && w.chrome?.cast) {
@@ -327,6 +364,8 @@ export function useChromecast(opts?: { onTrackEnded?: () => void }) {
           const res = await castToNativeChromecast({
             routeId: device.routeId || device.id,
             id: device.id,
+            deviceId: (device as CastDeviceInfo & { deviceId?: string }).deviceId || device.id,
+            deviceName: device.name,
             streamUrl,
             title: track.title,
             artist: track.artist,
@@ -475,6 +514,72 @@ export function useChromecast(opts?: { onTrackEnded?: () => void }) {
     [activeDevice]
   );
 
+  const openSystemCastChooser = useCallback(
+    async (track: Track, startTimeSec = 0) => {
+      if (!isCapacitorNative() || !hasNativeOfflineScanner()) {
+        await scanDevices();
+        return;
+      }
+      setCasting(true);
+      setCastError('');
+      setCastMessage('');
+      isLoadingNextRef.current = true;
+      try {
+        const mimeType = mimeFromFileName(
+          track.fileName || (track.format ? `track.${track.format}` : '')
+        );
+        let streamUrl = '';
+        let coverUrl = track.coverUrl || '';
+
+        if (track.source === 'offline') {
+          const info = await getNativeServerInfo();
+          if (info?.lanBaseUrl && track.localObjectUrl) {
+            streamUrl = toLanProxyUrl(track.localObjectUrl, info.lanBaseUrl) || '';
+            coverUrl = toLanProxyUrl(track.coverUrl, info.lanBaseUrl) || '';
+          } else if (track.lanStreamUrl) {
+            streamUrl = track.lanStreamUrl;
+            coverUrl = track.lanCoverUrl || coverUrl;
+          }
+        } else {
+          streamUrl = resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/stream`);
+          if (coverUrl && coverUrl.startsWith('/')) {
+            coverUrl = resolveApiUrl(coverUrl);
+          }
+        }
+
+        if (!streamUrl || streamUrl.startsWith('blob:')) {
+          throw new Error('Không tạo được liên kết HTTP nội bộ (NanoHTTPD) để Chromecast phát tệp này.');
+        }
+
+        const res = await openNativeCastChooserDialog({
+          streamUrl,
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          coverUrl,
+          mimeType,
+          startTimeSec,
+        });
+        setActiveDevice({
+          id: res.deviceName || 'chromecast',
+          routeId: res.deviceName || 'chromecast',
+          name: res.deviceName || 'Chromecast',
+          isConnected: true,
+        });
+        setCastMessage(`Đang phát "${track.title}" lên ${res.deviceName || 'Chromecast'}`);
+      } catch (err) {
+        isLoadingNextRef.current = false;
+        const msg = err instanceof Error ? err.message : 'Lỗi kết nối Chromecast.';
+        if (!/đã đóng|cancelled/i.test(msg)) {
+          setCastError(msg);
+        }
+      } finally {
+        setCasting(false);
+      }
+    },
+    [scanDevices]
+  );
+
   const disconnect = useCallback(async () => {
     await controlPlayback('stop');
   }, [controlPlayback]);
@@ -491,6 +596,7 @@ export function useChromecast(opts?: { onTrackEnded?: () => void }) {
     castError,
     scanDevices,
     castTrack,
+    openSystemCastChooser,
     controlPlayback,
     disconnect,
   };

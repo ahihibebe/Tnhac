@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useIsDesktop, useProgressiveSlice } from '../hooks/useViewport';
 import type { AppearanceSettings, FormatFilter, Track } from '../types/music';
-import { formatBitAndKhz, formatFileSize, isHiFiTrack, isHiResAudio } from '../utils/format';
+import { formatBitAndKhz, formatTime, isHiFiTrack, isHiResAudio } from '../utils/format';
 import { MarqueeText } from './MarqueeText';
 import { TrackCoverImage } from './TrackCoverImage';
 
@@ -381,8 +381,8 @@ export const OfflinePanel = memo(function OfflinePanel({
             </div>
             <div
               className="rounded-lg bg-white/85 border border-sky-100 px-2 py-2 flex items-center justify-center gap-1.5"
-              title="Hi-Fi / Lossless"
-              aria-label={`Hi-Fi / Lossless: ${hiFiCount}`}
+              title="Lossless"
+              aria-label={`Lossless: ${hiFiCount}`}
             >
               <svg viewBox="0 0 44 22" className="w-10 h-5 shrink-0" aria-hidden="true">
                 <rect
@@ -523,8 +523,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                     ) : null}
                   </div>
                 </div>
-                <span className="text-xs font-mono text-slate-400 shrink-0">
-                  {formatFileSize(track.fileSize)}
+                <span className="text-xs font-mono text-slate-400 shrink-0 tabular-nums">
+                  {track.duration > 0 ? formatTime(track.duration) : '—'}
                 </span>
               </button>
             );
@@ -551,7 +551,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 <th className="py-3 px-3">Ca sĩ</th>
                 <th className="py-3 px-3 hidden md:table-cell">Thư mục</th>
                 <th className="py-3 px-3 text-right">Định dạng</th>
-                <th className="py-3 pl-3 pr-6 text-right">Dung lượng</th>
+                <th className="py-3 pl-3 pr-6 text-right">Thời gian</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
@@ -603,8 +603,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                       {track.format}
                       {bitKhz ? ` · ${bitKhz}` : ''}
                     </td>
-                    <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500">
-                      {formatFileSize(track.fileSize)}
+                    <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500 tabular-nums">
+                      {track.duration > 0 ? formatTime(track.duration) : '—'}
                     </td>
                   </tr>
                 );

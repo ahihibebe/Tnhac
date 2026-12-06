@@ -27,6 +27,25 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 62px;
   }
+
+  .tnhac-knit-card {
+    background-color: #faf3e6;
+    background-image:
+      repeating-linear-gradient(
+        135deg,
+        rgba(205, 168, 122, 0.1) 0px,
+        rgba(205, 168, 122, 0.1) 2px,
+        transparent 2px,
+        transparent 8px
+      ),
+      repeating-linear-gradient(
+        45deg,
+        rgba(255, 255, 255, 0.52) 0px,
+        rgba(255, 255, 255, 0.52) 2px,
+        transparent 2px,
+        transparent 8px
+      );
+  }
 }
 
 /* Crisp custom range inputs */
@@ -113,6 +132,19 @@ input[type="range"].ttpod-range::-moz-range-thumb {
 .animate-tnhac-ticker-sweep {
   padding-left: 100%;
   animation: tnhac-ticker-sweep linear 1 forwards;
+}
+
+@keyframes tnhac-yarn-sway {
+  0%, 100% {
+    transform: rotate(-4deg) translateY(0);
+  }
+  50% {
+    transform: rotate(4deg) translateY(-1.5px);
+  }
+}
+
+.animate-tnhac-yarn-sway {
+  animation: tnhac-yarn-sway 2.8s ease-in-out infinite;
 }
 
 @keyframes tnhac-mario-run {
@@ -452,7 +484,8 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   .animate-shard-tr,
   .animate-shard-bl,
   .animate-shard-br,
-  .animate-coin-pop {
+  .animate-coin-pop,
+  .animate-tnhac-yarn-sway {
     animation: none;
     padding-left: 0;
   }

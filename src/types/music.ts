@@ -57,7 +57,7 @@ export type EqPresetId = 'flat' | 'bass' | 'crystal' | 'acoustic' | 'vocal';
 
 export type FormatFilter =
   | 'all'
-  | 'hifi'
+  | 'hires'
   | 'lossless'
   | 'wav'
   | 'flac'
@@ -79,4 +79,5 @@ export interface AppearanceSettings {
   defaultCoverOffsetY: number; // -60 to 60 (% vertical pan offset)
   marqueeTxtFileName?: string;
   marqueeTxtLines?: string[];
+  knittedWidgetEnabled?: boolean;
 }

@@ -40,6 +40,7 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
+import { KnittedPlayerWidget, KnittedYarnBallIcon } from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
@@ -94,7 +95,6 @@ import {
   formatBitAndKhz,
   formatFileSize,
   formatTime,
-  isHiFiTrack,
   isHiResAudio,
   isLosslessAudio,
 } from './utils/format';
@@ -137,6 +137,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   defaultCoverOffsetY: 0,
   marqueeTxtFileName: '',
   marqueeTxtLines: [],
+  knittedWidgetEnabled: true,
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
@@ -255,7 +256,7 @@ const FORMAT_FILTER_OPTIONS: Array<{ id: FormatFilter; label: string }> = [
 
 const OFFLINE_FORMAT_FILTER_OPTIONS: Array<{ id: FormatFilter; label: string }> = [
   { id: 'all', label: 'Tất cả' },
-  { id: 'hifi', label: 'Hi-Fi' },
+  { id: 'hires', label: 'Hi-Res' },
   { id: 'lossless', label: 'Lossless' },
   ...FORMAT_FILTER_OPTIONS.filter((opt) => opt.id !== 'all'),
 ];
@@ -296,6 +297,8 @@ function loadSavedAppearance(): AppearanceSettings {
             .map((item) => item.trim())
             .filter(Boolean)
         : [],
+      knittedWidgetEnabled:
+        typeof parsed.knittedWidgetEnabled === 'boolean' ? parsed.knittedWidgetEnabled : true,
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -323,7 +326,7 @@ function estimateBitrateKbps(track: Track): number {
 
 function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'hifi') return isHiFiTrack(track);
+  if (filter === 'hires') return isHiResAudio(track);
   if (filter === 'lossless') return isLosslessAudio(track);
   const fmt = track.format.toLowerCase();
   if (filter === 'flac') return fmt === 'flac';
@@ -399,6 +402,7 @@ export default function App() {
   eqPresetRef.current = eqPreset;
   const [openToolbarMenu, setOpenToolbarMenu] = useState<'visualizer' | 'eq' | 'trackMore' | null>(null);
   const [trackEditMode, setTrackEditMode] = useState<'tag' | 'cover' | null>(null);
+  const [floatingWidgetOpen, setFloatingWidgetOpen] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [lyricsSearchState, setLyricsSearchState] = useState<VisualizerLyricsSearchState>({
     searching: false,
@@ -2789,7 +2793,22 @@ export default function App() {
                       </div>
                     )}
 
-                    <div aria-hidden="true" />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setFloatingWidgetOpen((prev) => !prev)}
+                        aria-pressed={floatingWidgetOpen}
+                        aria-label={floatingWidgetOpen ? 'Ẩn widget đan len' : 'Mở widget đan len cute'}
+                        title="Widget đan len cute"
+                        className={`w-8 h-8 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center transition-colors ${
+                          floatingWidgetOpen
+                            ? 'border-[#C7A074] bg-[#FAF3E6] shadow-xs'
+                            : 'border-[#E6D4BC] bg-[#FAF3E6]/75 hover:bg-[#FAF3E6]'
+                        }`}
+                      >
+                        <KnittedYarnBallIcon className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Progress Seekbar above Transport Row */}
@@ -2998,76 +3017,91 @@ export default function App() {
         </main>
 
         {/* Compact Mini Transport Bar when browsing Library, Offline, or Admin */}
-        {activeTab !== 'player' && currentTrack && (
-          <div
-            style={barSurfaceStyle}
-            className="sticky bottom-14 sm:bottom-0 z-30 border-t border-slate-200/70"
-          >
-            <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-              <button
-                type="button"
-                onClick={() => setActiveTab('player')}
-                className="flex items-center gap-3 min-w-0 text-left"
-              >
-                <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
-                  <TrackCoverImage
-                    track={currentTrack}
-                    appearance={appearance}
-                    alt={currentTrack.title}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900 truncate">
-                    {currentTrack.title}
-                  </p>
-                  <p className="text-xs text-slate-500 truncate">
-                    {!currentTrack.artist?.trim() ||
-                    /^(nhạc trên máy|nghệ sĩ chưa rõ|không rõ|unknown|unknown artist|thư mục download|tệp trên máy)$/i.test(
-                      currentTrack.artist.trim()
-                    )
-                      ? 'Nghệ sĩ chưa xác định'
-                      : currentTrack.artist}
-                  </p>
-                </div>
-              </button>
+        {activeTab !== 'player' &&
+          currentTrack &&
+          (appearance.knittedWidgetEnabled !== false ? (
+            <KnittedPlayerWidget
+              variant="bar"
+              track={currentTrack}
+              appearance={appearance}
+              isPlaying={isPlaying}
+              currentTime={currentTime}
+              duration={duration}
+              onTogglePlay={togglePlayPause}
+              onPrev={handlePrev}
+              onNext={handleNext}
+              onOpenPlayer={() => setActiveTab('player')}
+            />
+          ) : (
+            <div
+              style={barSurfaceStyle}
+              className="sticky bottom-14 sm:bottom-0 z-30 border-t border-slate-200/70"
+            >
+              <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('player')}
+                  className="flex items-center gap-3 min-w-0 text-left"
+                >
+                  <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                    <TrackCoverImage
+                      track={currentTrack}
+                      appearance={appearance}
+                      alt={currentTrack.title}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-900 truncate">
+                      {currentTrack.title}
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      {!currentTrack.artist?.trim() ||
+                      /^(nhạc trên máy|nghệ sĩ chưa rõ|không rõ|unknown|unknown artist|thư mục download|tệp trên máy)$/i.test(
+                        currentTrack.artist.trim()
+                      )
+                        ? 'Nghệ sĩ chưa xác định'
+                        : currentTrack.artist}
+                    </p>
+                  </div>
+                </button>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="hidden sm:inline text-xs font-mono text-slate-400 mr-2">
-                  {formatTime(currentTime)} / {formatTime(duration)}
-                </span>
-                <button
-                  type="button"
-                  onClick={handlePrev}
-                  aria-label="Bài trước"
-                  className="p-2 text-slate-600 hover:text-slate-900"
-                >
-                  <SkipBack className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={togglePlayPause}
-                  aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                  className="w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center"
-                >
-                  {isPlaying ? (
-                    <Pause className="w-4 h-4" />
-                  ) : (
-                    <Play className="w-4 h-4 ml-0.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleNext}
-                  aria-label="Bài tiếp theo"
-                  className="p-2 text-slate-600 hover:text-slate-900"
-                >
-                  <SkipForward className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="hidden sm:inline text-xs font-mono text-slate-400 mr-2">
+                    {formatTime(currentTime)} / {formatTime(duration)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handlePrev}
+                    aria-label="Bài trước"
+                    className="p-2 text-slate-600 hover:text-slate-900"
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
+                    className="w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center"
+                  >
+                    {isPlaying ? (
+                      <Pause className="w-4 h-4" />
+                    ) : (
+                      <Play className="w-4 h-4 ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNext}
+                    aria-label="Bài tiếp theo"
+                    className="p-2 text-slate-600 hover:text-slate-900"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          ))}
 
         {/* TApp-style Bottom Tab Bar on Mobile */}
         <nav
@@ -3129,6 +3163,23 @@ export default function App() {
         </nav>
       </div>
 
+      {/* Floating Draggable Cute Knitted Yarn Widget */}
+      {floatingWidgetOpen && (
+        <KnittedPlayerWidget
+          variant="floating"
+          track={currentTrack}
+          appearance={appearance}
+          isPlaying={isPlaying}
+          currentTime={currentTime}
+          duration={duration}
+          onTogglePlay={togglePlayPause}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onOpenPlayer={() => setActiveTab('player')}
+          onClose={() => setFloatingWidgetOpen(false)}
+        />
+      )}
+
       {/* Cài đặt Drawer (lazy-loaded & mounted only when open) */}
       {settingsOpen && (
         <Suspense fallback={null}>
@@ -3141,6 +3192,15 @@ export default function App() {
             adminUsername={adminUsername}
             b2Status={b2Status}
             onOpenAdmin={() => setActiveTab('admin')}
+            currentTrack={currentTrack}
+            isPlaying={isPlaying}
+            currentTime={currentTime}
+            duration={duration}
+            onTogglePlay={togglePlayPause}
+            onPrev={handlePrev}
+            onNext={handleNext}
+            floatingWidgetOpen={floatingWidgetOpen}
+            onToggleFloatingWidget={() => setFloatingWidgetOpen((prev) => !prev)}
           />
         </Suspense>
       )}
@@ -3177,6 +3237,14 @@ export default function App() {
             castMessage={chromecast.castMessage}
             castError={chromecast.castError}
             onScanCast={chromecast.scanDevices}
+            onOpenSystemCastChooser={() => {
+              if (!currentTrack) return;
+              audioRef.current?.pause();
+              plainAudioRef.current?.pause();
+              const resumePos =
+                currentTime > 1 && duration > 0 && currentTime < duration - 2 ? currentTime : 0;
+              void chromecast.openSystemCastChooser(currentTrack, resumePos);
+            }}
             onCastDevice={(dev) => {
               if (!currentTrack) return;
               audioRef.current?.pause();
