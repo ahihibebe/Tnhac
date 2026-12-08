@@ -30,6 +30,13 @@ import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -45,6 +52,7 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.util.Base64;
 import android.util.Size;
 
 import androidx.activity.result.ActivityResult;
@@ -175,6 +183,8 @@ public class OfflineMusicPlugin extends Plugin {
     private ContentObserver systemVolumeObserver;
     private static volatile WeakReference<OfflineMusicPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean appInForeground = false;
+    private static volatile String lastWidgetCoverUrl = "__UNSET__";
+    private static volatile String expectedWidgetCoverUrl = "";
 
     // Google Cast / Chromecast state
     private CastContext castContext;
@@ -823,6 +833,30 @@ public class OfflineMusicPlugin extends Plugin {
         plugin.mainHandler.post(() -> plugin.notifyListeners("mediaControlAction", data));
     }
 
+    public static void shutdownAndExitApp(Context ctx) {
+        try {
+            stopLocalHttpServerInternal();
+        } catch (Exception ignored) {}
+        OfflineMusicPlugin plugin = activeInstance.get();
+        if (plugin != null) {
+            try {
+                plugin.stopLanSyncRoomInternal();
+            } catch (Exception ignored) {}
+            plugin.mainHandler.post(() -> {
+                try {
+                    android.app.Activity act = plugin.getActivity();
+                    if (act != null && !act.isFinishing()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            act.finishAndRemoveTask();
+                        } else {
+                            act.finishAffinity();
+                        }
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
     @PluginMethod
     public void consumePendingWidgetAction(PluginCall call) {
         String action = "";
@@ -849,11 +883,30 @@ public class OfflineMusicPlugin extends Plugin {
         String title = call.getString("title", "TNhac");
         String artist = call.getString("artist", "Trình phát nhạc Hi-Res");
         String album = call.getString("album", "TNhac");
+        String coverUrl = call.getString("coverUrl", "");
         double durationSec = call.getDouble("durationSec", 0.0);
         double positionSec = call.getDouble("positionSec", 0.0);
 
-        updateBackgroundServiceState(playing, keepServerAlive, casting, title, artist, album, durationSec, positionSec);
+        updateBackgroundServiceState(playing, keepServerAlive, casting, title, artist, album, coverUrl, durationSec, positionSec);
 
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updateWidgetLyrics(PluginCall call) {
+        try {
+            Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
+            String title = call.getString("title", "Trình Phát TNhạc");
+            String artist = call.getString("artist", "Đan len cute");
+            boolean playing = Boolean.TRUE.equals(call.getBoolean("playing", false));
+            String prev = call.getString("prev", "");
+            String current = call.getString("current", "");
+            String next = call.getString("next", "");
+            String next2 = call.getString("next2", "");
+            TnhacLyricsWidgetProvider.saveAndUpdateLyricsWidgets(ctx, title, artist, playing, prev, current, next, next2);
+        } catch (Exception ignored) {}
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
@@ -866,6 +919,7 @@ public class OfflineMusicPlugin extends Plugin {
             String title,
             String artist,
             String album,
+            String coverUrl,
             double durationSec,
             double positionSec
     ) {
@@ -876,7 +930,32 @@ public class OfflineMusicPlugin extends Plugin {
             }
             String safeTitle = title != null && !title.trim().isEmpty() ? title : "Trình Phát TNhạc";
             String safeArtist = artist != null && !artist.trim().isEmpty() ? artist : "Đan len cute";
+            String cleanCoverUrl = coverUrl != null ? coverUrl.trim() : "";
+
+            if (!cleanCoverUrl.equals(lastWidgetCoverUrl)) {
+                lastWidgetCoverUrl = cleanCoverUrl;
+                expectedWidgetCoverUrl = cleanCoverUrl;
+                if (cleanCoverUrl.isEmpty()) {
+                    try {
+                        File cacheFile = new File(ctx.getFilesDir(), "widget_cover_cache.png");
+                        if (cacheFile.exists()) cacheFile.delete();
+                    } catch (Exception ignored) {}
+                    TnhacKnittedWidgetProvider.saveCoverPath(ctx, "");
+                } else {
+                    TnhacKnittedWidgetProvider.saveCoverPath(ctx, "");
+                    final String targetUrl = cleanCoverUrl;
+                    executor.execute(() -> {
+                        String savedPath = fetchAndSaveWidgetCover(ctx, targetUrl);
+                        if (targetUrl.equals(expectedWidgetCoverUrl)) {
+                            TnhacKnittedWidgetProvider.saveCoverPath(ctx, savedPath != null ? savedPath : "");
+                            TnhacKnittedWidgetProvider.refreshAllWidgets(ctx);
+                        }
+                    });
+                }
+            }
+
             TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, safeTitle, safeArtist, playing || casting);
+            TnhacLyricsWidgetProvider.saveAndUpdatePlayState(ctx, safeTitle, safeArtist, playing || casting);
 
             Intent svc = new Intent(ctx, MusicPlaybackService.class);
             svc.setAction(MusicPlaybackService.ACTION_UPDATE);
@@ -899,6 +978,102 @@ public class OfflineMusicPlugin extends Plugin {
                 ctx.startService(svc);
             }
         } catch (Exception ignored) {}
+    }
+
+    private static String fetchAndSaveWidgetCover(Context ctx, String sourceUrl) {
+        if (ctx == null || sourceUrl == null || sourceUrl.isEmpty()) return "";
+        Bitmap raw = null;
+        try {
+            if (sourceUrl.startsWith("data:")) {
+                int commaIdx = sourceUrl.indexOf(',');
+                if (commaIdx > 0) {
+                    String meta = sourceUrl.substring(0, commaIdx);
+                    String payload = sourceUrl.substring(commaIdx + 1);
+                    if (meta.contains(";base64")) {
+                        byte[] bytes = Base64.decode(payload, Base64.DEFAULT);
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                        opts.inSampleSize = calculateInSampleSize(opts.outWidth, opts.outHeight, 224, 224);
+                        opts.inJustDecodeBounds = false;
+                        raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                    }
+                }
+            } else if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
+                HttpURLConnection conn = (HttpURLConnection) new URL(sourceUrl).openConnection();
+                conn.setConnectTimeout(3500);
+                conn.setReadTimeout(3500);
+                conn.setInstanceFollowRedirects(true);
+                conn.connect();
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    try (InputStream is = conn.getInputStream();
+                         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        int total = 0;
+                        while ((n = is.read(buf)) != -1) {
+                            total += n;
+                            if (total > 4 * 1024 * 1024) break;
+                            baos.write(buf, 0, n);
+                        }
+                        byte[] bytes = baos.toByteArray();
+                        if (bytes.length > 0) {
+                            BitmapFactory.Options opts = new BitmapFactory.Options();
+                            opts.inJustDecodeBounds = true;
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                            opts.inSampleSize = calculateInSampleSize(opts.outWidth, opts.outHeight, 224, 224);
+                            opts.inJustDecodeBounds = false;
+                            raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                        }
+                    }
+                }
+                conn.disconnect();
+            }
+            if (raw == null || raw.getWidth() <= 0 || raw.getHeight() <= 0) {
+                return "";
+            }
+            int size = 192;
+            int minSide = Math.min(raw.getWidth(), raw.getHeight());
+            int cropX = Math.max(0, (raw.getWidth() - minSide) / 2);
+            int cropY = Math.max(0, (raw.getHeight() - minSide) / 2);
+            Bitmap squared = Bitmap.createBitmap(raw, cropX, cropY, minSide, minSide);
+            Bitmap scaled = Bitmap.createScaledBitmap(squared, size, size, true);
+            Bitmap rounded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(rounded);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Rect rect = new Rect(0, 0, size, size);
+            RectF rectF = new RectF(rect);
+            canvas.drawARGB(0, 0, 0, 0);
+            paint.setColor(0xFFFFFFFF);
+            canvas.drawRoundRect(rectF, 26f, 26f, paint);
+            paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            canvas.drawBitmap(scaled, rect, rect, paint);
+
+            File outFile = new File(ctx.getFilesDir(), "widget_cover_cache.png");
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                rounded.compress(Bitmap.CompressFormat.PNG, 90, fos);
+            }
+            if (squared != raw) squared.recycle();
+            if (scaled != squared) scaled.recycle();
+            rounded.recycle();
+            raw.recycle();
+            return outFile.getAbsolutePath();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static int calculateInSampleSize(int width, int height, int reqW, int reqH) {
+        int inSampleSize = 1;
+        if (height > reqH || width > reqW) {
+            int halfH = height / 2;
+            int halfW = width / 2;
+            while ((halfH / inSampleSize) >= reqH && (halfW / inSampleSize) >= reqW) {
+                inSampleSize *= 2;
+            }
+        }
+        return Math.max(1, inSampleSize);
     }
 
     private void startLocalHttpServer() {
@@ -3449,6 +3624,7 @@ public class MusicPlaybackService extends Service {
     public static final String ACTION_NEXT = "com.tnhac.player.ACTION_NEXT";
     public static final String ACTION_PREV = "com.tnhac.player.ACTION_PREV";
     public static final String ACTION_STOP = "com.tnhac.player.ACTION_STOP";
+    public static final String ACTION_EXIT = "com.tnhac.player.ACTION_EXIT";
 
     private static final String CHANNEL_ID = "tnhac_playback_channel";
     private static final int NOTIFICATION_ID = 38470;
@@ -3527,6 +3703,26 @@ public class MusicPlaybackService extends Service {
             stopForegroundCompat(true);
             isForeground = false;
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_EXIT.equals(action)) {
+            keepAliveFlag = false;
+            currentPlaying = false;
+            currentKeepServerAlive = false;
+            currentCasting = false;
+            OfflineMusicPlugin.dispatchMediaAction("exit", -1L);
+            TnhacKnittedWidgetProvider.saveAndUpdateWidgets(this, currentTitle, currentArtist, false);
+            TnhacLyricsWidgetProvider.saveAndUpdatePlayState(this, currentTitle, currentArtist, false);
+            updateMediaSession();
+            releaseLocks();
+            stopForegroundCompat(true);
+            isForeground = false;
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(NOTIFICATION_ID);
+            }
+            stopSelf();
+            OfflineMusicPlugin.shutdownAndExitApp(getApplicationContext());
             return START_NOT_STICKY;
         }
         if (ACTION_PLAY.equals(action)) {
@@ -3710,6 +3906,12 @@ public class MusicPlaybackService extends Service {
                 makeActionPendingIntent(ACTION_NEXT, 3)
         ).build();
 
+        Notification.Action exitAction = new Notification.Action.Builder(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Thoát",
+                makeActionPendingIntent(ACTION_EXIT, 4)
+        ).build();
+
         String sub = currentCasting
                 ? "Đang phát Chromecast · Giữ máy chủ chạy nền"
                 : currentPlaying
@@ -3733,6 +3935,7 @@ public class MusicPlaybackService extends Service {
                 .addAction(prevAction)
                 .addAction(playPauseAction)
                 .addAction(nextAction)
+                .addAction(exitAction)
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(mediaSession.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2));
@@ -3790,14 +3993,20 @@ const TNHAC_KNITTED_WIDGET_PROVIDER_JAVA = `package com.tnhac.player;
 
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.RemoteViews;
+
+import java.io.File;
 
 public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_WIDGET_PLAY_PAUSE = "com.tnhac.player.WIDGET_PLAY_PAUSE";
@@ -3808,6 +4017,7 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
     private static final String KEY_TITLE = "title";
     private static final String KEY_ARTIST = "artist";
     private static final String KEY_PLAYING = "playing";
+    private static final String KEY_COVER_PATH = "cover_path";
     private static final String KEY_PENDING_ACTION = "pending_action";
     private static final String KEY_PENDING_TIME = "pending_time";
     private static final long PENDING_ACTION_TTL_MS = 25000L;
@@ -3845,6 +4055,33 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
             }
         } catch (Exception ignored) {}
         return new String[] { "", "0" };
+    }
+
+    public static void saveCoverPath(Context ctx, String coverPath) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(KEY_COVER_PATH, coverPath != null ? coverPath : "").apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static void refreshAllWidgets(Context ctx) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+            String artist = prefs.getString(KEY_ARTIST, "Đan len cute");
+            boolean playing = prefs.getBoolean(KEY_PLAYING, false)
+                    && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
+            AppWidgetManager awm = AppWidgetManager.getInstance(ctx.getApplicationContext());
+            ComponentName cn = new ComponentName(ctx.getApplicationContext(), TnhacKnittedWidgetProvider.class);
+            int[] ids = awm.getAppWidgetIds(cn);
+            if (ids != null && ids.length > 0) {
+                for (int appWidgetId : ids) {
+                    updateSingleWidget(ctx.getApplicationContext(), awm, appWidgetId, title, artist, playing);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     public static void saveAndUpdateWidgets(Context ctx, String title, String artist, boolean playing) {
@@ -3910,9 +4147,11 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
                 clearPendingAction(context);
                 OfflineMusicPlugin.dispatchMediaAction(targetAction, -1L);
                 saveAndUpdateWidgets(context, title, artist, !alivePlaying);
+                TnhacLyricsWidgetProvider.saveAndUpdatePlayState(context, title, artist, !alivePlaying);
             } else {
                 savePendingAction(context, "play");
                 saveAndUpdateWidgets(context, title, artist, true);
+                TnhacLyricsWidgetProvider.saveAndUpdatePlayState(context, title, artist, true);
                 openApp(context);
             }
         } else if (ACTION_WIDGET_NEXT.equals(action)) {
@@ -3934,7 +4173,7 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static void openApp(Context context) {
+    public static void openApp(Context context) {
         try {
             Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
             if (launch == null) {
@@ -3945,7 +4184,7 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         } catch (Exception ignored) {}
     }
 
-    private static PendingIntent buildActionIntent(Context context, String action, int requestCode) {
+    public static PendingIntent buildActionIntent(Context context, String action, int requestCode) {
         Intent i = new Intent(context, TnhacKnittedWidgetProvider.class);
         i.setAction(action);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
@@ -3967,6 +4206,25 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
                 R.id.widget_btn_play,
                 playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
         );
+
+        boolean appliedCover = false;
+        try {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String coverPath = prefs.getString(KEY_COVER_PATH, "");
+            if (coverPath != null && !coverPath.isEmpty()) {
+                File f = new File(coverPath);
+                if (f.exists() && f.length() > 0L) {
+                    Bitmap bmp = BitmapFactory.decodeFile(coverPath);
+                    if (bmp != null) {
+                        views.setImageViewBitmap(R.id.widget_cover, bmp);
+                        appliedCover = true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        if (!appliedCover) {
+            views.setImageViewResource(R.id.widget_cover, R.drawable.widget_knitted_default_icon);
+        }
 
         try {
             Bundle opts = appWidgetManager.getAppWidgetOptions(appWidgetId);
@@ -4001,8 +4259,205 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
 }
 `;
 
+const TNHAC_LYRICS_WIDGET_PROVIDER_JAVA = `package com.tnhac.player;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.RemoteViews;
+
+public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
+    private static final String PREFS_NAME = "tnhac_lyrics_widget_prefs";
+    private static final String KEY_TITLE = "title";
+    private static final String KEY_ARTIST = "artist";
+    private static final String KEY_PLAYING = "playing";
+    private static final String KEY_PREV_LINE = "prev_line";
+    private static final String KEY_CUR_LINE = "cur_line";
+    private static final String KEY_NEXT_LINE = "next_line";
+    private static final String KEY_NEXT2_LINE = "next2_line";
+
+    public static void saveAndUpdatePlayState(Context ctx, String title, String artist, boolean playing) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                    .putString(KEY_TITLE, title != null && !title.isEmpty() ? title : "Trình Phát TNhạc")
+                    .putString(KEY_ARTIST, artist != null && !artist.isEmpty() ? artist : "Đan len cute")
+                    .putBoolean(KEY_PLAYING, playing)
+                    .apply();
+            refreshWidgets(ctx);
+        } catch (Exception ignored) {}
+    }
+
+    public static void saveAndUpdateLyricsWidgets(
+            Context ctx,
+            String title,
+            String artist,
+            boolean playing,
+            String prevLine,
+            String curLine,
+            String nextLine,
+            String next2Line
+    ) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                    .putString(KEY_TITLE, title != null && !title.isEmpty() ? title : "Trình Phát TNhạc")
+                    .putString(KEY_ARTIST, artist != null && !artist.isEmpty() ? artist : "Đan len cute")
+                    .putBoolean(KEY_PLAYING, playing)
+                    .putString(KEY_PREV_LINE, prevLine != null ? prevLine : "")
+                    .putString(KEY_CUR_LINE, curLine != null ? curLine : "")
+                    .putString(KEY_NEXT_LINE, nextLine != null ? nextLine : "")
+                    .putString(KEY_NEXT2_LINE, next2Line != null ? next2Line : "")
+                    .apply();
+            refreshWidgets(ctx);
+        } catch (Exception ignored) {}
+    }
+
+    private static void refreshWidgets(Context ctx) {
+        try {
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+            String artist = prefs.getString(KEY_ARTIST, "Đan len cute");
+            boolean playing = prefs.getBoolean(KEY_PLAYING, false)
+                    && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
+            String prev = prefs.getString(KEY_PREV_LINE, "");
+            String cur = prefs.getString(KEY_CUR_LINE, "Chạm để mở trình phát và xem lời");
+            String next = prefs.getString(KEY_NEXT_LINE, "");
+            String next2 = prefs.getString(KEY_NEXT2_LINE, "");
+
+            AppWidgetManager awm = AppWidgetManager.getInstance(ctx.getApplicationContext());
+            ComponentName cn = new ComponentName(ctx.getApplicationContext(), TnhacLyricsWidgetProvider.class);
+            int[] ids = awm.getAppWidgetIds(cn);
+            if (ids != null && ids.length > 0) {
+                for (int appWidgetId : ids) {
+                    updateSingleWidget(ctx.getApplicationContext(), awm, appWidgetId, title, artist, playing, prev, cur, next, next2);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+        String artist = prefs.getString(KEY_ARTIST, "Đan len cute");
+        boolean playing = prefs.getBoolean(KEY_PLAYING, false)
+                && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
+        String prev = prefs.getString(KEY_PREV_LINE, "");
+        String cur = prefs.getString(KEY_CUR_LINE, "Chạm để mở trình phát và xem lời");
+        String next = prefs.getString(KEY_NEXT_LINE, "");
+        String next2 = prefs.getString(KEY_NEXT2_LINE, "");
+        for (int appWidgetId : appWidgetIds) {
+            updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing, prev, cur, next, next2);
+        }
+    }
+
+    @Override
+    public void onAppWidgetOptionsChanged(Context context, AppWidgetManager appWidgetManager, int appWidgetId, Bundle newOptions) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions);
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String title = prefs.getString(KEY_TITLE, "Trình Phát TNhạc");
+        String artist = prefs.getString(KEY_ARTIST, "Đan len cute");
+        boolean playing = prefs.getBoolean(KEY_PLAYING, false)
+                && (OfflineMusicPlugin.isPluginAlive() || MusicPlaybackService.isRunning());
+        String prev = prefs.getString(KEY_PREV_LINE, "");
+        String cur = prefs.getString(KEY_CUR_LINE, "Chạm để mở trình phát và xem lời");
+        String next = prefs.getString(KEY_NEXT_LINE, "");
+        String next2 = prefs.getString(KEY_NEXT2_LINE, "");
+        updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing, prev, cur, next, next2);
+    }
+
+    private static void updateSingleWidget(
+            Context context,
+            AppWidgetManager appWidgetManager,
+            int appWidgetId,
+            String title,
+            String artist,
+            boolean playing,
+            String prevLine,
+            String curLine,
+            String nextLine,
+            String next2Line
+    ) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_tnhac_lyrics);
+        String headerLabel = (title != null && !title.isEmpty() ? title : "Trình Phát TNhạc")
+                + (artist != null && !artist.isEmpty() ? " · " + artist : "");
+        views.setTextViewText(R.id.widget_lyrics_title, headerLabel);
+        views.setImageViewResource(
+                R.id.widget_lyrics_btn_play,
+                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
+        );
+
+        String safeCur = (curLine != null && !curLine.trim().isEmpty())
+                ? curLine.trim()
+                : "Chưa có lời bài hát";
+        String safePrev = prevLine != null ? prevLine.trim() : "";
+        String safeNext = nextLine != null ? nextLine.trim() : "";
+        String safeNext2 = next2Line != null ? next2Line.trim() : "";
+
+        views.setTextViewText(R.id.widget_lyric_prev, safePrev);
+        views.setTextViewText(R.id.widget_lyric_current, safeCur);
+        views.setTextViewText(R.id.widget_lyric_next, safeNext);
+        views.setTextViewText(R.id.widget_lyric_next2, safeNext2);
+
+        try {
+            Bundle opts = appWidgetManager.getAppWidgetOptions(appWidgetId);
+            int minH = opts != null ? opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 130) : 130;
+            boolean showHeader = minH <= 0 || minH >= 78;
+            boolean showPrev = !safePrev.isEmpty() && (minH <= 0 || minH >= 122);
+            boolean showNext = !safeNext.isEmpty() && (minH <= 0 || minH >= 96);
+            boolean showNext2 = !safeNext2.isEmpty() && minH >= 168;
+
+            views.setViewVisibility(R.id.widget_lyrics_header, showHeader ? View.VISIBLE : View.GONE);
+            views.setViewVisibility(R.id.widget_lyric_prev, showPrev ? View.VISIBLE : View.GONE);
+            views.setViewVisibility(R.id.widget_lyric_next, showNext ? View.VISIBLE : View.GONE);
+            views.setViewVisibility(R.id.widget_lyric_next2, showNext2 ? View.VISIBLE : View.GONE);
+        } catch (Exception ignored) {
+            views.setViewVisibility(R.id.widget_lyric_prev, safePrev.isEmpty() ? View.GONE : View.VISIBLE);
+            views.setViewVisibility(R.id.widget_lyric_next, safeNext.isEmpty() ? View.GONE : View.VISIBLE);
+            views.setViewVisibility(R.id.widget_lyric_next2, safeNext2.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (launch == null) {
+            launch = new Intent(context, MainActivity.class);
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(
+                context,
+                20,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        views.setOnClickPendingIntent(R.id.widget_lyrics_root, openPi);
+        views.setOnClickPendingIntent(
+                R.id.widget_lyrics_btn_play,
+                TnhacKnittedWidgetProvider.buildActionIntent(context, TnhacKnittedWidgetProvider.ACTION_WIDGET_PLAY_PAUSE, 22)
+        );
+
+        appWidgetManager.updateAppWidget(appWidgetId, views);
+    }
+}
+`;
+
+const WIDGET_STRINGS_XML = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_player_desc">Widget trình phát kính 3D trong suốt, hiển thị cover hoặc icon app</string>
+    <string name="widget_lyrics_desc">Widget lời bài hát đồng bộ kính 3D trong suốt, tự co dãn theo khung</string>
+</resources>
+`;
+
 const WIDGET_KNITTED_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_player_desc"
     android:minWidth="210dp"
     android:minHeight="84dp"
     android:minResizeWidth="140dp"
@@ -4010,6 +4465,55 @@ const WIDGET_KNITTED_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_tnhac_knitted"
+    android:previewImage="@drawable/widget_knitted_preview"
+    android:widgetCategory="home_screen" />
+`;
+
+const WIDGET_KNITTED_INFO_V31_XML = `<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_player_desc"
+    android:minWidth="210dp"
+    android:minHeight="84dp"
+    android:minResizeWidth="140dp"
+    android:minResizeHeight="64dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_tnhac_knitted"
+    android:previewLayout="@layout/widget_tnhac_knitted_preview"
+    android:previewImage="@drawable/widget_knitted_preview"
+    android:widgetCategory="home_screen" />
+`;
+
+const WIDGET_LYRICS_INFO_XML = `<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_lyrics_desc"
+    android:minWidth="210dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="140dp"
+    android:minResizeHeight="72dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_tnhac_lyrics"
+    android:previewImage="@drawable/widget_lyrics_preview"
+    android:widgetCategory="home_screen" />
+`;
+
+const WIDGET_LYRICS_INFO_V31_XML = `<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_lyrics_desc"
+    android:minWidth="210dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="140dp"
+    android:minResizeHeight="72dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_tnhac_lyrics"
+    android:previewLayout="@layout/widget_tnhac_lyrics_preview"
+    android:previewImage="@drawable/widget_lyrics_preview"
     android:widgetCategory="home_screen" />
 `;
 
@@ -4069,13 +4573,6 @@ const WIDGET_KNITTED_BTN_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
     <solid android:color="#78FFFFFF" />
     <stroke android:width="1dp" android:color="#D9FFFFFF" />
-</shape>
-`;
-
-const WIDGET_KNITTED_PLAY_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="#E60284C7" />
-    <stroke android:width="1.5dp" android:color="#D9FFFFFF" />
 </shape>
 `;
 
@@ -4179,12 +4676,12 @@ const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
                     android:layout_height="36dp"
                     android:layout_marginStart="8dp"
                     android:layout_marginEnd="8dp"
-                    android:background="@drawable/widget_knitted_play_bg"
+                    android:background="@drawable/widget_knitted_btn_bg"
                     android:contentDescription="Phát hoặc tạm dừng"
                     android:padding="6dp"
                     android:scaleType="centerInside"
                     android:src="@android:drawable/ic_media_play"
-                    android:tint="#FFFFFF" />
+                    android:tint="#0F172A" />
 
                 <ImageButton
                     android:id="@+id/widget_btn_next"
@@ -4197,6 +4694,324 @@ const WIDGET_KNITTED_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
                     android:src="@android:drawable/ic_media_next"
                     android:tint="#0F172A" />
             </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+`;
+
+const WIDGET_KNITTED_PREVIEW_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_knitted_card_bg"
+    android:padding="5dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_knitted_stitch_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp">
+
+        <ImageView
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="@drawable/widget_knitted_cover_bg"
+            android:contentDescription="Trình Phát TNhạc"
+            android:padding="2.5dp"
+            android:scaleType="centerCrop"
+            android:src="@drawable/widget_knitted_default_icon" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingStart="10dp"
+            android:paddingEnd="2dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:text="Trình Phát TNhạc"
+                android:textColor="#1E293B"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:singleLine="true"
+                android:text="Bấm Phát để nghe nhạc"
+                android:textColor="#0F172A"
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:text="Widget kính 3D trong suốt"
+                android:textColor="#334155"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:background="@drawable/widget_knitted_btn_bg"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_media_previous"
+                    android:tint="#0F172A" />
+
+                <ImageView
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/widget_knitted_btn_bg"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_media_play"
+                    android:tint="#0F172A" />
+
+                <ImageView
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:background="@drawable/widget_knitted_btn_bg"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_media_next"
+                    android:tint="#0F172A" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+`;
+
+const WIDGET_LYRICS_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_lyrics_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_knitted_card_bg"
+    android:padding="5dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_knitted_stitch_bg"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <LinearLayout
+            android:id="@+id/widget_lyrics_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="4dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:background="@drawable/widget_knitted_cover_bg"
+                android:contentDescription="TNhạc"
+                android:padding="1.5dp"
+                android:scaleType="centerCrop"
+                android:src="@drawable/widget_knitted_default_icon" />
+
+            <TextView
+                android:id="@+id/widget_lyrics_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:paddingStart="7dp"
+                android:paddingEnd="6dp"
+                android:shadowColor="#CCFFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                android:singleLine="true"
+                android:text="Trình Phát TNhạc · Lời bài hát"
+                android:textColor="#1E293B"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/widget_lyrics_btn_play"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:background="@drawable/widget_knitted_btn_bg"
+                android:contentDescription="Phát hoặc tạm dừng"
+                android:padding="5dp"
+                android:scaleType="centerInside"
+                android:src="@android:drawable/ic_media_play"
+                android:tint="#0F172A" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_lyric_prev"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#B3FFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                android:text=""
+                android:textColor="#475569"
+                android:textSize="11.5sp" />
+
+            <TextView
+                android:id="@+id/widget_lyric_current"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:layout_marginBottom="2dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:shadowColor="#E6FFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="Chạm để mở trình phát và xem lời"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_lyric_next"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#B3FFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                android:text=""
+                android:textColor="#334155"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/widget_lyric_next2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#B3FFFFFF"
+                android:shadowDy="1"
+                android:shadowRadius="2"
+                android:text=""
+                android:textColor="#475569"
+                android:textSize="11.5sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
+`;
+
+const WIDGET_LYRICS_PREVIEW_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_knitted_card_bg"
+    android:padding="5dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_knitted_stitch_bg"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="4dp">
+
+            <ImageView
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:background="@drawable/widget_knitted_cover_bg"
+                android:padding="1.5dp"
+                android:scaleType="centerCrop"
+                android:src="@drawable/widget_knitted_default_icon" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:paddingStart="7dp"
+                android:paddingEnd="6dp"
+                android:singleLine="true"
+                android:text="Trình Phát TNhạc · Lời bài hát"
+                android:textColor="#1E293B"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:background="@drawable/widget_knitted_btn_bg"
+                android:padding="5dp"
+                android:scaleType="centerInside"
+                android:src="@android:drawable/ic_media_play"
+                android:tint="#0F172A" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:text="♪ Giai điệu ngân vang nhẹ nhàng"
+                android:textColor="#475569"
+                android:textSize="11.5sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:layout_marginBottom="2dp"
+                android:singleLine="true"
+                android:text="Hiển thị lời bài hát đồng bộ"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:text="Co dãn tự động theo khung widget"
+                android:textColor="#334155"
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
@@ -4301,6 +5116,13 @@ function patchAndroidManifest(manifestPath) {
     );
   }
 
+  if (!xml.includes('TnhacLyricsWidgetProvider')) {
+    xml = xml.replace(
+      '</application>',
+      `    <receiver\n            android:name=".TnhacLyricsWidgetProvider"\n            android:exported="true"\n            android:label="Trình Phát TNhạc · Lời bài hát">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n            </intent-filter>\n            <meta-data\n                android:name="android.appwidget.provider"\n                android:resource="@xml/tnhac_lyrics_widget_info" />\n        </receiver>\n    </application>`
+    );
+  }
+
   if (!xml.includes('MusicPlaybackService')) {
     xml = xml.replace(
       '</application>',
@@ -4325,30 +5147,51 @@ function main() {
   fs.writeFileSync(path.join(javaPackagePath, 'CastOptionsProvider.java'), CAST_OPTIONS_PROVIDER_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MusicPlaybackService.java'), MUSIC_PLAYBACK_SERVICE_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'TnhacKnittedWidgetProvider.java'), TNHAC_KNITTED_WIDGET_PROVIDER_JAVA, 'utf8');
+  fs.writeFileSync(path.join(javaPackagePath, 'TnhacLyricsWidgetProvider.java'), TNHAC_LYRICS_WIDGET_PROVIDER_JAVA, 'utf8');
   fs.writeFileSync(path.join(javaPackagePath, 'MainActivity.java'), MAIN_ACTIVITY_JAVA, 'utf8');
 
   const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
   const xmlResDir = path.join(resDir, 'xml');
+  const xmlV31ResDir = path.join(resDir, 'xml-v31');
+  const valuesResDir = path.join(resDir, 'values');
   const layoutResDir = path.join(resDir, 'layout');
   const drawableResDir = path.join(resDir, 'drawable');
   const drawableNodpiDir = path.join(resDir, 'drawable-nodpi');
   fs.mkdirSync(xmlResDir, { recursive: true });
+  fs.mkdirSync(xmlV31ResDir, { recursive: true });
+  fs.mkdirSync(valuesResDir, { recursive: true });
   fs.mkdirSync(layoutResDir, { recursive: true });
   fs.mkdirSync(drawableResDir, { recursive: true });
   fs.mkdirSync(drawableNodpiDir, { recursive: true });
 
+  fs.writeFileSync(path.join(valuesResDir, 'tnhac_widget_strings.xml'), WIDGET_STRINGS_XML, 'utf8');
   fs.writeFileSync(path.join(xmlResDir, 'network_security_config.xml'), NETWORK_SECURITY_CONFIG_XML, 'utf8');
   fs.writeFileSync(path.join(xmlResDir, 'tnhac_knitted_widget_info.xml'), WIDGET_KNITTED_INFO_XML, 'utf8');
+  fs.writeFileSync(path.join(xmlV31ResDir, 'tnhac_knitted_widget_info.xml'), WIDGET_KNITTED_INFO_V31_XML, 'utf8');
+  fs.writeFileSync(path.join(xmlResDir, 'tnhac_lyrics_widget_info.xml'), WIDGET_LYRICS_INFO_XML, 'utf8');
+  fs.writeFileSync(path.join(xmlV31ResDir, 'tnhac_lyrics_widget_info.xml'), WIDGET_LYRICS_INFO_V31_XML, 'utf8');
+
   fs.writeFileSync(path.join(layoutResDir, 'widget_tnhac_knitted.xml'), WIDGET_KNITTED_LAYOUT_XML, 'utf8');
+  fs.writeFileSync(path.join(layoutResDir, 'widget_tnhac_knitted_preview.xml'), WIDGET_KNITTED_PREVIEW_LAYOUT_XML, 'utf8');
+  fs.writeFileSync(path.join(layoutResDir, 'widget_tnhac_lyrics.xml'), WIDGET_LYRICS_LAYOUT_XML, 'utf8');
+  fs.writeFileSync(path.join(layoutResDir, 'widget_tnhac_lyrics_preview.xml'), WIDGET_LYRICS_PREVIEW_LAYOUT_XML, 'utf8');
+
   fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_card_bg.xml'), WIDGET_KNITTED_CARD_BG_XML, 'utf8');
   fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_stitch_bg.xml'), WIDGET_KNITTED_STITCH_BG_XML, 'utf8');
   fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_cover_bg.xml'), WIDGET_KNITTED_COVER_BG_XML, 'utf8');
   fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_btn_bg.xml'), WIDGET_KNITTED_BTN_BG_XML, 'utf8');
-  fs.writeFileSync(path.join(drawableResDir, 'widget_knitted_play_bg.xml'), WIDGET_KNITTED_PLAY_BG_XML, 'utf8');
 
   const widgetDefaultIconSrc = path.join(rootDir, 'public', 'app-icon.png');
   if (fs.existsSync(widgetDefaultIconSrc)) {
     fs.copyFileSync(widgetDefaultIconSrc, path.join(drawableNodpiDir, 'widget_knitted_default_icon.png'));
+  }
+  const widgetKnittedPreviewSrc = path.join(rootDir, 'public', 'android-icons', 'widget_knitted_preview.png');
+  if (fs.existsSync(widgetKnittedPreviewSrc)) {
+    fs.copyFileSync(widgetKnittedPreviewSrc, path.join(drawableNodpiDir, 'widget_knitted_preview.png'));
+  }
+  const widgetLyricsPreviewSrc = path.join(rootDir, 'public', 'android-icons', 'widget_lyrics_preview.png');
+  if (fs.existsSync(widgetLyricsPreviewSrc)) {
+    fs.copyFileSync(widgetLyricsPreviewSrc, path.join(drawableNodpiDir, 'widget_lyrics_preview.png'));
   }
 
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');

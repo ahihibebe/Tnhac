@@ -40,7 +40,8 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
-import { KnittedPlayerWidget } from './components/KnittedPlayerWidget';
+import { FlyingNoteEffect, type FlyingNoteRequest } from './components/FlyingNoteEffect';
+import { KnittedPlayerWidget, MiniPlayerWaveform } from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
@@ -75,6 +76,7 @@ import type {
   B2ConfigStatus,
   EqPresetId,
   FormatFilter,
+  OfflineSortBy,
   RepeatMode,
   Track,
   VisualizerMode,
@@ -97,6 +99,7 @@ import {
   formatTime,
   isHiResAudio,
   isLosslessAudio,
+  parseLyrics,
 } from './utils/format';
 import {
   deleteLrcFromTnhacStorage,
@@ -118,6 +121,7 @@ import {
   scanDirectoryWithPicker,
   setNativeBackgroundPlaybackState,
   setNativeSystemVolume,
+  updateNativeWidgetLyrics,
   updateOfflineTrackMetadataInIdb,
   type OfflineScanProgress,
   type SystemVolumeInfo,
@@ -142,6 +146,10 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   widgetSize: 'medium',
   widgetWidth: 264,
   widgetGlassOpacity: 22,
+  miniBarGlassOpacity: 24,
+  visualizerBarColor: '#0ea5e9',
+  visualizerBarOpacity: 72,
+  seekbarMarioStyle: 'pixel-mario',
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
@@ -319,6 +327,29 @@ function loadSavedAppearance(): AppearanceSettings {
         Number.isFinite(parsed.widgetGlassOpacity)
           ? Math.max(6, Math.min(75, parsed.widgetGlassOpacity))
           : 22,
+      miniBarGlassOpacity:
+        typeof parsed.miniBarGlassOpacity === 'number' &&
+        Number.isFinite(parsed.miniBarGlassOpacity)
+          ? Math.max(0, Math.min(95, parsed.miniBarGlassOpacity))
+          : 24,
+      visualizerBarColor:
+        typeof parsed.visualizerBarColor === 'string' &&
+        /^#[0-9a-fA-F]{6}$/.test(parsed.visualizerBarColor)
+          ? parsed.visualizerBarColor
+          : '#0ea5e9',
+      visualizerBarOpacity:
+        typeof parsed.visualizerBarOpacity === 'number' &&
+        Number.isFinite(parsed.visualizerBarOpacity)
+          ? Math.max(10, Math.min(100, parsed.visualizerBarOpacity))
+          : 72,
+      seekbarMarioStyle:
+        parsed.seekbarMarioStyle === 'pixel-mario' ||
+        parsed.seekbarMarioStyle === 'fire-mario' ||
+        parsed.seekbarMarioStyle === 'ice-mario' ||
+        parsed.seekbarMarioStyle === 'luigi' ||
+        parsed.seekbarMarioStyle === 'star-mario'
+          ? parsed.seekbarMarioStyle
+          : 'pixel-mario',
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -469,11 +500,22 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [librarySourceTab, setLibrarySourceTab] = useState<LibrarySourceTab>('all');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const [offlineSortBy, setOfflineSortBy] = useState<OfflineSortBy>('recent');
   const [favorites, setFavorites] = useState<string[]>(loadSavedFavorites);
   const [jumpToTrackSignal, setJumpToTrackSignal] = useState<{
     trackId: string;
     seq: number;
   } | null>(null);
+  const playerSectionRef = useRef<HTMLElement | null>(null);
+  const [playerDragY, setPlayerDragY] = useState(0);
+  const [isPlayerDragging, setIsPlayerDragging] = useState(false);
+
+  // Flying Note -> Mini Player Spring & Waveform State
+  const [flyingNotes, setFlyingNotes] = useState<FlyingNoteRequest[]>([]);
+  const flyingNoteSeqRef = useRef(0);
+  const [miniArrivalSeq, setMiniArrivalSeq] = useState(0);
+  const [fallbackSpringActive, setFallbackSpringActive] = useState(false);
+  const [fallbackReadyWave, setFallbackReadyWave] = useState(false);
 
   // Settings & Cast Modal
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
@@ -829,7 +871,7 @@ export default function App() {
 
   const filteredOfflineTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return offlineTracks.filter((t) => {
+    const filtered = offlineTracks.filter((t) => {
       if (!matchesFormatFilter(t, formatFilter)) return false;
       if (!q) return true;
       return (
@@ -838,7 +880,35 @@ export default function App() {
         t.album.toLowerCase().includes(q)
       );
     });
-  }, [offlineTracks, searchQuery, formatFilter]);
+
+    if (offlineSortBy === 'folder') {
+      return [...filtered].sort((a, b) => {
+        const folderCmp = (a.album || '').localeCompare(b.album || '', 'vi', {
+          sensitivity: 'base',
+        });
+        if (folderCmp !== 0) return folderCmp;
+        return a.title.localeCompare(b.title, 'vi', { sensitivity: 'base' });
+      });
+    }
+
+    if (offlineSortBy === 'name') {
+      return [...filtered].sort((a, b) => {
+        const nameCmp = a.title.localeCompare(b.title, 'vi', { sensitivity: 'base' });
+        if (nameCmp !== 0) return nameCmp;
+        return a.artist.localeCompare(b.artist, 'vi', { sensitivity: 'base' });
+      });
+    }
+
+    // 'recent': preserve newest-first timestamp / native MediaStore DATE_ADDED DESC order
+    const indexMap = new Map<string, number>();
+    offlineTracks.forEach((t, idx) => indexMap.set(t.id, idx));
+    return [...filtered].sort((a, b) => {
+      const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+      const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+      if (tb !== ta) return tb - ta;
+      return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+    });
+  }, [offlineTracks, searchQuery, formatFilter, offlineSortBy]);
 
   const currentAudioBadge = useMemo(
     () =>
@@ -1874,6 +1944,63 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [getActiveAudioEl]);
 
+  const widgetCoverDataCacheRef = useRef<Map<string, string>>(new Map());
+  const [widgetCoverSeq, setWidgetCoverSeq] = useState(0);
+  const lastSentLyricsKeyRef = useRef<string>('');
+
+  // Convert local blob: cover URLs into compact JPEG data URLs once per track for native Android widget
+  useEffect(() => {
+    const rawCover = currentTrack?.coverUrl?.trim() || '';
+    if (!isCapacitorNative() || !currentTrack || !rawCover.startsWith('blob:')) return;
+    const cacheKey = `${currentTrack.id}|${rawCover}`;
+    if (widgetCoverDataCacheRef.current.has(cacheKey)) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(rawCover);
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          const img = new window.Image();
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('cover load failed'));
+            img.src = objectUrl;
+          });
+          if (cancelled) return;
+          const size = 192;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          const sw = img.naturalWidth || img.width || size;
+          const sh = img.naturalHeight || img.height || size;
+          const crop = Math.min(sw, sh);
+          const sx = Math.max(0, (sw - crop) / 2);
+          const sy = Math.max(0, (sh - crop) / 2);
+          ctx.drawImage(img, sx, sy, crop, crop, 0, 0, size, size);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+          widgetCoverDataCacheRef.current.set(cacheKey, dataUrl);
+          if (widgetCoverDataCacheRef.current.size > 24) {
+            const oldestKey = widgetCoverDataCacheRef.current.keys().next().value;
+            if (oldestKey) widgetCoverDataCacheRef.current.delete(oldestKey);
+          }
+          setWidgetCoverSeq((s) => s + 1);
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      } catch {
+        // Ignore non-image or revoked blob URLs
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, currentTrack?.coverUrl]);
+
   // Web MediaSession + Native Android ForegroundService/WakeLock/MediaSession sync
   useEffect(() => {
     const keepServerAlive = Boolean(chromecast.activeDevice || (sync.connected && sync.role === 'host'));
@@ -1884,6 +2011,7 @@ export default function App() {
         playing: false,
         title: 'TNhac',
         artist: 'Chưa chọn bài hát',
+        coverUrl: '',
         keepServerAlive,
         casting: isCasting,
       });
@@ -1901,6 +2029,21 @@ export default function App() {
         ? activeEl.duration
         : currentTrack.duration || 0;
 
+    let nativeCoverUrl = '';
+    if (currentTrack.lanCoverUrl && currentTrack.hostClientId) {
+      nativeCoverUrl = currentTrack.lanCoverUrl;
+    } else if (currentTrack.coverUrl) {
+      const trimmedCover = currentTrack.coverUrl.trim();
+      if (trimmedCover.startsWith('blob:')) {
+        nativeCoverUrl =
+          widgetCoverDataCacheRef.current.get(`${currentTrack.id}|${trimmedCover}`) || '';
+      } else if (/^(https?:|data:image\/)/i.test(trimmedCover) || trimmedCover.startsWith('/')) {
+        nativeCoverUrl = resolveApiUrl(trimmedCover);
+      }
+    } else if (currentTrack.source !== 'offline') {
+      nativeCoverUrl = resolveApiUrl(`/api/tracks/${encodeURIComponent(currentTrack.id)}/cover`);
+    }
+
     setNativeBackgroundPlaybackState({
       playing: isPlaying,
       title: currentTrack.title || 'TNhac',
@@ -1908,6 +2051,7 @@ export default function App() {
         ? `${currentTrack.artist || 'Nghệ sĩ'} · ${chromecast.activeDevice?.name || 'Chromecast'}`
         : currentTrack.artist || 'Nghệ sĩ',
       album: currentTrack.album || 'TNhac',
+      coverUrl: nativeCoverUrl,
       durationSec: dur,
       positionSec: pos,
       keepServerAlive,
@@ -1939,7 +2083,83 @@ export default function App() {
         // Ignore MediaMetadata errors on older WebViews
       }
     }
-  }, [chromecast.activeDevice, currentTime, currentTrack, getActiveAudioEl, isPlaying, sync.connected, sync.role]);
+  }, [
+    chromecast.activeDevice,
+    currentTime,
+    currentTrack,
+    getActiveAudioEl,
+    isPlaying,
+    sync.connected,
+    sync.role,
+    widgetCoverSeq,
+  ]);
+
+  const parsedWidgetLyrics = useMemo(
+    () => parseLyrics(currentTrack?.lyrics),
+    [currentTrack?.lyrics]
+  );
+
+  // Sync live lyrics to Android Home-Screen Lyrics Widget whenever active line changes
+  useEffect(() => {
+    if (!isCapacitorNative()) return;
+    const title = currentTrack?.title || 'Trình Phát TNhạc';
+    const artist = currentTrack?.artist || 'Đan len cute';
+
+    let prev = '';
+    let current = '';
+    let next = '';
+    let next2 = '';
+
+    if (parsedWidgetLyrics.length === 0) {
+      current = currentTrack
+        ? 'Chưa có lời bài hát'
+        : 'Mở TNhạc để nghe nhạc và xem lời';
+    } else {
+      const hasTimed = parsedWidgetLyrics.some((line) => line.time !== null);
+      if (hasTimed) {
+        let activeIdx = -1;
+        for (let i = 0; i < parsedWidgetLyrics.length; i += 1) {
+          const t = parsedWidgetLyrics[i].time;
+          if (t !== null && t <= currentTime + 0.12) {
+            activeIdx = i;
+          }
+        }
+        if (activeIdx < 0) {
+          current = parsedWidgetLyrics[0]?.text || '';
+          next = parsedWidgetLyrics[1]?.text || '';
+          next2 = parsedWidgetLyrics[2]?.text || '';
+        } else {
+          prev = activeIdx > 0 ? parsedWidgetLyrics[activeIdx - 1].text : '';
+          current = parsedWidgetLyrics[activeIdx]?.text || '';
+          next = parsedWidgetLyrics[activeIdx + 1]?.text || '';
+          next2 = parsedWidgetLyrics[activeIdx + 2]?.text || '';
+        }
+      } else {
+        current = parsedWidgetLyrics[0]?.text || '';
+        next = parsedWidgetLyrics[1]?.text || '';
+        next2 = parsedWidgetLyrics[2]?.text || '';
+      }
+    }
+
+    const key = `${currentTrack?.id || ''}|${isPlaying ? 1 : 0}|${prev}|${current}|${next}|${next2}`;
+    if (key === lastSentLyricsKeyRef.current) return;
+    lastSentLyricsKeyRef.current = key;
+    void updateNativeWidgetLyrics({
+      title,
+      artist,
+      playing: isPlaying || Boolean(chromecast.activeDevice),
+      prev,
+      current,
+      next,
+      next2,
+    });
+  }, [
+    chromecast.activeDevice,
+    currentTime,
+    currentTrack,
+    isPlaying,
+    parsedWidgetLyrics,
+  ]);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -2002,6 +2222,10 @@ export default function App() {
         runWidgetActionNowOrQueue('prev');
       } else if (action === 'seek' && typeof seekSec === 'number') {
         handleSeekRef.current(seekSec);
+      } else if (action === 'exit') {
+        audioRef.current?.pause();
+        plainAudioRef.current?.pause();
+        setIsPlaying(false);
       }
     }).then((fn) => {
       cleanupNative = fn;
@@ -2174,6 +2398,193 @@ export default function App() {
     setActiveTab('offline');
   }, [currentTrack, formatFilter, searchQuery]);
 
+  const handleJumpToPlayingInListRef = useRef(handleJumpToPlayingInList);
+  handleJumpToPlayingInListRef.current = handleJumpToPlayingInList;
+  const playerSwipeBlockedRef = useRef(false);
+  playerSwipeBlockedRef.current =
+    activeTab !== 'player' ||
+    openToolbarMenu !== null ||
+    showVolumePopover ||
+    settingsOpen ||
+    castModalOpen ||
+    trackEditMode !== null;
+
+  useEffect(() => {
+    const el = playerSectionRef.current;
+    if (!el) return;
+
+    const gesture = {
+      active: false,
+      isMouse: false,
+      startX: 0,
+      startY: 0,
+      lastY: 0,
+      startTime: 0,
+      locked: 'none' as 'none' | 'down' | 'cancel',
+      lyricsEl: null as HTMLElement | null,
+    };
+
+    const isTargetBlocked = (target: EventTarget | null) => {
+      const node = target as HTMLElement | null;
+      if (!node) return false;
+      if (
+        node.closest(
+          'input, textarea, select, [role="slider"], [role="menu"], [role="listbox"], [data-no-player-swipe="true"]'
+        )
+      ) {
+        return true;
+      }
+      if (node.closest('button') && !node.closest('[data-lyrics-scroll="true"]')) {
+        return true;
+      }
+      return false;
+    };
+
+    const resetState = () => {
+      gesture.active = false;
+      gesture.isMouse = false;
+      gesture.locked = 'none';
+      gesture.lyricsEl = null;
+      setIsPlayerDragging(false);
+      setPlayerDragY(0);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (playerSwipeBlockedRef.current || e.touches.length !== 1) return;
+      if (isTargetBlocked(e.target)) return;
+      const node = e.target as HTMLElement | null;
+      const lyricsEl = node?.closest('[data-lyrics-scroll="true"]') as HTMLElement | null;
+      if (lyricsEl && lyricsEl.scrollTop > 2) return;
+      const t = e.touches[0];
+      gesture.active = true;
+      gesture.isMouse = false;
+      gesture.startX = t.clientX;
+      gesture.startY = t.clientY;
+      gesture.lastY = t.clientY;
+      gesture.startTime = performance.now();
+      gesture.locked = 'none';
+      gesture.lyricsEl = lyricsEl;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!gesture.active || gesture.isMouse || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - gesture.startX;
+      const dy = t.clientY - gesture.startY;
+      gesture.lastY = t.clientY;
+
+      if (gesture.locked === 'none') {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (dy > 0 && dy > Math.abs(dx) * 1.25) {
+          if (gesture.lyricsEl && gesture.lyricsEl.scrollTop > 2) {
+            gesture.locked = 'cancel';
+            return;
+          }
+          gesture.locked = 'down';
+          setIsPlayerDragging(true);
+        } else {
+          gesture.locked = 'cancel';
+          return;
+        }
+      }
+
+      if (gesture.locked === 'down') {
+        if (e.cancelable) e.preventDefault();
+        const rawDy = Math.max(0, dy);
+        const damped = rawDy <= 90 ? rawDy : 90 + (rawDy - 90) * 0.35;
+        setPlayerDragY(Math.min(150, damped));
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!gesture.active || gesture.isMouse) return;
+      const wasDown = gesture.locked === 'down';
+      const rawDy = Math.max(0, gesture.lastY - gesture.startY);
+      const elapsed = Math.max(1, performance.now() - gesture.startTime);
+      const velocityY = rawDy / elapsed;
+      resetState();
+      if (wasDown && e.type === 'touchend') {
+        if (rawDy >= 68 || (rawDy >= 32 && velocityY >= 0.42)) {
+          handleJumpToPlayingInListRef.current();
+        }
+      }
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || playerSwipeBlockedRef.current) return;
+      if (isTargetBlocked(e.target)) return;
+      const node = e.target as HTMLElement | null;
+      const lyricsEl = node?.closest('[data-lyrics-scroll="true"]') as HTMLElement | null;
+      if (lyricsEl && lyricsEl.scrollTop > 2) return;
+      gesture.active = true;
+      gesture.isMouse = true;
+      gesture.startX = e.clientX;
+      gesture.startY = e.clientY;
+      gesture.lastY = e.clientY;
+      gesture.startTime = performance.now();
+      gesture.locked = 'none';
+      gesture.lyricsEl = lyricsEl;
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!gesture.active || !gesture.isMouse) return;
+      const dx = e.clientX - gesture.startX;
+      const dy = e.clientY - gesture.startY;
+      gesture.lastY = e.clientY;
+
+      if (gesture.locked === 'none') {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (dy > 0 && dy > Math.abs(dx) * 1.25) {
+          if (gesture.lyricsEl && gesture.lyricsEl.scrollTop > 2) {
+            gesture.locked = 'cancel';
+            return;
+          }
+          gesture.locked = 'down';
+          setIsPlayerDragging(true);
+        } else {
+          gesture.locked = 'cancel';
+          return;
+        }
+      }
+
+      if (gesture.locked === 'down') {
+        const rawDy = Math.max(0, dy);
+        const damped = rawDy <= 90 ? rawDy : 90 + (rawDy - 90) * 0.35;
+        setPlayerDragY(Math.min(150, damped));
+      }
+    };
+
+    const onMouseUp = () => {
+      if (!gesture.active || !gesture.isMouse) return;
+      const wasDown = gesture.locked === 'down';
+      const rawDy = Math.max(0, gesture.lastY - gesture.startY);
+      const elapsed = Math.max(1, performance.now() - gesture.startTime);
+      const velocityY = rawDy / elapsed;
+      resetState();
+      if (wasDown && (rawDy >= 68 || (rawDy >= 32 && velocityY >= 0.42))) {
+        handleJumpToPlayingInListRef.current();
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
   const handleFolderInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -2295,6 +2706,62 @@ export default function App() {
       playTrack(track);
       setSettingsOpen(false);
       setActiveTab('player');
+    },
+    [playTrack]
+  );
+
+  const handleFlyingNoteArrive = useCallback(() => {
+    setMiniArrivalSeq((prev) => prev + 1);
+  }, []);
+
+  const handleFlyingNoteComplete = useCallback((flightId: number) => {
+    setFlyingNotes((prev) => prev.filter((item) => item.id !== flightId));
+  }, []);
+
+  useEffect(() => {
+    if (miniArrivalSeq <= 0 || appearance.knittedWidgetEnabled !== false) return;
+    setFallbackSpringActive(false);
+    setFallbackReadyWave(true);
+    let springTimer = 0;
+    const rafId = window.requestAnimationFrame(() => {
+      setFallbackSpringActive(true);
+      springTimer = window.setTimeout(() => setFallbackSpringActive(false), 600);
+    });
+    const waveTimer = window.setTimeout(() => setFallbackReadyWave(false), 2400);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (springTimer) window.clearTimeout(springTimer);
+      window.clearTimeout(waveTimer);
+    };
+  }, [miniArrivalSeq, appearance.knittedWidgetEnabled]);
+
+  const handleSelectOfflineTrackToPlay = useCallback(
+    (track: Track, sourceCoverRect?: DOMRect | null, coverSrc?: string) => {
+      playTrack(track);
+      setSettingsOpen(false);
+
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (reducedMotion || !sourceCoverRect || sourceCoverRect.width <= 0) {
+        setMiniArrivalSeq((prev) => prev + 1);
+        return;
+      }
+
+      const nextId = (flyingNoteSeqRef.current += 1);
+      setFlyingNotes((prev) => [
+        ...prev,
+        {
+          id: nextId,
+          startLeft: sourceCoverRect.left,
+          startTop: sourceCoverRect.top,
+          startWidth: sourceCoverRect.width,
+          startHeight: sourceCoverRect.height,
+          coverSrc,
+        },
+      ]);
     },
     [playTrack]
   );
@@ -2559,41 +3026,63 @@ export default function App() {
           <div className={activeTab === 'player' ? 'max-w-3xl mx-auto w-full flex-1 flex flex-col min-h-0' : 'hidden'}>
               {/* Focal Stage: TTPod Spectrum & Player Controls */}
               <section
-                style={surfaceStyle}
-                className="flex-1 min-h-0 rounded-2xl border border-slate-200/80 p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 shadow-xs"
+                ref={playerSectionRef}
+                style={{
+                  ...surfaceStyle,
+                  transform: playerDragY > 0 ? `translate3d(0, ${playerDragY}px, 0)` : undefined,
+                  opacity: playerDragY > 0 ? Math.max(0.62, 1 - playerDragY / 260) : undefined,
+                }}
+                className={`flex-1 min-h-0 rounded-2xl border border-slate-200/80 p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 shadow-xs ${
+                  isPlayerDragging ? '' : 'transition-[transform,opacity] duration-200 ease-out'
+                }`}
               >
                 {/* Top Compact Visualizer & EQ Single-Row Toolbar */}
                 <div ref={toolbarRef} className="flex items-center justify-between gap-2">
-                  {/* Compact Visualizer Mode Selector */}
-                  <div className="relative">
+                  {/* Left Group: Collapse-to-playlist Chevron + Compact Visualizer Mode Selector */}
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded={openToolbarMenu === 'visualizer'}
-                      aria-label="Chọn kiểu sóng nhạc"
-                      onClick={() =>
-                        setOpenToolbarMenu((prev) => (prev === 'visualizer' ? null : 'visualizer'))
-                      }
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        openToolbarMenu === 'visualizer'
-                          ? 'border-sky-600 bg-sky-50 text-sky-700'
-                          : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
+                      onClick={handleJumpToPlayingInList}
+                      aria-label="Cuộn về danh sách phát"
+                      title="Cuộn về danh sách phát"
+                      className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-all active:scale-95 shrink-0 ${
+                        playerDragY >= 58
+                          ? 'border-sky-500 bg-sky-50 text-sky-700'
+                          : 'border-slate-200 bg-white/90 text-slate-600 hover:border-sky-300 hover:bg-white hover:text-sky-700'
                       }`}
                     >
-                      <VisualizerModeIcon
-                        mode={visualizerMode}
-                        className="w-3.5 h-3.5 text-sky-600 shrink-0"
-                      />
-                      <span>
-                        {VISUALIZER_OPTIONS.find((opt) => opt.id === visualizerMode)?.label ||
-                          'Sóng cột'}
-                      </span>
-                      <ChevronDown
-                        className={`w-3 h-3 text-slate-400 transition-transform ${
-                          openToolbarMenu === 'visualizer' ? 'rotate-180 text-sky-600' : ''
-                        }`}
-                      />
+                      <ChevronDown className="w-4 h-4 stroke-[2.25]" />
                     </button>
+
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-haspopup="listbox"
+                        aria-expanded={openToolbarMenu === 'visualizer'}
+                        aria-label="Chọn kiểu sóng nhạc"
+                        onClick={() =>
+                          setOpenToolbarMenu((prev) => (prev === 'visualizer' ? null : 'visualizer'))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          openToolbarMenu === 'visualizer'
+                            ? 'border-sky-600 bg-sky-50 text-sky-700'
+                            : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
+                        }`}
+                      >
+                        <VisualizerModeIcon
+                          mode={visualizerMode}
+                          className="w-3.5 h-3.5 text-sky-600 shrink-0"
+                        />
+                        <span>
+                          {VISUALIZER_OPTIONS.find((opt) => opt.id === visualizerMode)?.label ||
+                            'Sóng cột'}
+                        </span>
+                        <ChevronDown
+                          className={`w-3 h-3 text-slate-400 transition-transform ${
+                            openToolbarMenu === 'visualizer' ? 'rotate-180 text-sky-600' : ''
+                          }`}
+                        />
+                      </button>
 
                     {openToolbarMenu === 'visualizer' && (
                       <div
@@ -2634,6 +3123,7 @@ export default function App() {
                         })}
                       </div>
                     )}
+                    </div>
                   </div>
 
                   {/* Right Toolbar Group: Compact 5-Band EQ Selector + 3-dot Track Menu */}
@@ -2788,6 +3278,8 @@ export default function App() {
                     onSearchLyricsOnline={handleSearchLyricsOnline}
                     onUpdateLyrics={handleUpdateTrackLyrics}
                     onDeleteLyrics={handleDeleteTrackLyrics}
+                    onSwipePrev={handlePrev}
+                    onSwipeNext={handleNext}
                   />
                 </div>
 
@@ -2962,7 +3454,10 @@ export default function App() {
                   </div>
 
                   {/* Progress Seekbar above Transport Row */}
-                  <div className="flex items-end gap-2.5 sm:gap-3 pt-0.5">
+                  <div
+                    data-no-player-swipe="true"
+                    className="flex items-end gap-2.5 sm:gap-3 pt-0.5"
+                  >
                     <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 text-right pb-0.5 tabular-nums">
                       {formatTime(currentTime)}
                     </span>
@@ -2972,6 +3467,7 @@ export default function App() {
                       isPlaying={isPlaying && activeTab === 'player'}
                       isEnded={trackEnded}
                       hasTrack={Boolean(currentTrack)}
+                      seekbarStyle={appearance.seekbarMarioStyle}
                       onSeek={handleSeek}
                     />
                     <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 pb-0.5 tabular-nums">
@@ -3138,6 +3634,8 @@ export default function App() {
                 formatFilter={formatFilter}
                 onFormatFilterChange={setFormatFilter}
                 offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+                sortBy={offlineSortBy}
+                onSortChange={setOfflineSortBy}
                 offlineMessage={offlineMessage}
                 scanningOffline={scanningOffline}
                 offlineScanStats={offlineScanStats}
@@ -3145,7 +3643,7 @@ export default function App() {
                 jumpToTrack={jumpToTrackSignal}
                 onScanDownloadsFolder={handleScanDownloadsFolder}
                 onRefreshOffline={handleRefreshOffline}
-                onSelectTrackToPlay={handleSelectTrackToPlay}
+                onSelectTrackToPlay={handleSelectOfflineTrackToPlay}
               />
             )}
 
@@ -3177,6 +3675,7 @@ export default function App() {
               isPlaying={isPlaying}
               currentTime={currentTime}
               duration={duration}
+              arrivalSeq={miniArrivalSeq}
               onTogglePlay={togglePlayPause}
               onPrev={handlePrev}
               onNext={handleNext}
@@ -3185,7 +3684,9 @@ export default function App() {
           ) : (
             <div
               style={barSurfaceStyle}
-              className="sticky bottom-14 sm:bottom-0 z-30 border-t border-slate-200/70"
+              className={`sticky bottom-14 sm:bottom-0 z-30 border-t border-slate-200/70 ${
+                fallbackSpringActive ? 'animate-tnhac-mini-spring' : ''
+              }`}
             >
               <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
                 <button
@@ -3193,18 +3694,33 @@ export default function App() {
                   onClick={() => setActiveTab('player')}
                   className="flex items-center gap-3 min-w-0 text-left"
                 >
-                  <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
+                  <div
+                    data-mini-player-cover="true"
+                    className="relative w-10 h-10 rounded-lg border border-slate-200 shrink-0 bg-white overflow-visible"
+                  >
                     <TrackCoverImage
                       track={currentTrack}
                       appearance={appearance}
                       alt={currentTrack.title}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover rounded-lg"
                     />
+                    {fallbackSpringActive && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-1 rounded-xl bg-sky-400/55 ring-2 ring-sky-300 animate-tnhac-cover-absorb"
+                      />
+                    )}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 truncate">
-                      {currentTrack.title}
-                    </p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">
+                        {currentTrack.title}
+                      </p>
+                      <MiniPlayerWaveform
+                        active={isPlaying || fallbackReadyWave}
+                        className="ml-0.5"
+                      />
+                    </div>
                     <p className="text-xs text-slate-500 truncate">
                       {!currentTrack.artist?.trim() ||
                       /^(nhạc trên máy|nghệ sĩ chưa rõ|không rõ|unknown|unknown artist|thư mục download|tệp trên máy)$/i.test(
@@ -3407,6 +3923,13 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      {/* Morphing Track Cover -> Glowing Music Note Bezier Flight Overlay */}
+      <FlyingNoteEffect
+        flights={flyingNotes}
+        onArrive={handleFlyingNoteArrive}
+        onComplete={handleFlyingNoteComplete}
+      />
     </div>
   );
 }

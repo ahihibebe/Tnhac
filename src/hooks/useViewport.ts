@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 export function useIsDesktop(minWidthPx = 640): boolean {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
@@ -25,7 +25,8 @@ export function useProgressiveSlice(
   resetKey: string,
   initialCount = 40,
   stepCount = 40,
-  minVisibleCount = 0
+  minVisibleCount = 0,
+  scrollRootRef?: RefObject<HTMLElement | null>
 ) {
   const [visibleCount, setVisibleCount] = useState<number>(() =>
     Math.max(initialCount, minVisibleCount)
@@ -62,12 +63,15 @@ export function useProgressiveSlice(
             setVisibleCount((prev) => Math.min(totalCount, prev + stepCount));
           }
         },
-        { rootMargin: '260px 0px' }
+        {
+          root: scrollRootRef?.current ?? null,
+          rootMargin: '260px 0px',
+        }
       );
       observer.observe(node);
       observerRef.current = observer;
     },
-    [totalCount, stepCount]
+    [totalCount, stepCount, scrollRootRef]
   );
 
   useEffect(() => {

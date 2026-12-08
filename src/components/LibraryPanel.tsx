@@ -269,11 +269,11 @@ export const LibraryPanel = memo(function LibraryPanel({
                 key={track.id}
                 type="button"
                 onClick={() => onSelectTrackToPlay(track)}
-                className={`tnhac-list-row w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
+                className={`tnhac-list-row w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left transition-colors ${
                   isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                 }`}
               >
-                <span className="w-6 text-xs font-mono text-slate-400 text-right shrink-0">
+                <span className="min-w-[18px] text-[11px] font-mono text-slate-400 text-center tabular-nums shrink-0">
                   {String(idx + 1).padStart(2, '0')}
                 </span>
                 <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
@@ -335,8 +335,8 @@ export const LibraryPanel = memo(function LibraryPanel({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
-                <th className="py-3 pl-6 pr-3 w-12">#</th>
-                <th className="py-3 px-3">Bài hát</th>
+                <th className="py-3 pl-2.5 pr-1.5 w-8">#</th>
+                <th className="py-3 pl-1.5 pr-3">Bài hát</th>
                 <th className="py-3 px-3">Ca sĩ</th>
                 <th className="py-3 px-3 hidden md:table-cell">Album</th>
                 <th className="py-3 px-3 hidden sm:table-cell">Nguồn</th>
@@ -356,10 +356,10 @@ export const LibraryPanel = memo(function LibraryPanel({
                       isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                     }`}
                   >
-                    <td className="py-3 pl-6 pr-3 font-mono text-xs text-slate-400">
+                    <td className="py-3 pl-2.5 pr-1.5 font-mono text-xs text-slate-400 tabular-nums">
                       {String(idx + 1).padStart(2, '0')}
                     </td>
-                    <td className="py-3 px-3 font-medium text-slate-900">
+                    <td className="py-3 pl-1.5 pr-3 font-medium text-slate-900">
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
                           <TrackCoverImage

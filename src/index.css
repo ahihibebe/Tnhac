@@ -28,6 +28,17 @@
     contain-intrinsic-size: auto 62px;
   }
 
+  .tnhac-hide-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .tnhac-hide-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
   .tnhac-knit-card {
     background-color: rgba(255, 255, 255, var(--tnhac-widget-alpha, 0.24));
     backdrop-filter: blur(18px) saturate(165%);
@@ -38,9 +49,9 @@
     position: relative;
     background: linear-gradient(
       145deg,
-      rgba(255, 255, 255, calc(var(--tnhac-widget-alpha, 0.24) + 0.16)) 0%,
+      rgba(255, 255, 255, calc(var(--tnhac-widget-alpha, 0.24) * 1.12 + 0.04)) 0%,
       rgba(255, 255, 255, var(--tnhac-widget-alpha, 0.24)) 52%,
-      rgba(226, 232, 240, calc(var(--tnhac-widget-alpha, 0.24) * 0.85)) 100%
+      rgba(226, 232, 240, calc(var(--tnhac-widget-alpha, 0.24) * 0.90 + 0.02)) 100%
     );
     backdrop-filter: blur(20px) saturate(175%);
     -webkit-backdrop-filter: blur(20px) saturate(175%);
@@ -495,6 +506,57 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   animation: tnhac-coin-pop 1.1s ease-out forwards;
 }
 
+@keyframes tnhac-mini-spring {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  26% {
+    transform: translate3d(0, -8px, 0) scale(1.018);
+  }
+  56% {
+    transform: translate3d(0, 2.5px, 0) scale(0.994);
+  }
+  80% {
+    transform: translate3d(0, -2.5px, 0) scale(1.005);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-tnhac-mini-spring {
+  animation: tnhac-mini-spring 0.56s cubic-bezier(0.22, 1.28, 0.36, 1) forwards;
+}
+
+@keyframes tnhac-cover-absorb {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.animate-tnhac-cover-absorb {
+  animation: tnhac-cover-absorb 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes tnhac-mini-wave {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-tnhac-mini-wave {
+  transform-origin: bottom center;
+  animation: tnhac-mini-wave 0.72s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-vinyl-spin,
   .animate-tnhac-marquee,
@@ -516,7 +578,10 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   .animate-shard-bl,
   .animate-shard-br,
   .animate-coin-pop,
-  .animate-tnhac-yarn-sway {
+  .animate-tnhac-yarn-sway,
+  .animate-tnhac-mini-spring,
+  .animate-tnhac-cover-absorb,
+  .animate-tnhac-mini-wave {
     animation: none;
     padding-left: 0;
   }

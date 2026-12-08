@@ -66,6 +66,15 @@ export type FormatFilter =
   | '320'
   | '128';
 
+export type OfflineSortBy = 'recent' | 'folder' | 'name';
+
+export type SeekbarMarioStyle =
+  | 'pixel-mario'
+  | 'fire-mario'
+  | 'ice-mario'
+  | 'luigi'
+  | 'star-mario';
+
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white
   whiteVeilOpacity: number; // 0 to 100 (% white overlay over wallpaper)
@@ -83,4 +92,8 @@ export interface AppearanceSettings {
   widgetSize?: 'compact' | 'medium' | 'large';
   widgetWidth?: number;
   widgetGlassOpacity?: number;
+  miniBarGlassOpacity?: number;
+  visualizerBarColor?: string;
+  visualizerBarOpacity?: number;
+  seekbarMarioStyle?: SeekbarMarioStyle;
 }

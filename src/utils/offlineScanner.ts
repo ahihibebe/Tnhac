@@ -131,8 +131,18 @@ interface NativeOfflineMusicPlugin {
     title: string;
     artist: string;
     album?: string;
+    coverUrl?: string;
     durationSec?: number;
     positionSec?: number;
+  }): Promise<{ ok: boolean }>;
+  updateWidgetLyrics?(opts: {
+    title: string;
+    artist: string;
+    playing: boolean;
+    prev: string;
+    current: string;
+    next: string;
+    next2?: string;
   }): Promise<{ ok: boolean }>;
   getSystemVolume?(): Promise<SystemVolumeInfo>;
   setSystemVolume?(opts: { volume: number; showUi?: boolean }): Promise<SystemVolumeInfo>;
@@ -1727,6 +1737,7 @@ export async function setNativeBackgroundPlaybackState(opts: {
   title: string;
   artist: string;
   album?: string;
+  coverUrl?: string;
   durationSec?: number;
   positionSec?: number;
 }): Promise<void> {
@@ -1734,6 +1745,24 @@ export async function setNativeBackgroundPlaybackState(opts: {
   if (!plugin?.setBackgroundPlaybackState) return;
   try {
     await plugin.setBackgroundPlaybackState(opts);
+  } catch {
+    // ignore
+  }
+}
+
+export async function updateNativeWidgetLyrics(opts: {
+  title: string;
+  artist: string;
+  playing: boolean;
+  prev: string;
+  current: string;
+  next: string;
+  next2?: string;
+}): Promise<void> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.updateWidgetLyrics) return;
+  try {
+    await plugin.updateWidgetLyrics(opts);
   } catch {
     // ignore
   }

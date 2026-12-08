@@ -1,5 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Loader2, Pencil, Save, Search, Trash2, X } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { Check, Copy, Loader2, Pencil, Save, Search, SkipBack, SkipForward, Trash2, X } from 'lucide-react';
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
 import { cleanTitleAndArtistForSearch } from '../utils/lyricsOnline';
 import { parseLyrics, type LyricLine } from '../utils/format';
@@ -36,6 +36,8 @@ interface TTPodVisualizerProps {
   onSearchLyricsOnline?: (overrideQuery?: { title: string; artist: string }) => void;
   onUpdateLyrics?: (newLyrics: string) => Promise<void> | void;
   onDeleteLyrics?: () => Promise<void> | void;
+  onSwipePrev?: () => void;
+  onSwipeNext?: () => void;
 }
 
 function drawRoundedBar(
@@ -53,6 +55,19 @@ function drawRoundedBar(
   } else {
     ctx.fillRect(x, y, w, h);
   }
+}
+
+function hexToRgb(hex?: string): { r: number; g: number; b: number } {
+  if (!hex) return { r: 14, g: 165, b: 233 };
+  const clean = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16),
+    };
+  }
+  return { r: 14, g: 165, b: 233 };
 }
 
 interface KaraokeWordToken {
@@ -147,8 +162,30 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   onSearchLyricsOnline,
   onUpdateLyrics,
   onDeleteLyrics,
+  onSwipePrev,
+  onSwipeNext,
 }: TTPodVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+  const [isSwipingX, setIsSwipingX] = useState(false);
+  const swipeGestureRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    lastX: number;
+    startTime: number;
+    locked: 'none' | 'x' | 'y';
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    startTime: 0,
+    locked: 'none',
+  });
+  const suppressClickUntilRef = useRef(0);
   const peaksRef = useRef<number[]>(new Array(56).fill(0));
   const peakHoldRef = useRef<number[]>(new Array(56).fill(0));
   const smoothBarsRef = useRef<number[]>(new Array(56).fill(0));
@@ -164,10 +201,24 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       : 1;
   const coverOpacityRef = useRef<number>(coverOpacity);
 
+  const barColor =
+    typeof appearance?.visualizerBarColor === 'string' &&
+    /^#[0-9a-fA-F]{6}$/.test(appearance.visualizerBarColor)
+      ? appearance.visualizerBarColor
+      : '#0ea5e9';
+  const barOpacity =
+    typeof appearance?.visualizerBarOpacity === 'number'
+      ? Math.max(10, Math.min(100, appearance.visualizerBarOpacity)) / 100
+      : 0.72;
+  const barColorRef = useRef<string>(barColor);
+  const barOpacityRef = useRef<number>(barOpacity);
+
   modeRef.current = mode;
   isPlayingRef.current = isPlaying;
   analyserRef.current = analyser;
   coverOpacityRef.current = coverOpacity;
+  barColorRef.current = barColor;
+  barOpacityRef.current = barOpacity;
 
   const wakeLoopRef = useRef<((idleFrames?: number) => void) | null>(null);
 
@@ -240,18 +291,24 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         phaseRef.current += playing ? 0.045 : 0.012;
 
         if (activeMode === 'bars') {
-          const hasVisibleCover = coverOpacityRef.current > 0.12;
           const barCount = Math.min(48, Math.max(24, Math.floor(width / 14)));
           const gap = Math.max(3, Math.floor(width * 0.005));
           const totalGap = gap * (barCount - 1);
           const barWidth = Math.max(4, (width - 16 - totalGap) / barCount);
           const startX = (width - (barWidth * barCount + totalGap)) / 2;
           const baselineY = height - 14;
-          const maxBarHeight = Math.max(48, baselineY - 12);
+          const maxBarHeight = Math.max(36, Math.floor(height * 0.48));
 
-          ctx.strokeStyle = hasVisibleCover
-            ? 'rgba(255, 255, 255, 0.35)'
-            : 'rgba(15, 23, 42, 0.08)';
+          const rgb = hexToRgb(barColorRef.current);
+          const alpha = barOpacityRef.current;
+          const lightR = Math.round(rgb.r + (255 - rgb.r) * 0.45);
+          const lightG = Math.round(rgb.g + (255 - rgb.g) * 0.45);
+          const lightB = Math.round(rgb.b + (255 - rgb.b) * 0.45);
+          const darkR = Math.round(rgb.r * 0.72);
+          const darkG = Math.round(rgb.g * 0.72);
+          const darkB = Math.round(rgb.b * 0.72);
+
+          ctx.strokeStyle = `rgba(${lightR}, ${lightG}, ${lightB}, ${Math.min(0.65, alpha * 0.55).toFixed(3)})`;
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(startX, baselineY + 1);
@@ -259,15 +316,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           ctx.stroke();
 
           const barGrad = ctx.createLinearGradient(0, baselineY - maxBarHeight, 0, baselineY);
-          if (hasVisibleCover) {
-            barGrad.addColorStop(0, 'rgba(125, 211, 252, 0.6)');
-            barGrad.addColorStop(0.5, 'rgba(14, 165, 233, 0.6)');
-            barGrad.addColorStop(1, 'rgba(2, 132, 199, 0.6)');
-          } else {
-            barGrad.addColorStop(0, 'rgba(2, 132, 199, 0.6)');
-            barGrad.addColorStop(0.55, 'rgba(14, 165, 233, 0.6)');
-            barGrad.addColorStop(1, 'rgba(125, 211, 252, 0.6)');
-          }
+          barGrad.addColorStop(0, `rgba(${lightR}, ${lightG}, ${lightB}, ${(alpha * 0.92).toFixed(3)})`);
+          barGrad.addColorStop(0.5, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(3)})`);
+          barGrad.addColorStop(1, `rgba(${darkR}, ${darkG}, ${darkB}, ${Math.min(1, alpha * 1.05).toFixed(3)})`);
 
           const binLimit = Math.max(1, Math.floor(freqData.length * 0.72));
           const radius = Math.min(3, barWidth / 2);
@@ -300,15 +351,11 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             ctx.fillStyle = barGrad;
             drawRoundedBar(ctx, x, y, barWidth, Math.max(2, barH), [radius, radius, 1, 1]);
 
-            ctx.fillStyle = hasVisibleCover
-              ? 'rgba(56, 189, 248, 0.24)'
-              : 'rgba(14, 165, 233, 0.16)';
+            ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(alpha * 0.3).toFixed(3)})`;
             ctx.fillRect(x, baselineY + 3, barWidth, Math.min(12, barH * 0.16));
 
             const peakY = baselineY - peaksRef.current[i] - 4;
-            ctx.fillStyle = hasVisibleCover
-              ? 'rgba(224, 242, 254, 0.85)'
-              : 'rgba(3, 105, 161, 0.72)';
+            ctx.fillStyle = `rgba(${lightR}, ${lightG}, ${lightB}, ${Math.min(1, alpha + 0.2).toFixed(3)})`;
             drawRoundedBar(ctx, x, Math.max(4, peakY), barWidth, 2.5, 1.25);
           }
         } else if (activeMode === 'wave') {
@@ -620,8 +667,106 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     userScrollPausedUntilRef.current = Date.now() + 2600;
   };
 
+  const resetSwipeGesture = () => {
+    swipeGestureRef.current.active = false;
+    swipeGestureRef.current.pointerId = null;
+    swipeGestureRef.current.locked = 'none';
+    setIsSwipingX(false);
+    setSwipeOffsetX(0);
+  };
+
+  const handleVisualizerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (editingLyrics || (!onSwipePrev && !onSwipeNext)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target) {
+      if (target.closest('input, textarea, select, [data-no-swipe="true"]')) return;
+      if (target.closest('button') && !target.closest('[data-lyrics-scroll="true"]')) return;
+    }
+    swipeGestureRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      startTime: performance.now(),
+      locked: 'none',
+    };
+    setIsSwipingX(false);
+  };
+
+  const handleVisualizerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const g = swipeGestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    g.lastX = e.clientX;
+
+    if (g.locked === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+        g.locked = 'x';
+        setIsSwipingX(true);
+      } else {
+        g.locked = 'y';
+        setIsSwipingX(false);
+        setSwipeOffsetX(0);
+        return;
+      }
+    }
+
+    if (g.locked === 'x') {
+      const clamped = Math.max(-110, Math.min(110, dx));
+      setSwipeOffsetX(clamped);
+    }
+  };
+
+  const handleVisualizerPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const g = swipeGestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    const dx = g.lastX - g.startX;
+    const elapsed = Math.max(1, performance.now() - g.startTime);
+    const velocityX = Math.abs(dx) / elapsed;
+    const wasLockedX = g.locked === 'x';
+
+    resetSwipeGesture();
+
+    if (wasLockedX) {
+      suppressClickUntilRef.current = Date.now() + 260;
+      const triggered = Math.abs(dx) >= 48 || (Math.abs(dx) >= 26 && velocityX >= 0.38);
+      if (triggered) {
+        if (dx < 0) {
+          onSwipeNext?.();
+        } else {
+          onSwipePrev?.();
+        }
+      }
+    }
+  };
+
+  const handleVisualizerClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (Date.now() < suppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const swipeDir = swipeOffsetX <= -16 ? 'next' : swipeOffsetX >= 16 ? 'prev' : null;
+  const swipeReady = Math.abs(swipeOffsetX) >= 48;
+
   return (
-    <div className="relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-2xl">
+    <div
+      data-visualizer-stage="true"
+      onPointerDown={handleVisualizerPointerDown}
+      onPointerMove={handleVisualizerPointerMove}
+      onPointerUp={handleVisualizerPointerEnd}
+      onPointerCancel={resetSwipeGesture}
+      onClickCapture={handleVisualizerClickCapture}
+      style={{
+        touchAction: editingLyrics ? 'auto' : mode === 'lyrics' ? 'pan-y' : 'none',
+      }}
+      className="relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-2xl"
+    >
       {audioBadge && mode !== 'lyrics' && (
         <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-1">
           {audioBadge.isHiRes ? (
@@ -693,7 +838,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           className="relative w-full h-full object-contain"
         />
         {mode === 'bars' && (
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-900/35 to-slate-900/20" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/45 via-slate-900/10 to-transparent" />
         )}
         {mode === 'lyrics' && (
           <div className="absolute inset-0 bg-slate-950/72 backdrop-blur-[2px]" />
@@ -776,9 +921,10 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             <>
               <div
                 ref={lyricsScrollRef}
+                data-lyrics-scroll="true"
                 onWheel={markManualScroll}
                 onTouchStart={markManualScroll}
-                className="relative flex-1 overflow-y-auto px-4 sm:px-8 pt-6 pb-11 text-center space-y-2 scroll-smooth"
+                className="relative flex-1 overflow-y-auto px-4 sm:px-8 pt-6 pb-11 text-center space-y-2 scroll-smooth touch-pan-y"
               >
                 {parsedLyrics.map((line, i) => {
                   const isCurrent = i === activeLyricIndex;
@@ -1041,6 +1187,37 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           )}
         </div>
       )}
+
+      {swipeDir && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 z-30 flex items-center transition-opacity duration-150 ${
+            swipeDir === 'prev' ? 'left-3' : 'right-3'
+          }`}
+        >
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md backdrop-blur-md transition-all ${
+              swipeReady
+                ? 'border-sky-400 bg-sky-600/95 text-white scale-105'
+                : 'border-white/75 bg-white/85 text-slate-700'
+            }`}
+          >
+            {swipeDir === 'prev' ? (
+              <>
+                <SkipBack className="w-3.5 h-3.5" />
+                <span>Lùi bài</span>
+              </>
+            ) : (
+              <>
+                <span>Chuyển bài</span>
+                <SkipForward className="w-3.5 h-3.5" />
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {swipeOffsetX !== 0 && !isSwipingX && <span className="sr-only" />}
     </div>
   );
 });

@@ -9,6 +9,7 @@ import {
   HeartHandshake,
   ImagePlus,
   Info,
+  MessageCircle,
   Move,
   Palette,
   RotateCcw,
@@ -34,6 +35,7 @@ import {
   WIDGET_SIZE_WIDTHS,
   type WidgetSizePreset,
 } from './KnittedPlayerWidget';
+import { SEEKBAR_MARIO_OPTIONS, SeekbarRunnerIcon } from './MarioSeekbar';
 import { BUILTIN_DEFAULT_COVER, getDefaultCoverStyle } from './TrackCoverImage';
 
 interface AppearanceDrawerProps {
@@ -77,7 +79,18 @@ const WALLPAPER_PRESETS = [
   },
 ];
 
-const INFO_FACEBOOK_URL = 'http://truongalone';
+const VISUALIZER_BAR_COLOR_PRESETS = [
+  { id: '#0ea5e9', label: 'Xanh trời' },
+  { id: '#6366f1', label: 'Xanh chàm' },
+  { id: '#10b981', label: 'Ngọc lục' },
+  { id: '#f43f5e', label: 'Hồng đỏ' },
+  { id: '#f59e0b', label: 'Vàng hổ phách' },
+  { id: '#a855f7', label: 'Tím neon' },
+  { id: '#ffffff', label: 'Trắng sáng' },
+];
+
+const INFO_FACEBOOK_URL = 'http://facebook.com/truongalone';
+const INFO_MESSENGER_URL = 'https://m.me/truongalone';
 const INFO_BANK_NAME = 'MB Bank';
 const INFO_BANK_ACCOUNT = '220011026789';
 
@@ -202,7 +215,7 @@ export function AppearanceDrawer({
   onNext,
 }: AppearanceDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'utilities' | 'admin' | 'info'>('wallpaper');
-  const [copiedInfoKey, setCopiedInfoKey] = useState<'fb' | 'bank' | null>(null);
+  const [copiedInfoKey, setCopiedInfoKey] = useState<'fb' | 'messenger' | 'bank' | null>(null);
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
   );
@@ -1045,43 +1058,207 @@ export function AppearanceDrawer({
                   />
                 </div>
 
-                {/* Mini Bar Toggle */}
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-800">
-                      Thanh phát thu nhỏ kính 3D
+                {/* Mini Bar Toggle + Glass Opacity Slider */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-3 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800">
+                        Thanh phát thu nhỏ kính 3D
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Hiển thị khi chuyển sang Nhạc Online hoặc Danh sách
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.knittedWidgetEnabled !== false}
+                      onClick={() =>
+                        onChange({
+                          ...settings,
+                          knittedWidgetEnabled: settings.knittedWidgetEnabled === false,
+                        })
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                        settings.knittedWidgetEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                          settings.knittedWidgetEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2.5 border-t border-slate-200/70">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-700">Độ đục của kính (Thanh phát thu nhỏ)</span>
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {settings.miniBarGlassOpacity ?? 24}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={95}
+                      value={settings.miniBarGlassOpacity ?? 24}
+                      onChange={(e) =>
+                        onChange({
+                          ...settings,
+                          miniBarGlassOpacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full ttpod-range"
+                    />
+                    <p className="text-[11px] text-slate-400">
+                      0% kính trong suốt hoàn toàn · 95% kính mờ đục rõ chữ
                     </p>
-                    <p className="text-[11px] text-slate-500">
-                      Hiển thị khi chuyển sang Nhạc Online hoặc Danh sách
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Trên màn hình chính Android, giữ màn hình → Tiện ích / Widget để chọn{' '}
+                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Đan len cute</span>{' '}
+                  hoặc{' '}
+                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Lời bài hát</span>
+                  , có xem trước trực tiếp và kéo viền co dãn tùy ý.
+                </p>
+              </section>
+
+              {/* Spectrum Bar Color & Opacity */}
+              <section className="space-y-3 pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Màu sắc &amp; độ trong suốt sóng cột
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Tùy chỉnh màu cột sóng nhạc và độ trong suốt hiển thị trên ảnh bìa
                     </p>
                   </div>
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={settings.knittedWidgetEnabled !== false}
                     onClick={() =>
                       onChange({
                         ...settings,
-                        knittedWidgetEnabled: settings.knittedWidgetEnabled === false,
+                        visualizerBarColor: '#0ea5e9',
+                        visualizerBarOpacity: 72,
                       })
                     }
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                      settings.knittedWidgetEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
-                    }`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
                   >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        settings.knittedWidgetEnabled !== false ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Mặc định</span>
                   </button>
                 </div>
 
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Widget kính 3D là tiện ích nền trong suốt hiển thị trực tiếp trên màn hình chính Android (giữ màn hình chính → Widget → chọn{' '}
-                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Đan len cute</span>
-                  , kéo viền để thu gọn). Bấm nút Phát ngay trên widget sẽ tự động phát nhạc luôn.
-                </p>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">Màu sóng cột</span>
+                    <span className="font-mono text-slate-600 uppercase tabular-nums">
+                      {settings.visualizerBarColor || '#0ea5e9'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {VISUALIZER_BAR_COLOR_PRESETS.map((preset) => {
+                      const activeColor = (settings.visualizerBarColor || '#0ea5e9').toLowerCase();
+                      const isSelected = activeColor === preset.id.toLowerCase();
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            onChange({ ...settings, visualizerBarColor: preset.id })
+                          }
+                          aria-label={preset.label}
+                          title={preset.label}
+                          className={`w-7 h-7 rounded-lg border transition-transform ${
+                            isSelected
+                              ? 'border-slate-900 ring-2 ring-sky-500/40 scale-105'
+                              : 'border-slate-300 hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: preset.id }}
+                        />
+                      );
+                    })}
+                    <label
+                      className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:border-sky-400 cursor-pointer transition-colors"
+                      title="Chọn màu tùy ý"
+                    >
+                      <input
+                        type="color"
+                        aria-label="Chọn màu sóng cột tùy ý"
+                        value={settings.visualizerBarColor || '#0ea5e9'}
+                        onChange={(e) =>
+                          onChange({ ...settings, visualizerBarColor: e.target.value })
+                        }
+                        className="w-4 h-4 rounded-sm border-0 bg-transparent p-0 cursor-pointer"
+                      />
+                      <span>Tự chọn</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">Độ trong suốt sóng cột</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      {settings.visualizerBarOpacity ?? 72}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={100}
+                    value={settings.visualizerBarOpacity ?? 72}
+                    onChange={(e) =>
+                      onChange({
+                        ...settings,
+                        visualizerBarOpacity: Number(e.target.value),
+                      })
+                    }
+                    className="w-full ttpod-range"
+                  />
+                </div>
+              </section>
+
+              {/* Seekbar & Scrollbar Mario Character Style Picker */}
+              <section className="space-y-3 pt-4 border-t border-slate-100">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Icon Mario thanh trượt &amp; thanh cuộn
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Chọn nhân vật trên thanh tiến trình phát nhạc và thanh cuộn cột cờ
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1.5">
+                  {SEEKBAR_MARIO_OPTIONS.map((opt) => {
+                    const activeId = settings.seekbarMarioStyle || 'pixel-mario';
+                    const isSelected = activeId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onChange({ ...settings, seekbarMarioStyle: opt.id })
+                        }
+                        className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2 text-center transition-colors ${
+                          isSelected
+                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <SeekbarRunnerIcon styleId={opt.id} size={24} />
+                        <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
+                          {opt.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </section>
 
               {/* Header Scrolling Ticker (.txt file or manual input) */}
@@ -1368,6 +1545,48 @@ export function AppearanceDrawer({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
                   >
                     {copiedInfoKey === 'fb' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-700">Đã sao chép</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Sao chép</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                  <MessageCircle className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Messenger</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <a
+                    href={INFO_MESSENGER_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-sky-700 hover:text-sky-800 hover:underline break-all"
+                  >
+                    <span>{INFO_MESSENGER_URL}</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyInfoText(INFO_MESSENGER_URL);
+                      if (!ok) return;
+                      setCopiedInfoKey('messenger');
+                      window.setTimeout(() => {
+                        setCopiedInfoKey((prev) => (prev === 'messenger' ? null : prev));
+                      }, 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+                  >
+                    {copiedInfoKey === 'messenger' ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
                         <span className="text-emerald-700">Đã sao chép</span>

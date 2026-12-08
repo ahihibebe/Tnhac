@@ -1,10 +1,10 @@
 import { Maximize2, Minimize2, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import tnhacKnittedIcon from '../assets/images/tnhac_knitted_icon_1796478106560.jpg';
 import type { AppearanceSettings, Track } from '../types/music';
+import { resolveApiUrl } from '../utils/api';
 import { formatTime } from '../utils/format';
 import { MarqueeText } from './MarqueeText';
-import { TrackCoverImage } from './TrackCoverImage';
 
 export type WidgetSizePreset = 'compact' | 'medium' | 'large';
 
@@ -31,6 +31,19 @@ export function resolveWidgetGlassAlpha(appearance: AppearanceSettings): number 
   return Number((pct / 100).toFixed(2));
 }
 
+export function resolveMiniBarGlassAlpha(appearance: AppearanceSettings): number {
+  const raw =
+    typeof appearance.miniBarGlassOpacity === 'number' &&
+    Number.isFinite(appearance.miniBarGlassOpacity)
+      ? appearance.miniBarGlassOpacity
+      : typeof appearance.widgetGlassOpacity === 'number' &&
+          Number.isFinite(appearance.widgetGlassOpacity)
+        ? appearance.widgetGlassOpacity
+        : 24;
+  const pct = Math.max(0, Math.min(95, raw));
+  return Number((pct / 100).toFixed(2));
+}
+
 export interface KnittedPlayerWidgetProps {
   variant: 'bar' | 'preview';
   track: Track | null;
@@ -38,11 +51,54 @@ export interface KnittedPlayerWidgetProps {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
+  arrivalSeq?: number;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
   onOpenPlayer?: () => void;
   onCycleSize?: () => void;
+}
+
+export function MiniPlayerWaveform({
+  active,
+  className = '',
+}: {
+  active: boolean;
+  className?: string;
+}) {
+  const bars = [
+    { delay: '0ms', duration: '0.68s', idleScale: 0.35 },
+    { delay: '140ms', duration: '0.56s', idleScale: 0.55 },
+    { delay: '260ms', duration: '0.74s', idleScale: 0.42 },
+    { delay: '90ms', duration: '0.62s', idleScale: 0.3 },
+  ];
+
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex items-end gap-[2px] h-3.5 shrink-0 ${className}`}
+    >
+      {bars.map((bar, idx) => (
+        <span
+          key={idx}
+          style={
+            active
+              ? {
+                  animationDelay: bar.delay,
+                  animationDuration: bar.duration,
+                }
+              : {
+                  transform: `scaleY(${bar.idleScale})`,
+                  transformOrigin: 'bottom center',
+                }
+          }
+          className={`w-[2.5px] h-full rounded-full transition-colors duration-200 ${
+            active ? 'bg-sky-600 animate-tnhac-mini-wave' : 'bg-slate-400/75'
+          }`}
+        />
+      ))}
+    </span>
+  );
 }
 
 export function KnittedYarnBallIcon({ className = 'w-4 h-4' }: { className?: string }) {
@@ -83,6 +139,58 @@ export function KnittedYarnBallIcon({ className = 'w-4 h-4' }: { className?: str
   );
 }
 
+function WidgetArtwork({
+  track,
+  alt,
+  className,
+}: {
+  track: Track | null;
+  alt: string;
+  className: string;
+}) {
+  const candidates = useMemo(() => {
+    if (!track) return [];
+    const list: string[] = [];
+    const pushUnique = (val?: string) => {
+      if (!val || !val.trim()) return;
+      if (!list.includes(val)) list.push(val);
+    };
+    if (track.lanCoverUrl && track.hostClientId) {
+      pushUnique(track.lanCoverUrl);
+    }
+    if (track.coverUrl) {
+      pushUnique(resolveApiUrl(track.coverUrl));
+    }
+    if (track.source !== 'offline') {
+      pushUnique(resolveApiUrl(`/api/tracks/${encodeURIComponent(track.id)}/cover`));
+    }
+    return list;
+  }, [track]);
+
+  const candidatesKey = candidates.join('|');
+  const [attemptIdx, setAttemptIdx] = useState(0);
+
+  useEffect(() => {
+    setAttemptIdx(0);
+  }, [candidatesKey]);
+
+  const src = attemptIdx < candidates.length ? candidates[attemptIdx] : tnhacKnittedIcon;
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if (attemptIdx < candidates.length) {
+          setAttemptIdx((prev) => prev + 1);
+        }
+      }}
+      className={className}
+    />
+  );
+}
+
 function getCleanArtistLabel(track: Track | null): string {
   if (!track) return 'Trình Phát TNhạc';
   const trimmed = (track.artist || '').trim();
@@ -104,14 +212,36 @@ export function KnittedPlayerWidget({
   isPlaying,
   currentTime,
   duration,
+  arrivalSeq = 0,
   onTogglePlay,
   onPrev,
   onNext,
   onOpenPlayer,
   onCycleSize,
 }: KnittedPlayerWidgetProps) {
+  const [springActive, setSpringActive] = useState(false);
+  const [readyWave, setReadyWave] = useState(false);
+
+  useEffect(() => {
+    if (variant !== 'bar' || arrivalSeq <= 0) return;
+    setSpringActive(false);
+    setReadyWave(true);
+    let springTimer = 0;
+    const rafId = window.requestAnimationFrame(() => {
+      setSpringActive(true);
+      springTimer = window.setTimeout(() => setSpringActive(false), 600);
+    });
+    const waveTimer = window.setTimeout(() => setReadyWave(false), 2400);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (springTimer) window.clearTimeout(springTimer);
+      window.clearTimeout(waveTimer);
+    };
+  }, [arrivalSeq, variant]);
+
   const resolvedWidth = resolveWidgetWidth(appearance);
-  const glassAlpha = resolveWidgetGlassAlpha(appearance);
+  const glassAlpha =
+    variant === 'bar' ? resolveMiniBarGlassAlpha(appearance) : resolveWidgetGlassAlpha(appearance);
   const isCompact = resolvedWidth <= 242;
 
   const progressPct =
@@ -126,10 +256,13 @@ export function KnittedPlayerWidget({
   } as CSSProperties;
 
   if (variant === 'bar') {
+    const waveActive = isPlaying || readyWave;
     return (
       <div
         style={glassStyle}
-        className="sticky bottom-14 sm:bottom-0 z-30 tnhac-glass-3d-shell rounded-t-2xl"
+        className={`sticky bottom-14 sm:bottom-0 z-30 tnhac-glass-3d-shell rounded-t-2xl ${
+          springActive ? 'animate-tnhac-mini-spring' : ''
+        }`}
       >
         <div className="h-[3px] w-full bg-white/30 overflow-hidden rounded-t-2xl">
           <div
@@ -143,20 +276,19 @@ export function KnittedPlayerWidget({
             onClick={onOpenPlayer}
             className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
           >
-            <div className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl p-0.5 bg-white/40 border border-white/80 shrink-0 overflow-hidden shadow-xs">
-              {track ? (
-                <TrackCoverImage
-                  track={track}
-                  appearance={appearance}
-                  alt={titleText}
-                  className="w-full h-full object-cover rounded-[12px]"
-                />
-              ) : (
-                <img
-                  src={tnhacKnittedIcon}
-                  alt="Widget kính TNhạc"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover rounded-[12px]"
+            <div
+              data-mini-player-cover="true"
+              className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl p-0.5 bg-white/40 border border-white/80 shrink-0 overflow-visible shadow-xs"
+            >
+              <WidgetArtwork
+                track={track}
+                alt={titleText}
+                className="w-full h-full object-cover rounded-[12px]"
+              />
+              {springActive && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -inset-1 rounded-2xl bg-sky-400/55 ring-2 ring-sky-300 animate-tnhac-cover-absorb"
                 />
               )}
             </div>
@@ -167,12 +299,13 @@ export function KnittedPlayerWidget({
                   alt=""
                   referrerPolicy="no-referrer"
                   className={`w-3.5 h-3.5 rounded-full object-cover shrink-0 ${
-                    isPlaying ? 'animate-tnhac-yarn-sway' : ''
+                    waveActive ? 'animate-tnhac-yarn-sway' : ''
                   }`}
                 />
                 <p className="text-sm font-bold text-slate-900 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)]">
                   {titleText}
                 </p>
+                <MiniPlayerWaveform active={waveActive} className="ml-0.5" />
               </div>
               <p className="text-xs text-slate-700 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.75)]">
                 {artistText}
@@ -199,7 +332,7 @@ export function KnittedPlayerWidget({
               type="button"
               onClick={onTogglePlay}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-              className="w-10 h-10 rounded-full bg-sky-600 text-white hover:bg-sky-700 ring-2 ring-white/80 flex items-center justify-center shadow-sm transition-colors"
+              className="w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center transition-colors"
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
             </button>
@@ -286,25 +419,13 @@ export function KnittedPlayerWidget({
             } p-0.5 bg-white/45 border border-white/85 shrink-0 overflow-hidden shadow-sm`}
             title="Mở trình phát"
           >
-            {track ? (
-              <TrackCoverImage
-                track={track}
-                appearance={appearance}
-                alt={titleText}
-                className={`w-full h-full object-cover ${
-                  isCompact ? 'rounded-[9px]' : 'rounded-[12px]'
-                }`}
-              />
-            ) : (
-              <img
-                src={tnhacKnittedIcon}
-                alt="Widget TNhạc"
-                referrerPolicy="no-referrer"
-                className={`w-full h-full object-cover ${
-                  isCompact ? 'rounded-[9px]' : 'rounded-[12px]'
-                }`}
-              />
-            )}
+            <WidgetArtwork
+              track={track}
+              alt={titleText}
+              className={`w-full h-full object-cover ${
+                isCompact ? 'rounded-[9px]' : 'rounded-[12px]'
+              }`}
+            />
           </button>
 
           <div className="min-w-0 flex-1 space-y-0.5">
@@ -353,7 +474,7 @@ export function KnittedPlayerWidget({
             aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
             className={`${
               isCompact ? 'w-9 h-9' : 'w-10 h-10'
-            } rounded-full bg-sky-600 text-white hover:bg-sky-700 ring-2 ring-white/80 shadow-sm active:scale-95 flex items-center justify-center transition-all`}
+            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 active:scale-95 flex items-center justify-center shadow-xs transition-all`}
           >
             {isPlaying ? (
               <Pause className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
