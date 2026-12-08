@@ -2570,7 +2570,7 @@ public class OfflineMusicPlugin extends Plugin {
         }
 
         startLocalHttpServer();
-        updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
+        updateBackgroundServiceState(false, true, true, title, artist, album, coverUrl, 0.0, startTimeSec);
 
         JSONObject payload = new JSONObject();
         try {
@@ -2729,7 +2729,7 @@ public class OfflineMusicPlugin extends Plugin {
         }
 
         startLocalHttpServer();
-        updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
+        updateBackgroundServiceState(false, true, true, title, artist, album, coverUrl, 0.0, startTimeSec);
 
         JSONObject payload = new JSONObject();
         try {
@@ -2847,7 +2847,7 @@ public class OfflineMusicPlugin extends Plugin {
 
         castTrackActiveObserved = false;
         castTrackSeq.incrementAndGet();
-        updateBackgroundServiceState(false, true, true, title, artist, album, 0.0, startTimeSec);
+        updateBackgroundServiceState(false, true, true, title, artist, album, coverUrl, 0.0, startTimeSec);
 
         rmc.load(loadReq).setResultCallback(result -> {
             if (result != null && result.getStatus().isSuccess()) {
@@ -2896,7 +2896,7 @@ public class OfflineMusicPlugin extends Plugin {
                     case "stop":
                         if (rmc != null) rmc.stop();
                         castContext.getSessionManager().endCurrentSession(true);
-                        updateBackgroundServiceState(false, lanRoomActive, false, "TNhac", "Đã dừng Chromecast", "TNhac", 0.0, 0.0);
+                        updateBackgroundServiceState(false, lanRoomActive, false, "TNhac", "Đã dừng Chromecast", "TNhac", "", 0.0, 0.0);
                         break;
                     case "seek":
                         if (rmc != null) {
@@ -2942,7 +2942,7 @@ public class OfflineMusicPlugin extends Plugin {
                     castContext.getSessionManager().endCurrentSession(true);
                 }
             } catch (Exception ignored) {}
-            updateBackgroundServiceState(false, lanRoomActive, false, "TNhac", "Đã ngắt Chromecast", "TNhac", 0.0, 0.0);
+            updateBackgroundServiceState(false, lanRoomActive, false, "TNhac", "Đã ngắt Chromecast", "TNhac", "", 0.0, 0.0);
             JSObject res = new JSObject();
             res.put("ok", true);
             call.resolve(res);
@@ -3991,8 +3991,6 @@ public class MusicPlaybackService extends Service {
 
 const TNHAC_KNITTED_WIDGET_PROVIDER_JAVA = `package com.tnhac.player;
 
-import android.app.PendingIntent;
-import android.appwidget.AppWidgetManager;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -5316,6 +5314,9 @@ function main() {
     }
     if (!proguard.includes('CastOptionsProvider')) {
       proguard += '-keep class com.tnhac.player.CastOptionsProvider { *; }\n';
+    }
+    if (!proguard.includes('fi.iki.elonen')) {
+      proguard += '-keep class fi.iki.elonen.** { *; }\n-dontwarn fi.iki.elonen.**\n';
     }
     fs.writeFileSync(proguardPath, proguard, 'utf8');
   }
