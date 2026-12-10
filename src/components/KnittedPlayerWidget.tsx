@@ -1,5 +1,5 @@
 import { Maximize2, Minimize2, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import tnhacKnittedIcon from '../assets/images/tnhac_knitted_icon_1796478106560.jpg';
 import type { AppearanceSettings, Track } from '../types/music';
 import { resolveApiUrl } from '../utils/api';
@@ -182,6 +182,7 @@ function WidgetArtwork({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => {
         if (attemptIdx < candidates.length) {
@@ -207,7 +208,7 @@ function getCleanArtistLabel(track: Track | null): string {
   return trimmed;
 }
 
-export function KnittedPlayerWidget({
+export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
   variant,
   track,
   appearance,
@@ -528,4 +529,4 @@ export function KnittedPlayerWidget({
       </div>
     </div>
   );
-}
+});

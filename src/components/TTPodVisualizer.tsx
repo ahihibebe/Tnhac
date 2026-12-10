@@ -163,7 +163,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     const syncRatio = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setStageRatio(rect.width / rect.height);
+        const next = rect.width / rect.height;
+        setStageRatio((prev) => (Math.abs(prev - next) >= 0.015 ? next : prev));
       }
     };
     syncRatio();
@@ -197,7 +198,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       const nextW = Math.max(1, Math.floor(rect.width * dpr));
       const nextH = Math.max(1, Math.floor(rect.height * dpr));
       if (canvas.width !== nextW || canvas.height !== nextH) {
@@ -205,6 +206,12 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         canvas.height = nextH;
       }
     };
+
+    let cachedGradKey = '';
+    let cachedBarGrad: CanvasGradient | null = null;
+    let cachedBaselineStroke = '';
+    let cachedReflectionFill = '';
+    let cachedPeakFill = '';
 
     const drawFrame = () => {
       if (canvas.width <= 1 || canvas.height <= 1) {
@@ -218,7 +225,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         return;
       }
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       const width = canvas.width / dpr;
       const height = canvas.height / dpr;
       const playing = isPlayingRef.current;
@@ -250,26 +257,35 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           const baselineY = height - 14;
           const maxBarHeight = Math.max(36, Math.floor(height * 0.48));
 
-          const rgb = hexToRgb(barColorRef.current);
-          const alpha = barOpacityRef.current;
-          const lightR = Math.round(rgb.r + (255 - rgb.r) * 0.45);
-          const lightG = Math.round(rgb.g + (255 - rgb.g) * 0.45);
-          const lightB = Math.round(rgb.b + (255 - rgb.b) * 0.45);
-          const darkR = Math.round(rgb.r * 0.72);
-          const darkG = Math.round(rgb.g * 0.72);
-          const darkB = Math.round(rgb.b * 0.72);
+          const gradKey = `${barColorRef.current}|${barOpacityRef.current.toFixed(2)}|${baselineY}|${maxBarHeight}`;
+          if (gradKey !== cachedGradKey || !cachedBarGrad) {
+            cachedGradKey = gradKey;
+            const rgb = hexToRgb(barColorRef.current);
+            const alpha = barOpacityRef.current;
+            const lightR = Math.round(rgb.r + (255 - rgb.r) * 0.45);
+            const lightG = Math.round(rgb.g + (255 - rgb.g) * 0.45);
+            const lightB = Math.round(rgb.b + (255 - rgb.b) * 0.45);
+            const darkR = Math.round(rgb.r * 0.72);
+            const darkG = Math.round(rgb.g * 0.72);
+            const darkB = Math.round(rgb.b * 0.72);
 
-          ctx.strokeStyle = `rgba(${lightR}, ${lightG}, ${lightB}, ${Math.min(0.65, alpha * 0.55).toFixed(3)})`;
+            cachedBaselineStroke = `rgba(${lightR}, ${lightG}, ${lightB}, ${Math.min(0.65, alpha * 0.55).toFixed(3)})`;
+            cachedReflectionFill = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(alpha * 0.3).toFixed(3)})`;
+            cachedPeakFill = `rgba(${lightR}, ${lightG}, ${lightB}, ${Math.min(1, alpha + 0.2).toFixed(3)})`;
+
+            const grad = ctx.createLinearGradient(0, baselineY - maxBarHeight, 0, baselineY);
+            grad.addColorStop(0, `rgba(${lightR}, ${lightG}, ${lightB}, ${(alpha * 0.92).toFixed(3)})`);
+            grad.addColorStop(0.5, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(3)})`);
+            grad.addColorStop(1, `rgba(${darkR}, ${darkG}, ${darkB}, ${Math.min(1, alpha * 1.05).toFixed(3)})`);
+            cachedBarGrad = grad;
+          }
+
+          ctx.strokeStyle = cachedBaselineStroke;
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(startX, baselineY + 1);
           ctx.lineTo(startX + barWidth * barCount + totalGap, baselineY + 1);
           ctx.stroke();
-
-          const barGrad = ctx.createLinearGradient(0, baselineY - maxBarHeight, 0, baselineY);
-          barGrad.addColorStop(0, `rgba(${lightR}, ${lightG}, ${lightB}, ${(alpha * 0.92).toFixed(3)})`);
-          barGrad.addColorStop(0.5, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(3)})`);
-          barGrad.addColorStop(1, `rgba(${darkR}, ${darkG}, ${darkB}, ${Math.min(1, alpha * 1.05).toFixed(3)})`);
 
           const binLimit = Math.max(1, Math.floor(freqData.length * 0.72));
           const radius = Math.min(3, barWidth / 2);
@@ -299,14 +315,14 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             const x = startX + i * (barWidth + gap);
             const y = baselineY - barH;
 
-            ctx.fillStyle = barGrad;
+            ctx.fillStyle = cachedBarGrad;
             drawRoundedBar(ctx, x, y, barWidth, Math.max(2, barH), [radius, radius, 1, 1]);
 
-            ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(alpha * 0.3).toFixed(3)})`;
+            ctx.fillStyle = cachedReflectionFill;
             ctx.fillRect(x, baselineY + 3, barWidth, Math.min(12, barH * 0.16));
 
             const peakY = baselineY - peaksRef.current[i] - 4;
-            ctx.fillStyle = `rgba(${lightR}, ${lightG}, ${lightB}, ${Math.min(1, alpha + 0.2).toFixed(3)})`;
+            ctx.fillStyle = cachedPeakFill;
             drawRoundedBar(ctx, x, Math.max(4, peakY), barWidth, 2.5, 1.25);
           }
         } else if (activeMode === 'wave') {
@@ -573,14 +589,18 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     }
   }, [currentTime, mode]);
 
-  // Smooth 60fps time sync ONLY when viewing Lyrics mode and playing (stable loop, never resets on prop fn changes)
+  // Smooth ~18fps time sync ONLY when viewing Lyrics mode and playing (cuts React diffing by 70%)
   useEffect(() => {
     if (mode !== 'lyrics' || !isPlaying || parsedLyrics.length === 0) return;
     let rafId = 0;
-    const step = () => {
-      const reader = getLiveCurrentTimeRef.current;
-      if (reader) {
-        setLiveTime(reader());
+    let lastTickMs = 0;
+    const step = (nowMs: number) => {
+      if (nowMs - lastTickMs >= 55) {
+        lastTickMs = nowMs;
+        const reader = getLiveCurrentTimeRef.current;
+        if (reader) {
+          setLiveTime(reader());
+        }
       }
       rafId = requestAnimationFrame(step);
     };
@@ -758,14 +778,16 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     slideAlt: string
   ) => (
     <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
-      <TrackCoverImage
-        track={slideTrack}
-        coverUrl={slideCoverUrl}
-        appearance={appearance}
-        alt=""
-        defaultStyleEnabled={false}
-        className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55"
-      />
+      {!isNearSquareStage && (
+        <TrackCoverImage
+          track={slideTrack}
+          coverUrl={slideCoverUrl}
+          appearance={appearance}
+          alt=""
+          defaultStyleEnabled={false}
+          className="absolute inset-0 w-full h-full object-cover scale-110 blur-md opacity-55"
+        />
+      )}
       {isNearSquareStage ? (
         <TrackCoverImage
           track={slideTrack}
@@ -823,7 +845,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           ) : null}
 
           <span
-            className={`inline-flex items-center gap-1 rounded-lg border bg-white/50 backdrop-blur-[2px] px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-mono shadow-xs whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 rounded-lg border bg-white/85 px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-mono shadow-xs whitespace-nowrap ${
               audioBadge.isHiRes
                 ? 'border-green-500/80'
                 : audioBadge.isLossless

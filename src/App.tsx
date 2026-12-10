@@ -526,6 +526,20 @@ export default function App() {
   });
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const currentTimeRef = useRef(0);
+  currentTimeRef.current = currentTime;
+  const lastUiTimePushRef = useRef(0);
+  const pushCurrentTime = useCallback((timeSec: number, force = false) => {
+    const safe = Number.isFinite(timeSec) ? timeSec : 0;
+    currentTimeRef.current = safe;
+    if (force || safe === 0 || Math.abs(safe - lastUiTimePushRef.current) >= 0.25) {
+      lastUiTimePushRef.current = safe;
+      setCurrentTime(safe);
+    }
+  }, []);
+  const handleOpenPlayer = useCallback(() => {
+    setActiveTab('player');
+  }, []);
   const [duration, setDuration] = useState(0);
   const [trackEnded, setTrackEnded] = useState(false);
   const [volume, setVolume] = useState(0.85);
@@ -1665,7 +1679,7 @@ export default function App() {
       setAudioError('');
       setTrackEnded(false);
       setCurrentTrackId(track.id);
-      setCurrentTime(0);
+      pushCurrentTime(0, true);
       setDuration(track.duration || 0);
 
       if (chromecast.activeDevice) {
@@ -1817,7 +1831,7 @@ export default function App() {
       if (activeEl.src !== streamUrl && !activeEl.src.endsWith(streamUrl)) {
         activeEl.src = streamUrl;
       }
-      setCurrentTime(0);
+      pushCurrentTime(0, true);
       setDuration(currentTrack.duration || 0);
     }
   }, [currentTrack, getActiveAudioEl, getTrackAudioUrl]);
@@ -1836,7 +1850,7 @@ export default function App() {
         await chromecast.controlPlayback('resume');
         setIsPlaying(true);
       } else {
-        await chromecast.castTrack(chromecast.activeDevice, targetTrack, currentTime);
+        await chromecast.castTrack(chromecast.activeDevice, targetTrack, currentTimeRef.current);
         setIsPlaying(true);
       }
       return;
@@ -1943,7 +1957,6 @@ export default function App() {
   }, [
     allTracks,
     chromecast,
-    currentTime,
     currentTrack,
     ensureAudioGraph,
     getActiveAudioEl,
@@ -1975,7 +1988,7 @@ export default function App() {
         if (duration > 0 && timeSec < duration - 0.35) {
           setTrackEnded(false);
         }
-        setCurrentTime(timeSec);
+        pushCurrentTime(timeSec, true);
         void chromecast.controlPlayback('seek', { seekSec: timeSec });
         return;
       }
@@ -1985,7 +1998,25 @@ export default function App() {
         setTrackEnded(false);
       }
       audioEl.currentTime = timeSec;
-      setCurrentTime(timeSec);
+      pushCurrentTime(timeSec, true);
+      if (
+        typeof navigator !== 'undefined' &&
+        'mediaSession' in navigator &&
+        navigator.mediaSession.setPositionState
+      ) {
+        const dur = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
+        if (dur > 0) {
+          try {
+            navigator.mediaSession.setPositionState({
+              duration: dur,
+              playbackRate: 1,
+              position: Math.min(dur, Math.max(0, timeSec)),
+            });
+          } catch {
+            // Ignore position state errors
+          }
+        }
+      }
       if (sync.connected && !suppressingSyncBroadcastRef.current) {
         sync.broadcastCommand('seek', {
           track: currentTrack,
@@ -1994,14 +2025,14 @@ export default function App() {
         });
       }
     },
-    [chromecast, currentTrack, duration, getActiveAudioEl, sync]
+    [chromecast, currentTrack, duration, getActiveAudioEl, pushCurrentTime, sync]
   );
 
   const handlePrev = useCallback(() => {
     if (playbackQueue.length === 0) return;
     setTrackEnded(false);
     if (chromecast.activeDevice) {
-      if (currentTime > 3) {
+      if (currentTimeRef.current > 3) {
         handleSeek(0);
         return;
       }
@@ -2015,7 +2046,7 @@ export default function App() {
     const idx = playbackQueue.findIndex((t) => t.id === currentTrack?.id);
     const prevIdx = idx <= 0 ? playbackQueue.length - 1 : idx - 1;
     playTrack(playbackQueue[prevIdx]);
-  }, [playbackQueue, chromecast.activeDevice, currentTime, currentTrack, getActiveAudioEl, handleSeek, playTrack]);
+  }, [playbackQueue, chromecast.activeDevice, currentTrack, getActiveAudioEl, handleSeek, playTrack]);
 
   const currentQueueIndex = useMemo(
     () => (currentTrack ? playbackQueue.findIndex((t) => t.id === currentTrack.id) : -1),
@@ -2226,7 +2257,7 @@ export default function App() {
 
     const activeEl = getActiveAudioEl();
     const pos = isCasting
-      ? currentTime
+      ? currentTimeRef.current
       : activeEl && Number.isFinite(activeEl.currentTime)
         ? activeEl.currentTime
         : 0;
@@ -2291,7 +2322,6 @@ export default function App() {
     }
   }, [
     chromecast.activeDevice,
-    currentTime,
     currentTrack,
     getActiveAudioEl,
     isPlaying,
@@ -2406,26 +2436,29 @@ export default function App() {
     ]
   );
 
-  // Sync live lyrics to Android Home-Screen Lyrics Widget whenever time, line, or play state changes
+  // Sync live lyrics to Android Home-Screen Lyrics Widget when paused, seeking while paused, or track has no timed lyrics
   useEffect(() => {
-    syncWidgetLyricsAtTime(currentTime);
-  }, [currentTime, syncWidgetLyricsAtTime]);
+    if ((!isPlaying && !chromecast.activeDevice) || parsedWidgetLyrics.length === 0) {
+      syncWidgetLyricsAtTime(currentTime);
+    }
+  }, [chromecast.activeDevice, currentTime, isPlaying, parsedWidgetLyrics.length, syncWidgetLyricsAtTime]);
 
   // Fast 100ms timer for fluid word-by-word karaoke progression on the Android home-screen widget
   useEffect(() => {
     if (!isCapacitorNative() || (!isPlaying && !chromecast.activeDevice) || parsedWidgetLyrics.length === 0) {
       return;
     }
-    const timerId = window.setInterval(() => {
+    const pushLive = () => {
       const liveSec = chromecast.activeDevice
-        ? currentTime
-        : getActiveAudioEl()?.currentTime ?? currentTime;
+        ? currentTimeRef.current
+        : getActiveAudioEl()?.currentTime ?? currentTimeRef.current;
       syncWidgetLyricsAtTime(liveSec);
-    }, 100);
+    };
+    pushLive();
+    const timerId = window.setInterval(pushLive, 100);
     return () => window.clearInterval(timerId);
   }, [
     chromecast.activeDevice,
-    currentTime,
     getActiveAudioEl,
     isPlaying,
     parsedWidgetLyrics.length,
@@ -3133,7 +3166,7 @@ export default function App() {
         crossOrigin="anonymous"
         preload="metadata"
         onTimeUpdate={(e) => {
-          if (!useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
+          if (!useCorsFallback) pushCurrentTime(e.currentTarget.currentTime);
         }}
         onLoadedMetadata={(e) => {
           if (!useCorsFallback) {
@@ -3157,7 +3190,7 @@ export default function App() {
         ref={plainAudioRef}
         preload="metadata"
         onTimeUpdate={(e) => {
-          if (useCorsFallback) setCurrentTime(e.currentTarget.currentTime);
+          if (useCorsFallback) pushCurrentTime(e.currentTarget.currentTime);
         }}
         onLoadedMetadata={(e) => {
           if (useCorsFallback) {
@@ -4045,7 +4078,7 @@ export default function App() {
               onTogglePlay={togglePlayPause}
               onPrev={handlePrev}
               onNext={handleNext}
-              onOpenPlayer={() => setActiveTab('player')}
+              onOpenPlayer={handleOpenPlayer}
             />
           ) : (
             <div

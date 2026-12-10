@@ -136,15 +136,23 @@ export const OfflinePanel = memo(function OfflinePanel({
     locked: 'none',
   });
 
-  const [scrollMetrics, setScrollMetrics] = useState({
+  const [folderTracksLimit, setFolderTracksLimit] = useState(48);
+  const [canScroll, setCanScroll] = useState(false);
+  const scrollMetricsRef = useRef({
     scrollTop: 0,
     maxScroll: 0,
     railHeight: 454,
   });
   const [isDraggingSuperman, setIsDraggingSuperman] = useState(false);
-  const [swingDeg, setSwingDeg] = useState(0);
+  const isDraggingSupermanRef = useRef(false);
+  const swingDegRef = useRef(0);
   const lastScrollTopRef = useRef(0);
   const swingResetTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const railThumbElRef = useRef<HTMLDivElement | null>(null);
+  const railRopeWrapElRef = useRef<HTMLDivElement | null>(null);
+  const railSwingElRef = useRef<SVGSVGElement | null>(null);
+  const railBadgeTextElRef = useRef<HTMLDivElement | null>(null);
   const supermanDragRef = useRef<{
     active: boolean;
     pointerId: number | null;
@@ -220,34 +228,88 @@ export const OfflinePanel = memo(function OfflinePanel({
   );
   const visibleTracks = filteredOfflineTracks.slice(0, visibleCount);
 
-  const syncScrollMetrics = useCallback(() => {
+  const ROPE_START_Y = 26;
+  const MIN_ROPE_LEN = 6;
+  const THUMB_HEIGHT = 42;
+  const BOTTOM_PAD = 10;
+  const TOP_THUMB_Y = ROPE_START_Y + MIN_ROPE_LEN;
+
+  const visibleTracksLengthRef = useRef(visibleTracks.length);
+  visibleTracksLengthRef.current = visibleTracks.length;
+  const filteredTracksLengthRef = useRef(filteredOfflineTracks.length);
+  filteredTracksLengthRef.current = filteredOfflineTracks.length;
+  const marioStyleRef = useRef(appearance.seekbarMarioStyle || 'pixel-mario');
+  marioStyleRef.current = appearance.seekbarMarioStyle || 'pixel-mario';
+
+  const applyMarioRailDom = useCallback(() => {
     const scroller = listScrollRef.current;
     const rail = railRef.current;
     if (!scroller) return;
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const scrollTop = Math.max(0, Math.min(scroller.scrollTop, maxScroll));
     const railHeight = rail ? rail.clientHeight : scroller.clientHeight;
-    setScrollMetrics((prev) => {
-      if (
-        Math.abs(prev.scrollTop - scrollTop) < 0.5 &&
-        Math.abs(prev.maxScroll - maxScroll) < 0.5 &&
-        Math.abs(prev.railHeight - railHeight) < 0.5
-      ) {
-        return prev;
-      }
-      return { scrollTop, maxScroll, railHeight };
+    scrollMetricsRef.current = { scrollTop, maxScroll, railHeight };
+
+    const maxThumbY = Math.max(TOP_THUMB_Y, railHeight - THUMB_HEIGHT - BOTTOM_PAD);
+    const travelPx = Math.max(0, maxThumbY - TOP_THUMB_Y);
+    const nextCanScroll = maxScroll > 1 && travelPx > 4;
+    setCanScroll((prev) => (prev === nextCanScroll ? prev : nextCanScroll));
+
+    const ratio = nextCanScroll ? Math.max(0, Math.min(1, scrollTop / maxScroll)) : 0;
+    const thumbTop = TOP_THUMB_Y + ratio * travelPx;
+    const ropeHeight = Math.max(4, thumbTop + 3 - ROPE_START_Y);
+
+    if (railThumbElRef.current) {
+      railThumbElRef.current.style.transform = `translate3d(0, ${thumbTop.toFixed(1)}px, 0)`;
+    }
+    if (railRopeWrapElRef.current) {
+      railRopeWrapElRef.current.style.height = `${ropeHeight.toFixed(1)}px`;
+    }
+    if (railSwingElRef.current) {
+      const deg =
+        marioStyleRef.current === 'star-mario' ? swingDegRef.current * 0.7 : swingDegRef.current;
+      const scale = isDraggingSupermanRef.current
+        ? marioStyleRef.current === 'star-mario'
+          ? 1.1
+          : 1.07
+        : 1;
+      railSwingElRef.current.style.transform = `rotate(${deg.toFixed(1)}deg) scale(${scale})`;
+    }
+    const visLen = visibleTracksLengthRef.current;
+    const approxRow =
+      visLen > 0 ? Math.min(visLen, Math.max(1, Math.round(ratio * (visLen - 1)) + 1)) : 0;
+    if (rail) {
+      rail.setAttribute('aria-valuenow', String(approxRow));
+    }
+    if (railBadgeTextElRef.current && filteredTracksLengthRef.current > 0) {
+      railBadgeTextElRef.current.textContent = `${approxRow}/${filteredTracksLengthRef.current}`;
+    }
+  }, [TOP_THUMB_Y]);
+
+  const scheduleMarioRailSync = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      applyMarioRailDom();
     });
-  }, []);
+  }, [applyMarioRailDom]);
 
   useEffect(() => {
-    syncScrollMetrics();
+    applyMarioRailDom();
     const scroller = listScrollRef.current;
     if (!scroller || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => syncScrollMetrics());
+    const observer = new ResizeObserver(() => scheduleMarioRailSync());
     observer.observe(scroller);
     if (railRef.current) observer.observe(railRef.current);
     return () => observer.disconnect();
-  }, [syncScrollMetrics, visibleTracks.length, isDesktop, filteredOfflineTracks.length, offlineSubTab]);
+  }, [
+    applyMarioRailDom,
+    scheduleMarioRailSync,
+    visibleTracks.length,
+    isDesktop,
+    filteredOfflineTracks.length,
+    offlineSubTab,
+  ]);
 
   useEffect(() => {
     if (!sortMenuOpen) return;
@@ -275,8 +337,15 @@ export const OfflinePanel = memo(function OfflinePanel({
       if (tappedTrackTimerRef.current !== null) {
         window.clearTimeout(tappedTrackTimerRef.current);
       }
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    setFolderTracksLimit(48);
+  }, [selectedFolder, formatFilter, searchQuery]);
 
   const triggerRowTapFeedback = useCallback((trackId: string) => {
     playUiSound('select');
@@ -296,20 +365,20 @@ export const OfflinePanel = memo(function OfflinePanel({
     lastScrollTopRef.current = scroller.scrollTop;
 
     if (Math.abs(delta) > 0.5) {
-      const nextTilt = Math.max(-14, Math.min(14, -delta * 0.55));
-      setSwingDeg(nextTilt);
+      swingDegRef.current = Math.max(-14, Math.min(14, -delta * 0.55));
       if (swingResetTimerRef.current !== null) {
         window.clearTimeout(swingResetTimerRef.current);
       }
       swingResetTimerRef.current = window.setTimeout(() => {
-        setSwingDeg(0);
+        swingDegRef.current = 0;
+        scheduleMarioRailSync();
       }, 140);
     }
 
     if (hasMore && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 160) {
       showMore();
     }
-    syncScrollMetrics();
+    scheduleMarioRailSync();
   };
 
   // Horizontal tab swipe across: Tất cả <-> Thống kê <-> Thư mục
@@ -409,43 +478,29 @@ export const OfflinePanel = memo(function OfflinePanel({
     }
   };
 
-  // Scrollbar geometry: Flagpole anchor at top -> cord/pole -> Mario climber thumb
-  const ROPE_START_Y = 26;
-  const MIN_ROPE_LEN = 6;
-  const THUMB_HEIGHT = 42;
-  const BOTTOM_PAD = 10;
-  const TOP_THUMB_Y = ROPE_START_Y + MIN_ROPE_LEN;
-  const maxThumbY = Math.max(
-    TOP_THUMB_Y,
-    scrollMetrics.railHeight - THUMB_HEIGHT - BOTTOM_PAD
-  );
-  const travelPx = Math.max(0, maxThumbY - TOP_THUMB_Y);
-  const canScroll = scrollMetrics.maxScroll > 1 && travelPx > 4;
-  const scrollRatio = canScroll
-    ? Math.max(0, Math.min(1, scrollMetrics.scrollTop / scrollMetrics.maxScroll))
-    : 0;
-  const thumbTop = TOP_THUMB_Y + scrollRatio * travelPx;
-  const ropeHeight = Math.max(4, thumbTop + 3 - ROPE_START_Y);
-  const approxCurrentRow =
-    visibleTracks.length > 0
-      ? Math.min(
-          visibleTracks.length,
-          Math.max(1, Math.round(scrollRatio * (visibleTracks.length - 1)) + 1)
-        )
-      : 0;
+  const getRailGeometry = () => {
+    const { scrollTop, maxScroll, railHeight } = scrollMetricsRef.current;
+    const maxThumbY = Math.max(TOP_THUMB_Y, railHeight - THUMB_HEIGHT - BOTTOM_PAD);
+    const travelPx = Math.max(0, maxThumbY - TOP_THUMB_Y);
+    const ratio = maxScroll > 1 && travelPx > 4 ? Math.max(0, Math.min(1, scrollTop / maxScroll)) : 0;
+    const thumbTop = TOP_THUMB_Y + ratio * travelPx;
+    return { maxScroll, travelPx, thumbTop };
+  };
 
   const scrollToRailClientY = (clientY: number, grabOffsetPx: number) => {
     const scroller = listScrollRef.current;
     const rail = railRef.current;
     if (!scroller || !rail || !canScroll) return;
+    const { maxScroll, travelPx } = getRailGeometry();
+    if (travelPx <= 4 || maxScroll <= 1) return;
     const rect = rail.getBoundingClientRect();
     const targetThumbTop = clientY - rect.top - grabOffsetPx;
     const ratio = Math.max(0, Math.min(1, (targetThumbTop - TOP_THUMB_Y) / travelPx));
-    scroller.scrollTop = ratio * scrollMetrics.maxScroll;
+    scroller.scrollTop = ratio * maxScroll;
     if (hasMore && ratio > 0.72) {
       showMore();
     }
-    syncScrollMetrics();
+    applyMarioRailDom();
   };
 
   const handleSupermanRailPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -454,6 +509,7 @@ export const OfflinePanel = memo(function OfflinePanel({
     e.preventDefault();
     const rail = railRef.current;
     if (!rail) return;
+    const { thumbTop } = getRailGeometry();
     const rect = rail.getBoundingClientRect();
     const localY = e.clientY - rect.top;
     const clickedOnThumb = localY >= thumbTop - 6 && localY <= thumbTop + THUMB_HEIGHT + 6;
@@ -466,6 +522,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       pointerId: e.pointerId,
       grabOffsetPx,
     };
+    isDraggingSupermanRef.current = true;
     setIsDraggingSuperman(true);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -487,8 +544,10 @@ export const OfflinePanel = memo(function OfflinePanel({
     if (!drag.active || drag.pointerId !== e.pointerId) return;
     supermanDragRef.current.active = false;
     supermanDragRef.current.pointerId = null;
+    isDraggingSupermanRef.current = false;
+    swingDegRef.current = 0;
     setIsDraggingSuperman(false);
-    setSwingDeg(0);
+    applyMarioRailDom();
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -811,7 +870,7 @@ export const OfflinePanel = memo(function OfflinePanel({
             aria-orientation="vertical"
             aria-valuemin={0}
             aria-valuemax={Math.max(1, filteredOfflineTracks.length)}
-            aria-valuenow={approxCurrentRow}
+            aria-valuenow={1}
             onPointerDown={handleSupermanRailPointerDown}
             onPointerMove={handleSupermanRailPointerMove}
             onPointerUp={handleSupermanRailPointerEnd}
@@ -875,48 +934,56 @@ export const OfflinePanel = memo(function OfflinePanel({
             </svg>
 
             {/* Dynamic Active Cord Highlight from Flagpole Top to Mario's Hand */}
-            <svg
+            <div
+              ref={railRopeWrapElRef}
               aria-hidden="true"
-              width="6"
-              height={ropeHeight}
-              viewBox={`0 0 6 ${ropeHeight}`}
-              className="pointer-events-none absolute left-[18.5px] overflow-visible"
-              style={{ top: `${ROPE_START_Y}px` }}
+              className="pointer-events-none absolute left-[18.5px] overflow-hidden"
+              style={{
+                top: `${ROPE_START_Y}px`,
+                width: '6px',
+                height: `${MIN_ROPE_LEN + 3}px`,
+              }}
             >
-              <line
-                x1="3"
-                y1="0"
-                x2="3"
-                y2={ropeHeight}
-                stroke={isDraggingSuperman ? '#0284c7' : '#38bdf8'}
-                strokeWidth="2.4"
-                strokeLinecap="round"
-              />
-              <line
-                x1="3"
-                y1="1"
-                x2="3"
-                y2={ropeHeight}
-                stroke="#ffffff"
-                strokeOpacity="0.7"
-                strokeWidth="1"
-                strokeDasharray="2.5 3"
-              />
-            </svg>
+              <svg width="6" height="100%" className="block">
+                <line
+                  x1="3"
+                  y1="0"
+                  x2="3"
+                  y2="100%"
+                  stroke={isDraggingSuperman ? '#0284c7' : '#38bdf8'}
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="3"
+                  y1="1"
+                  x2="3"
+                  y2="100%"
+                  stroke="#ffffff"
+                  strokeOpacity="0.7"
+                  strokeWidth="1"
+                  strokeDasharray="2.5 3"
+                />
+              </svg>
+            </div>
 
             {/* Draggable Mario Climber Hanging & Sliding on the Flagpole */}
             <div
+              ref={railThumbElRef}
               aria-hidden="true"
-              className="pointer-events-none absolute right-0"
+              className="pointer-events-none absolute top-0 right-0 will-change-transform"
               style={{
-                top: `${thumbTop}px`,
+                transform: `translate3d(0, ${TOP_THUMB_Y}px, 0)`,
                 width: '32px',
                 height: `${THUMB_HEIGHT}px`,
               }}
             >
               {isDraggingSuperman && filteredOfflineTracks.length > 0 && (
-                <div className="absolute right-full mr-1.5 top-2 rounded-lg border border-sky-200 bg-white/95 px-2 py-0.5 text-[11px] font-mono font-bold text-sky-700 shadow-sm whitespace-nowrap tabular-nums">
-                  {approxCurrentRow}/{filteredOfflineTracks.length}
+                <div
+                  ref={railBadgeTextElRef}
+                  className="absolute right-full mr-1.5 top-2 rounded-lg border border-sky-200 bg-white/95 px-2 py-0.5 text-[11px] font-mono font-bold text-sky-700 shadow-sm whitespace-nowrap tabular-nums"
+                >
+                  1/{filteredOfflineTracks.length}
                 </div>
               )}
 
@@ -925,15 +992,14 @@ export const OfflinePanel = memo(function OfflinePanel({
                 if (marioStyle === 'star-mario') {
                   return (
                     <svg
+                      ref={railSwingElRef}
                       width="32"
                       height="42"
                       viewBox="0 0 32 42"
                       fill="none"
                       style={{
                         transformOrigin: '21px 16px',
-                        transform: `rotate(${(swingDeg * 0.7).toFixed(1)}deg) scale(${
-                          isDraggingSuperman ? 1.1 : 1
-                        })`,
+                        transform: `rotate(0deg) scale(${isDraggingSuperman ? 1.1 : 1})`,
                       }}
                       className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(202,138,4,0.35)]"
                     >
@@ -1004,15 +1070,14 @@ export const OfflinePanel = memo(function OfflinePanel({
 
                 return (
                   <svg
+                    ref={railSwingElRef}
                     width="32"
                     height="42"
                     viewBox="0 0 32 42"
                     fill="none"
                     style={{
                       transformOrigin: '21px 5px',
-                      transform: `rotate(${swingDeg.toFixed(1)}deg) scale(${
-                        isDraggingSuperman ? 1.07 : 1
-                      })`,
+                      transform: `rotate(0deg) scale(${isDraggingSuperman ? 1.07 : 1})`,
                     }}
                     className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(15,23,42,0.24)]"
                   >
@@ -1741,10 +1806,10 @@ export const OfflinePanel = memo(function OfflinePanel({
                               />
                               <span
                                 aria-hidden="true"
-                                className={`pointer-events-none absolute bottom-1 right-1 inline-flex items-center justify-center rounded-md p-1 backdrop-blur-[2px] shadow-xs ${
+                                className={`pointer-events-none absolute bottom-1 right-1 inline-flex items-center justify-center rounded-md p-1 shadow-xs ${
                                   isSelected
-                                    ? 'bg-sky-600/85 text-white'
-                                    : 'bg-amber-500/85 text-white'
+                                    ? 'bg-sky-600/90 text-white'
+                                    : 'bg-amber-500/90 text-white'
                                 }`}
                               >
                                 {isSelected ? (
@@ -1797,11 +1862,33 @@ export const OfflinePanel = memo(function OfflinePanel({
                   </div>
                 )}
 
-                {renderTrackTableOrRows(activeFolderGroup?.tracks || [], {
-                  withMarioRail: false,
-                  includeShowMore: false,
-                  folderName: activeFolderGroup?.name,
-                })}
+                {(offlineSubTab === 'folder' || isTabSwipingX || tabSwipeOffsetX !== 0) && (
+                  <>
+                    {renderTrackTableOrRows(
+                      (activeFolderGroup?.tracks || []).slice(0, folderTracksLimit),
+                      {
+                        withMarioRail: false,
+                        includeShowMore: false,
+                        folderName: activeFolderGroup?.name,
+                      }
+                    )}
+                    {(activeFolderGroup?.tracks.length || 0) > folderTracksLimit && (
+                      <div className="shrink-0 py-2 text-center border-t border-white/45">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tap');
+                            setFolderTracksLimit((prev) => prev + 60);
+                          }}
+                          className="tnhac-btn-press text-xs font-semibold text-sky-700 hover:underline px-3 py-1"
+                        >
+                          Tải thêm (
+                          {(activeFolderGroup?.tracks.length || 0) - folderTracksLimit} bài còn lại)
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </>
             )}
           </div>
