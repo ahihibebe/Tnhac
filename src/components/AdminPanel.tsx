@@ -930,6 +930,7 @@ export const AdminPanel = memo(function AdminPanel({
                       <TrackCoverImage
                         track={track}
                         alt={track.title}
+                        variant="list"
                         className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-50"
                       />
                       <div className="min-w-0 flex-1">

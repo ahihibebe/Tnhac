@@ -335,17 +335,22 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
       }
     };
 
-    const tick = () => {
+    let needsResize = true;
+    const runTick = () => {
       rafId = 0;
       if (disposed) return;
 
+      if (needsResize) {
+        needsResize = false;
+        resize();
+      }
       drawFrame();
 
       if (isPlayingRef.current) {
-        rafId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(runTick);
       } else if (idleFramesRemaining > 0) {
         idleFramesRemaining -= 1;
-        rafId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(runTick);
       }
     };
 
@@ -353,19 +358,19 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
       if (disposed) return;
       idleFramesRemaining = Math.max(idleFramesRemaining, idleFrames);
       if (!rafId) {
-        rafId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(runTick);
       }
     };
 
     wakeLoopRef.current = wakeLoop;
 
-    resize();
     const observer = new ResizeObserver(() => {
-      resize();
+      if (canvas.clientWidth <= 0 || canvas.clientHeight <= 0) return;
+      needsResize = true;
       wakeLoop(2);
     });
     observer.observe(canvas);
-    wakeLoop(isPlayingRef.current ? 0 : 24);
+    wakeLoop(isPlayingRef.current ? 0 : 12);
 
     return () => {
       disposed = true;
@@ -804,6 +809,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           appearance={appearance}
           alt=""
           defaultStyleEnabled={false}
+          variant="list"
+          suspended={!active}
           className="absolute inset-0 w-full h-full object-cover scale-110 blur-md opacity-55"
         />
       )}
@@ -814,6 +821,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           appearance={appearance}
           alt={slideAlt}
           fit="cover"
+          variant="player"
+          suspended={!active}
           className="relative w-full h-full object-cover object-center"
         />
       ) : (
@@ -829,6 +838,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
               appearance={appearance}
               alt={slideAlt}
               fit="cover"
+              variant="player"
+              suspended={!active}
               className="w-full h-full object-cover object-center"
             />
           </div>
@@ -970,6 +981,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             coverUrl={coverUrl}
             appearance={appearance}
             alt={trackTitle}
+            variant="list"
+            suspended={!active}
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 flex items-center justify-center">

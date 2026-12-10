@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -50,7 +51,7 @@ interface AppearanceDrawerProps {
   onOpenAdmin: () => void;
   currentTrack?: Track | null;
   isPlaying?: boolean;
-  currentTime?: number;
+  getLiveCurrentTime?: () => number;
   duration?: number;
   onTogglePlay?: () => void;
   onPrev?: () => void;
@@ -198,7 +199,7 @@ async function compressImageDataUrlIfNeeded(file: File): Promise<string> {
   });
 }
 
-export function AppearanceDrawer({
+export const AppearanceDrawer = memo(function AppearanceDrawer({
   open,
   onClose,
   settings,
@@ -209,13 +210,17 @@ export function AppearanceDrawer({
   onOpenAdmin,
   currentTrack = null,
   isPlaying = false,
-  currentTime = 0,
+  getLiveCurrentTime,
   duration = 0,
   onTogglePlay,
   onPrev,
   onNext,
 }: AppearanceDrawerProps) {
   const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'utilities' | 'admin' | 'info'>('wallpaper');
+  const [presetsReady, setPresetsReady] = useState(false);
+  const [previewCurrentTime, setPreviewCurrentTime] = useState(() =>
+    getLiveCurrentTime ? getLiveCurrentTime() : 0
+  );
   const [copiedInfoKey, setCopiedInfoKey] = useState<'fb' | 'messenger' | 'bank' | null>(null);
   const [urlInput, setUrlInput] = useState(
     settings.wallpaperUrl.startsWith('http') ? settings.wallpaperUrl : ''
@@ -260,6 +265,32 @@ export function AppearanceDrawer({
   }, [settings.wallpaperUrl]);
 
   useEffect(() => {
+    if (!open) {
+      setPresetsReady(false);
+      return;
+    }
+    let innerId = 0;
+    const outerId = window.requestAnimationFrame(() => {
+      innerId = window.requestAnimationFrame(() => setPresetsReady(true));
+    });
+    return () => {
+      window.cancelAnimationFrame(outerId);
+      if (innerId) window.cancelAnimationFrame(innerId);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || drawerTab !== 'utilities' || !getLiveCurrentTime) return;
+    setPreviewCurrentTime(getLiveCurrentTime());
+    if (!isPlaying) return;
+    const timer = window.setInterval(() => {
+      setPreviewCurrentTime(getLiveCurrentTime());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [open, drawerTab, isPlaying, getLiveCurrentTime]);
+
+  useEffect(() => {
+    if (!open || drawerTab !== 'cover') return;
     const handleWindowMouseMove = (e: MouseEvent) => {
       if (gestureRef.current.mode !== 'drag') return;
       const frame = coverFrameRef.current;
@@ -288,7 +319,7 @@ export function AppearanceDrawer({
       window.removeEventListener('mousemove', handleWindowMouseMove);
       window.removeEventListener('mouseup', handleWindowMouseUp);
     };
-  }, [onChange]);
+  }, [open, drawerTab, onChange]);
 
   useEffect(() => {
     if (!open || drawerTab !== 'cover') return;
@@ -602,7 +633,7 @@ export function AppearanceDrawer({
 
   return (
     <div
-      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-30 sm:z-50 flex justify-end bg-slate-900/20 backdrop-blur-[2px]"
+      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-30 sm:z-50 flex justify-end bg-slate-900/25"
       onClick={onClose}
     >
       <aside
@@ -720,20 +751,26 @@ export function AppearanceDrawer({
                                   : settings.whiteVeilOpacity,
                           });
                         }}
-                        className={`group text-left rounded-xl border p-2 transition-all ${
+                        className={`group text-left rounded-xl border p-2 transition-colors ${
                           isActive
                             ? 'border-sky-600 ring-1 ring-sky-600 bg-sky-50/40'
                             : 'border-slate-200 hover:border-slate-300 bg-white'
                         }`}
                       >
-                        <div className="w-full aspect-video rounded-lg overflow-hidden border border-slate-100 bg-white mb-2">
+                        <div className="w-full aspect-video rounded-lg overflow-hidden border border-slate-100 bg-slate-100/80 mb-2">
                           {preset.url ? (
-                            <img
-                              src={preset.url}
-                              alt={preset.label}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
+                            presetsReady ? (
+                              <img
+                                src={preset.url}
+                                alt={preset.label}
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-slate-100" />
+                            )
                           ) : (
                             <div className="w-full h-full bg-white flex items-center justify-center text-xs text-slate-400">
                               #FFFFFF
@@ -792,6 +829,8 @@ export function AppearanceDrawer({
                     <img
                       src={settings.wallpaperUrl}
                       alt="Ảnh nền đã chọn"
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-20 h-12 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
                     />
@@ -1018,7 +1057,7 @@ export function AppearanceDrawer({
                       track={currentTrack}
                       appearance={settings}
                       isPlaying={isPlaying}
-                      currentTime={currentTime}
+                      currentTime={previewCurrentTime}
                       duration={duration}
                       onTogglePlay={onTogglePlay ?? (() => {})}
                       onPrev={onPrev ?? (() => {})}
@@ -1475,6 +1514,8 @@ export function AppearanceDrawer({
                     <img
                       src={previewCoverSrc}
                       alt="Xem trước ảnh cover mặc định"
+                      loading="lazy"
+                      decoding="async"
                       draggable={false}
                       referrerPolicy="no-referrer"
                       style={previewCoverStyle}
@@ -1735,4 +1776,4 @@ export function AppearanceDrawer({
       </aside>
     </div>
   );
-}
+});

@@ -53,6 +53,7 @@ export interface KnittedPlayerWidgetProps {
   currentTime: number;
   duration: number;
   dockedInline?: boolean;
+  suspended?: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -140,21 +141,31 @@ export function KnittedYarnBallIcon({ className = 'w-4 h-4' }: { className?: str
   );
 }
 
+function appendWidgetListSize(url: string): string {
+  if (!url || !/\/cover(?:\?|$)/i.test(url) || /[?&]size=/i.test(url)) {
+    return url;
+  }
+  return `${url}${url.includes('?') ? '&' : '?'}size=list`;
+}
+
 function WidgetArtwork({
   track,
   alt,
   className,
+  suspended = false,
 }: {
   track: Track | null;
   alt: string;
   className: string;
+  suspended?: boolean;
 }) {
   const candidates = useMemo(() => {
     if (!track) return [];
     const list: string[] = [];
     const pushUnique = (val?: string) => {
       if (!val || !val.trim()) return;
-      if (!list.includes(val)) list.push(val);
+      const sized = appendWidgetListSize(val);
+      if (!list.includes(sized)) list.push(sized);
     };
     if (track.lanCoverUrl && track.hostClientId) {
       pushUnique(track.lanCoverUrl);
@@ -175,6 +186,10 @@ function WidgetArtwork({
     setAttemptIdx(0);
   }, [candidatesKey]);
 
+  if (suspended) {
+    return <span aria-hidden="true" className={`block bg-white/40 ${className}`} />;
+  }
+
   const src = attemptIdx < candidates.length ? candidates[attemptIdx] : tnhacKnittedIcon;
 
   return (
@@ -182,6 +197,7 @@ function WidgetArtwork({
       src={src}
       alt={alt}
       decoding="async"
+      fetchPriority="low"
       referrerPolicy="no-referrer"
       onError={() => {
         if (attemptIdx < candidates.length) {
@@ -215,6 +231,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
   currentTime,
   duration,
   dockedInline = false,
+  suspended = false,
   onTogglePlay,
   onPrev,
   onNext,
@@ -268,6 +285,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               <WidgetArtwork
                 track={track}
                 alt={titleText}
+                suspended={suspended}
                 className="w-full h-full object-cover rounded-[12px]"
               />
             </div>

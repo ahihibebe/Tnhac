@@ -55,6 +55,7 @@ type OfflineSubTab = 'list' | 'stats' | 'folder';
 const SUB_TAB_ORDER: OfflineSubTab[] = ['list', 'stats', 'folder'];
 
 interface OfflinePanelProps {
+  isActive?: boolean;
   surfaceStyle: CSSProperties;
   offlineTracks: Track[];
   filteredOfflineTracks: Track[];
@@ -82,6 +83,7 @@ interface OfflinePanelProps {
 }
 
 export const OfflinePanel = memo(function OfflinePanel({
+  isActive = true,
   surfaceStyle,
   offlineTracks,
   filteredOfflineTracks,
@@ -134,8 +136,8 @@ export const OfflinePanel = memo(function OfflinePanel({
     locked: 'none',
   });
 
-  const [folderTracksLimit, setFolderTracksLimit] = useState(28);
-  const [mobileWindow, setMobileWindow] = useState({ start: 0, count: 24 });
+  const [folderTracksLimit, setFolderTracksLimit] = useState(20);
+  const [mobileWindow, setMobileWindow] = useState({ start: 0, count: 14 });
   const [canScroll, setCanScroll] = useState(false);
   const scrollMetricsRef = useRef({
     scrollTop: 0,
@@ -233,8 +235,8 @@ export const OfflinePanel = memo(function OfflinePanel({
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
     isDesktop ? filteredOfflineTracks.length : 0,
     `${formatFilter}:${searchQuery}`,
-    32,
-    32,
+    18,
+    24,
     isDesktop && jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0,
     listScrollRef
   );
@@ -327,7 +329,8 @@ export const OfflinePanel = memo(function OfflinePanel({
   }, [applyMarioRailDom]);
 
   useEffect(() => {
-    applyMarioRailDom();
+    if (!isActive || offlineSubTab !== 'list') return;
+    scheduleMarioRailSync();
     const scroller = listScrollRef.current;
     if (!scroller || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => scheduleMarioRailSync());
@@ -335,7 +338,7 @@ export const OfflinePanel = memo(function OfflinePanel({
     if (railRef.current) observer.observe(railRef.current);
     return () => observer.disconnect();
   }, [
-    applyMarioRailDom,
+    isActive,
     scheduleMarioRailSync,
     visibleTracks.length,
     isDesktop,
@@ -745,6 +748,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                         track={track}
                         appearance={appearance}
                         alt={track.title}
+                        variant="list"
+                        suspended={!isActive}
                         className="w-full h-full object-cover"
                       />
                       <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
@@ -827,6 +832,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                               track={track}
                               appearance={appearance}
                               alt={track.title}
+                              variant="list"
+                              suspended={!isActive}
                               className="w-full h-full object-cover"
                             />
                             <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
@@ -1819,6 +1826,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                                 track={group.coverTrack}
                                 appearance={appearance}
                                 alt={group.name}
+                                variant="list"
+                                suspended={!isActive || !showFolderTab}
                                 className="w-full h-full object-cover"
                               />
                               <div
@@ -1869,6 +1878,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                             track={activeFolderGroup.coverTrack}
                             appearance={appearance}
                             alt={activeFolderGroup.name}
+                            variant="list"
+                            suspended={!isActive || !showFolderTab}
                             className="w-full h-full object-cover"
                           />
                         </div>

@@ -23,6 +23,7 @@ interface OfflineScanStatsLite {
 }
 
 interface LibraryPanelProps {
+  isActive?: boolean;
   surfaceStyle: CSSProperties;
   allTracksCount: number;
   onlineTracksCount: number;
@@ -51,6 +52,7 @@ interface LibraryPanelProps {
 }
 
 export const LibraryPanel = memo(function LibraryPanel({
+  isActive: isTabActive = true,
   surfaceStyle,
   allTracksCount,
   onlineTracksCount,
@@ -81,8 +83,8 @@ export const LibraryPanel = memo(function LibraryPanel({
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
     filteredLibraryTracks.length,
     `${librarySourceTab}:${formatFilter}:${searchQuery}`,
-    36,
-    40
+    20,
+    28
   );
   const visibleTracks = filteredLibraryTracks.slice(0, visibleCount);
 
@@ -285,6 +287,8 @@ export const LibraryPanel = memo(function LibraryPanel({
                     track={track}
                     appearance={appearance}
                     alt={track.title}
+                    variant="list"
+                    suspended={!isTabActive}
                     className="w-full h-full object-cover"
                   />
                 </div>
@@ -373,6 +377,8 @@ export const LibraryPanel = memo(function LibraryPanel({
                             track={track}
                             appearance={appearance}
                             alt={track.title}
+                            variant="list"
+                            suspended={!isTabActive}
                             className="w-full h-full object-cover"
                           />
                         </div>

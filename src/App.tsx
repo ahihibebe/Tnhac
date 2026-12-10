@@ -116,6 +116,7 @@ import {
   filesToOfflineTracks,
   getNativeSystemVolume,
   getOfflineTrackBlob,
+  hasNativeOfflineScanner,
   loadOfflineTracksFromIdb,
   rebindNativeProxyTracks,
   refreshOfflineTracksLibrary,
@@ -490,6 +491,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('player');
   const activeTabRef = useRef<AppTab>(activeTab);
   activeTabRef.current = activeTab;
+  const [visitedTabs, setVisitedTabs] = useState<{ library: boolean; offline: boolean }>({
+    library: false,
+    offline: false,
+  });
+  useEffect(() => {
+    if (activeTab === 'library' || activeTab === 'offline') {
+      setVisitedTabs((prev) =>
+        prev[activeTab] ? prev : { ...prev, [activeTab]: true }
+      );
+    }
+  }, [activeTab]);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [offlineTracks, setOfflineTracks] = useState<Track[]>([]);
   const [remoteTracks, setRemoteTracks] = useState<Track[]>([]);
@@ -538,6 +550,9 @@ export default function App() {
       setCurrentTime(safe);
     }
   }, []);
+  const getLiveCurrentTime = useCallback(() => currentTimeRef.current, []);
+  const handleCloseSettings = useCallback(() => setSettingsOpen(false), []);
+  const handleOpenAdminFromSettings = useCallback(() => setActiveTab('admin'), []);
   const handleOpenPlayer = useCallback(() => {
     setActiveTab('player');
   }, []);
@@ -651,17 +666,55 @@ export default function App() {
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const [analyserState, setAnalyserState] = useState<AnalyserNode | null>(null);
   const directBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const widgetCoverDataCacheRef = useRef<Map<string, string>>(new Map());
   const rehydratedAudioUrlRef = useRef<{ trackId: string; url: string } | null>(null);
+  const pausedResumeSeekRef = useRef<{ trackId: string; timeSec: number } | null>(null);
+  const diagnoseInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const suppressingSyncBroadcastRef = useRef(false);
   const useCorsFallbackRef = useRef(useCorsFallback);
   useCorsFallbackRef.current = useCorsFallback;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const currentTrackIdRef = useRef(currentTrackId);
+  currentTrackIdRef.current = currentTrackId;
+  const [isAppHidden, setIsAppHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false
+  );
   const playAttemptIdRef = useRef(0);
   const endedHandledAttemptRef = useRef(-1);
 
   const getActiveAudioEl = useCallback(() => {
     return useCorsFallbackRef.current ? plainAudioRef.current : audioRef.current;
+  }, []);
+
+  const releaseAudioElement = useCallback((el: HTMLAudioElement | null) => {
+    if (!el) return;
+    try {
+      el.pause();
+      el.preload = 'none';
+      el.removeAttribute('src');
+      delete el.dataset.trackId;
+      el.load();
+    } catch {
+      // Ignore decoder teardown errors
+    }
+  }, []);
+
+  const seekElementSafely = useCallback((el: HTMLAudioElement, targetSec: number) => {
+    if (!Number.isFinite(targetSec) || targetSec <= 0) return;
+    const apply = () => {
+      try {
+        const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : targetSec;
+        el.currentTime = Math.min(dur, Math.max(0, targetSec));
+      } catch {
+        // Ignore seek before metadata
+      }
+    };
+    if (el.readyState >= 1) {
+      apply();
+    } else {
+      el.addEventListener('loadedmetadata', apply, { once: true });
+    }
   }, []);
 
   // Combined catalog (Online/Server + Scanned Offline + Remote synced)
@@ -735,19 +788,52 @@ export default function App() {
     }
   }, [playbackFolder]);
 
-  // Load persisted offline tracks from IndexedDB on boot
+  // Idle-preload lazy panels/drawer so first menu/settings click never stalls on chunk download
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./components/OfflinePanel');
+      void import('./components/LibraryPanel');
+      void import('./components/AppearanceDrawer');
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Load persisted offline tracks from IndexedDB on boot + warm native proxy after app updates
   useEffect(() => {
     let active = true;
+    let bgTimer: number | null = null;
     loadOfflineTracksFromIdb().then(async (saved) => {
-      if (!active || saved.length === 0) return;
-      const rebound = await rebindNativeProxyTracks(saved);
-      if (active && rebound.length > 0) {
-        setOfflineTracks(rebound);
-        setCurrentTrackId((prev) => prev || rebound[0].id);
+      if (!active) return;
+      if (saved.length > 0) {
+        const rebound = await rebindNativeProxyTracks(saved);
+        if (active && rebound.length > 0) {
+          setOfflineTracks(rebound);
+          setCurrentTrackId((prev) => prev || rebound[0].id);
+        }
+      }
+      if (active && hasNativeOfflineScanner()) {
+        bgTimer = window.setTimeout(() => {
+          if (!active) return;
+          void refreshOfflineTracksLibrary()
+            .then((res) => {
+              if (!active || !res.replacedAll || res.tracks.length === 0) return;
+              setOfflineTracks((prev) => {
+                const prevLyrics = new Map(
+                  prev.filter((t) => t.lyrics).map((t) => [`${t.fileName}:${t.fileSize}`, t.lyrics])
+                );
+                return res.tracks.map((t) => {
+                  const cachedLyrics = prevLyrics.get(`${t.fileName}:${t.fileSize}`);
+                  return cachedLyrics && !t.lyrics ? { ...t, lyrics: cachedLyrics } : t;
+                });
+              });
+            })
+            .catch(() => {});
+        }, 450);
       }
     });
     return () => {
       active = false;
+      if (bgTimer !== null) window.clearTimeout(bgTimer);
     };
   }, []);
 
@@ -756,10 +842,13 @@ export default function App() {
     offlineTracksRef.current = offlineTracks;
   }, [offlineTracks]);
 
-  // Revoke blob URLs & close WebAudio ONLY when the app itself unmounts
+  // Revoke blob URLs & release decoders + WebAudio ONLY when the app itself unmounts
   useEffect(() => {
     const directCache = directBlobCacheRef.current;
+    const widgetCache = widgetCoverDataCacheRef.current;
     return () => {
+      releaseAudioElement(audioRef.current);
+      releaseAudioElement(plainAudioRef.current);
       offlineTracksRef.current.forEach((t) => {
         if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
         if (t.fallbackObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.fallbackObjectUrl);
@@ -773,11 +862,12 @@ export default function App() {
         if (url.startsWith('blob:')) URL.revokeObjectURL(url);
       });
       directCache.clear();
+      widgetCache.clear();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, []);
+  }, [releaseAudioElement]);
 
   // Fetch initial track catalog (with immediate local cache hydration + 6s network timeout)
   const fetchTracks = useCallback(async () => {
@@ -1175,9 +1265,17 @@ export default function App() {
 
   useEffect(() => {
     if (!isPlaying || useCorsFallback) return;
-    if (needsAudioGraph()) {
+    if (!needsAudioGraph()) return;
+    if (audioCtxRef.current) {
       ensureAudioGraph();
+      return;
     }
+    const timer = window.setTimeout(() => {
+      if (isPlayingRef.current && !useCorsFallbackRef.current && needsAudioGraph()) {
+        ensureAudioGraph();
+      }
+    }, 65);
+    return () => window.clearTimeout(timer);
   }, [isPlaying, useCorsFallback, eqPreset, visualizerMode, activeTab, ensureAudioGraph, needsAudioGraph]);
 
   useEffect(() => {
@@ -1351,7 +1449,10 @@ export default function App() {
   const registerRehydratedAudioUrl = useCallback((trackId: string, freshUrl: string) => {
     const prev = rehydratedAudioUrlRef.current;
     if (prev && prev.url !== freshUrl && prev.url.startsWith('blob:')) {
-      URL.revokeObjectURL(prev.url);
+      const oldUrl = prev.url;
+      window.setTimeout(() => {
+        URL.revokeObjectURL(oldUrl);
+      }, 350);
     }
     rehydratedAudioUrlRef.current = { trackId, url: freshUrl };
     return freshUrl;
@@ -1547,177 +1648,282 @@ export default function App() {
         return;
       }
 
-      const playOnPlainFallback = async (url: string): Promise<boolean> => {
-        if (!plainAudioRef.current) return false;
-        try {
-          setUseCorsFallback(true);
-          useCorsFallbackRef.current = true;
-          if (audioRef.current && audioRef.current !== plainAudioRef.current) {
-            audioRef.current.pause();
-          }
-          plainAudioRef.current.dataset.trackId = targetTrack.id;
-          plainAudioRef.current.src = url;
-          plainAudioRef.current.volume = isCapacitorNative() ? 1 : volume;
-          plainAudioRef.current.muted = muted;
-          await plainAudioRef.current.play();
-          setAudioError('');
-          setIsPlaying(true);
-          return true;
-        } catch {
-          return false;
-        }
-      };
-
-      // 1. Offline track streamed from Host over LAN HTTP failed -> fallback to WebRTC / WS tunnel
-      if (
-        targetTrack.source === 'offline' &&
-        targetTrack.hostClientId &&
-        targetTrack.remoteStreamUrl &&
-        !targetTrack.remoteStreamUrl.startsWith('blob:')
-      ) {
-        try {
-          const fallbackUrl = await p2p.requestOfflineTrackFromPeer(
-            targetTrack,
-            targetTrack.hostClientId,
-            true
-          );
-          setRemoteTracks((prev) =>
-            prev.map((t) => (t.id === targetTrack.id ? { ...t, remoteStreamUrl: fallbackUrl } : t))
-          );
-          failedEl.dataset.trackId = targetTrack.id;
-          failedEl.src = fallbackUrl;
-          await failedEl.play();
-          setAudioError('');
-          setIsPlaying(true);
-          return;
-        } catch (err) {
-          setIsPlaying(false);
-          setAudioError(
-            err instanceof Error
-              ? err.message
-              : 'Không thể giải mã hoặc nhận tệp nhạc offline qua Wi-Fi.'
-          );
-          return;
-        }
+      const existingFlight = diagnoseInFlightRef.current.get(targetTrack.id);
+      if (existingFlight) {
+        return existingFlight;
       }
 
-      // 1b. Local offline track recovery: plain <audio>, fallbackObjectUrl, lanStreamUrl, or fresh IDB blob
-      if (targetTrack.source === 'offline') {
-        if (!isPlainElement) {
-          const currentUrl = getTrackAudioUrl(targetTrack);
-          if (currentUrl && (await playOnPlainFallback(currentUrl))) {
-            return;
-          }
-        }
+      const attemptSnapshot = playAttemptIdRef.current;
 
-        const candidates: string[] = [];
-        if (targetTrack.fallbackObjectUrl) candidates.push(targetTrack.fallbackObjectUrl);
-        if (targetTrack.lanStreamUrl) candidates.push(targetTrack.lanStreamUrl);
-        for (const candidateUrl of candidates) {
-          if (failedEl.src === candidateUrl) continue;
+      const runDiagnosis = async () => {
+        const isStaleAttempt = () => playAttemptIdRef.current !== attemptSnapshot;
+
+        const playOnPlainFallback = async (url: string, trackId = targetTrack.id): Promise<boolean> => {
+          if (!plainAudioRef.current || isStaleAttempt()) return false;
           try {
+            setUseCorsFallback(true);
+            useCorsFallbackRef.current = true;
+            if (audioRef.current && audioRef.current !== plainAudioRef.current) {
+              releaseAudioElement(audioRef.current);
+            }
+            plainAudioRef.current.dataset.trackId = trackId;
+            plainAudioRef.current.src = url;
+            plainAudioRef.current.volume = isCapacitorNative() ? 1 : volume;
+            plainAudioRef.current.muted = muted;
+            await plainAudioRef.current.play();
+            if (isStaleAttempt()) return true;
+            setAudioError('');
+            setIsPlaying(true);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
+        // 1. Offline track streamed from Host over LAN HTTP failed -> fallback to WebRTC / WS tunnel
+        if (
+          targetTrack.source === 'offline' &&
+          targetTrack.hostClientId &&
+          targetTrack.remoteStreamUrl &&
+          !targetTrack.remoteStreamUrl.startsWith('blob:')
+        ) {
+          try {
+            const fallbackUrl = await p2p.requestOfflineTrackFromPeer(
+              targetTrack,
+              targetTrack.hostClientId,
+              true
+            );
+            if (isStaleAttempt()) return;
+            setRemoteTracks((prev) =>
+              prev.map((t) => (t.id === targetTrack.id ? { ...t, remoteStreamUrl: fallbackUrl } : t))
+            );
             failedEl.dataset.trackId = targetTrack.id;
-            failedEl.src = candidateUrl;
+            failedEl.src = fallbackUrl;
             await failedEl.play();
             setAudioError('');
             setIsPlaying(true);
             return;
-          } catch {
-            // Try next candidate
+          } catch (err) {
+            if (isStaleAttempt()) return;
+            setIsPlaying(false);
+            setAudioError(
+              err instanceof Error
+                ? err.message
+                : 'Không thể giải mã hoặc nhận tệp nhạc offline qua Wi-Fi.'
+            );
+            return;
           }
         }
 
-        // Rehydrate fresh blob URL from IndexedDB if blob/local proxy URL failed
-        try {
-          const blob = await getOfflineTrackBlob(targetTrack);
-          if (blob) {
-            const freshUrl = registerRehydratedAudioUrl(
-              targetTrack.id,
-              URL.createObjectURL(blob)
-            );
-            if (!isPlainElement && (await playOnPlainFallback(freshUrl))) {
+        // 1b. Local offline track recovery: plain <audio>, fallbackObjectUrl, lanStreamUrl, fresh IDB blob, or auto-refresh native proxy
+        if (targetTrack.source === 'offline') {
+          if (!isPlainElement) {
+            const currentUrl = getTrackAudioUrl(targetTrack);
+            if (currentUrl && (await playOnPlainFallback(currentUrl))) {
               return;
             }
-            failedEl.dataset.trackId = targetTrack.id;
-            failedEl.src = freshUrl;
-            failedEl.volume = isCapacitorNative() ? 1 : volume;
-            failedEl.muted = muted;
-            await failedEl.play();
-            setAudioError('');
-            setIsPlaying(true);
-            return;
           }
-        } catch {
-          // Continue to offline error message
-        }
 
-        setIsPlaying(false);
-        const offlineCode = failedEl.error?.code;
-        setAudioError(
-          `Không thể phát tệp nhạc offline "${targetTrack.fileName || targetTrack.title}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét nhạc" lại.`
-        );
-        return;
-      }
+          if (isStaleAttempt()) return;
+          const candidates: string[] = [];
+          if (targetTrack.fallbackObjectUrl) candidates.push(targetTrack.fallbackObjectUrl);
+          if (targetTrack.lanStreamUrl) candidates.push(targetTrack.lanStreamUrl);
+          for (const candidateUrl of candidates) {
+            if (failedEl.src === candidateUrl) continue;
+            try {
+              failedEl.dataset.trackId = targetTrack.id;
+              failedEl.src = candidateUrl;
+              await failedEl.play();
+              setAudioError('');
+              setIsPlaying(true);
+              return;
+            } catch {
+              // Try next candidate
+            }
+          }
 
-      // 2. Online B2 / server stream: try Direct B2 blob fallback if configured
-      if (targetTrack.source === 'b2') {
-        const directCreds = loadDirectB2Credentials();
-        if (directCreds && !directBlobCacheRef.current.has(targetTrack.id)) {
+          if (isStaleAttempt()) return;
+          // Rehydrate fresh MIME-normalized blob URL from IndexedDB
           try {
-            const blobUrl = await directB2FetchAudioBlobUrl(directCreds, targetTrack);
-            cacheDirectAudioBlobUrl(targetTrack.id, blobUrl);
-            failedEl.dataset.trackId = targetTrack.id;
-            failedEl.src = blobUrl;
-            await failedEl.play();
-            setAudioError('');
-            setIsPlaying(true);
-            return;
+            const blob = await getOfflineTrackBlob(targetTrack);
+            if (isStaleAttempt()) return;
+            if (blob) {
+              const freshUrl = registerRehydratedAudioUrl(
+                targetTrack.id,
+                URL.createObjectURL(blob)
+              );
+              if (!isPlainElement && (await playOnPlainFallback(freshUrl))) {
+                return;
+              }
+              failedEl.dataset.trackId = targetTrack.id;
+              failedEl.src = freshUrl;
+              failedEl.volume = isCapacitorNative() ? 1 : volume;
+              failedEl.muted = muted;
+              await failedEl.play();
+              setAudioError('');
+              setIsPlaying(true);
+              return;
+            }
           } catch {
-            // continue to server diagnostics
+            // Continue to native/library auto-refresh fallback
+          }
+
+          if (isStaleAttempt()) return;
+          // Auto-rebind & refresh library once (fixes stale URLs/handles after app updates on Android/Web)
+          try {
+            const refreshed = await refreshOfflineTracksLibrary();
+            if (isStaleAttempt()) return;
+            if (refreshed.tracks.length > 0) {
+              const matched =
+                refreshed.tracks.find((t) => t.id === targetTrack.id) ||
+                refreshed.tracks.find(
+                  (t) =>
+                    t.fileName === targetTrack.fileName &&
+                    (!targetTrack.fileSize || t.fileSize === targetTrack.fileSize)
+                ) ||
+                refreshed.tracks.find((t) => t.fileName === targetTrack.fileName);
+
+              if (refreshed.replacedAll) {
+                setOfflineTracks((prev) => {
+                  const prevLyrics = new Map(
+                    prev.filter((t) => t.lyrics).map((t) => [`${t.fileName}:${t.fileSize}`, t.lyrics])
+                  );
+                  return refreshed.tracks.map((t) => {
+                    const cachedLyrics = prevLyrics.get(`${t.fileName}:${t.fileSize}`);
+                    return cachedLyrics && !t.lyrics ? { ...t, lyrics: cachedLyrics } : t;
+                  });
+                });
+              }
+
+              if (matched) {
+                if (matched.id !== targetTrack.id) {
+                  setCurrentTrackId(matched.id);
+                }
+                const retryUrls = [
+                  matched.localObjectUrl,
+                  matched.fallbackObjectUrl,
+                  matched.lanStreamUrl,
+                ].filter((u): u is string => Boolean(u && u.trim()));
+
+                for (const retryUrl of retryUrls) {
+                  if (!isPlainElement && (await playOnPlainFallback(retryUrl, matched.id))) {
+                    return;
+                  }
+                  try {
+                    failedEl.dataset.trackId = matched.id;
+                    failedEl.src = retryUrl;
+                    failedEl.volume = isCapacitorNative() ? 1 : volume;
+                    failedEl.muted = muted;
+                    await failedEl.play();
+                    setAudioError('');
+                    setIsPlaying(true);
+                    return;
+                  } catch {
+                    // Try next URL
+                  }
+                }
+
+                const matchedBlob = await getOfflineTrackBlob(matched);
+                if (isStaleAttempt()) return;
+                if (matchedBlob) {
+                  const freshMatchedUrl = registerRehydratedAudioUrl(
+                    matched.id,
+                    URL.createObjectURL(matchedBlob)
+                  );
+                  if (!isPlainElement && (await playOnPlainFallback(freshMatchedUrl, matched.id))) {
+                    return;
+                  }
+                  failedEl.dataset.trackId = matched.id;
+                  failedEl.src = freshMatchedUrl;
+                  await failedEl.play();
+                  setAudioError('');
+                  setIsPlaying(true);
+                  return;
+                }
+              }
+            }
+          } catch {
+            // Continue to error display
+          }
+
+          if (isStaleAttempt()) return;
+          setIsPlaying(false);
+          const offlineCode = failedEl.error?.code;
+          setAudioError(
+            `Không thể phát tệp nhạc offline "${targetTrack.fileName || targetTrack.title}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét nhạc" lại.`
+          );
+          return;
+        }
+
+        // 2. Online B2 / server stream: try Direct B2 blob fallback if configured
+        if (targetTrack.source === 'b2') {
+          const directCreds = loadDirectB2Credentials();
+          if (directCreds && !directBlobCacheRef.current.has(targetTrack.id)) {
+            try {
+              const blobUrl = await directB2FetchAudioBlobUrl(directCreds, targetTrack);
+              cacheDirectAudioBlobUrl(targetTrack.id, blobUrl);
+              failedEl.dataset.trackId = targetTrack.id;
+              failedEl.src = blobUrl;
+              await failedEl.play();
+              setAudioError('');
+              setIsPlaying(true);
+              return;
+            } catch {
+              // continue to server diagnostics
+            }
           }
         }
-      }
 
-      // 3. CORS-free plain <audio> fallback when crossOrigin="anonymous" or background AudioContext blocks playback
-      if (!isPlainElement && plainAudioRef.current) {
-        try {
-          const streamUrl = getTrackAudioUrl(targetTrack);
-          const checkRes = await fetch(streamUrl, {
-            method: 'HEAD',
-            signal: AbortSignal.timeout(3000),
-          }).catch(() => null);
-          if (checkRes && !checkRes.ok) {
-            const errProbe = await fetch(streamUrl, {
-              headers: { Range: 'bytes=0-0' },
+        // 3. CORS-free plain <audio> fallback when crossOrigin="anonymous" or background AudioContext blocks playback
+        if (!isPlainElement && plainAudioRef.current) {
+          try {
+            const streamUrl = getTrackAudioUrl(targetTrack);
+            const checkRes = await fetch(streamUrl, {
+              method: 'HEAD',
               signal: AbortSignal.timeout(3000),
             }).catch(() => null);
-            if (errProbe && !errProbe.ok) {
-              const errData = await readJsonResponse<{ error?: string }>(errProbe).catch(() => ({
-                error: undefined,
-              }));
-              setIsPlaying(false);
-              setAudioError(
-                errData.error ||
-                  `Không thể phát bài hát này (mã HTTP ${errProbe.status}). Hãy kiểm tra Backblaze B2.`
-              );
+            if (checkRes && !checkRes.ok) {
+              const errProbe = await fetch(streamUrl, {
+                headers: { Range: 'bytes=0-0' },
+                signal: AbortSignal.timeout(3000),
+              }).catch(() => null);
+              if (errProbe && !errProbe.ok) {
+                const errData = await readJsonResponse<{ error?: string }>(errProbe).catch(() => ({
+                  error: undefined,
+                }));
+                setIsPlaying(false);
+                setAudioError(
+                  errData.error ||
+                    `Không thể phát bài hát này (mã HTTP ${errProbe.status}). Hãy kiểm tra Backblaze B2.`
+                );
+                return;
+              }
+            }
+            if (await playOnPlainFallback(streamUrl)) {
               return;
             }
+          } catch {
+            // continue to error display
           }
-          if (await playOnPlainFallback(streamUrl)) {
-            return;
-          }
-        } catch {
-          // continue to error display
         }
-      }
 
-      setIsPlaying(false);
-      const code = failedEl.error?.code;
-      setAudioError(
-        `Không thể phát bài hát này${code ? ` (code=${code})` : ''}. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.`
-      );
+        if (isStaleAttempt()) return;
+        setIsPlaying(false);
+        const code = failedEl.error?.code;
+        setAudioError(
+          `Không thể phát bài hát này${code ? ` (code=${code})` : ''}. Hãy kiểm tra lại kết nối Backblaze B2 hoặc tệp âm thanh.`
+        );
+      };
+
+      const flight = runDiagnosis().finally(() => {
+        if (diagnoseInFlightRef.current.get(targetTrack.id) === flight) {
+          diagnoseInFlightRef.current.delete(targetTrack.id);
+        }
+      });
+      diagnoseInFlightRef.current.set(targetTrack.id, flight);
+      return flight;
     },
-    [currentTrack, getTrackAudioUrl, muted, p2p, volume]
+    [cacheDirectAudioBlobUrl, currentTrack, getTrackAudioUrl, muted, p2p, registerRehydratedAudioUrl, releaseAudioElement, volume]
   );
 
   const diagnoseFailureRef = useRef(diagnoseAndHandleAudioFailure);
@@ -1736,13 +1942,14 @@ export default function App() {
 
       setAudioError('');
       setTrackEnded(false);
+      pausedResumeSeekRef.current = null;
       setCurrentTrackId(track.id);
       pushCurrentTime(0, true);
       setDuration(track.duration || 0);
 
       if (chromecast.activeDevice) {
-        audioRef.current?.pause();
-        plainAudioRef.current?.pause();
+        releaseAudioElement(audioRef.current);
+        releaseAudioElement(plainAudioRef.current);
         await chromecast.castTrack(chromecast.activeDevice, track, 0);
         if (playAttemptIdRef.current !== attemptId) return;
         markPlayed();
@@ -1769,7 +1976,7 @@ export default function App() {
         const plainEl = plainAudioRef.current;
         if (!plainEl) return;
         if (audioRef.current) {
-          audioRef.current.pause();
+          releaseAudioElement(audioRef.current);
         }
         setUseCorsFallback(true);
         useCorsFallbackRef.current = true;
@@ -1809,11 +2016,7 @@ export default function App() {
 
       setUseCorsFallback(false);
       useCorsFallbackRef.current = false;
-      if (plainAudioRef.current) {
-        plainAudioRef.current.pause();
-        plainAudioRef.current.removeAttribute('src');
-        delete plainAudioRef.current.dataset.trackId;
-      }
+      releaseAudioElement(plainAudioRef.current);
 
       const audioEl = audioRef.current;
       if (!audioEl) return;
@@ -1859,7 +2062,7 @@ export default function App() {
           audioCtxRef.current.state === 'suspended' &&
           plainAudioRef.current
         ) {
-          audioEl.pause();
+          releaseAudioElement(audioEl);
           await playDirectlyOnPlain();
           return;
         }
@@ -1884,6 +2087,7 @@ export default function App() {
       muted,
       needsAudioGraph,
       recordTrackPlay,
+      releaseAudioElement,
       resolvePlayableStreamUrl,
       sync,
       volume,
@@ -1896,6 +2100,7 @@ export default function App() {
     if (activeEl.dataset.trackId === currentTrack.id && activeEl.src) return;
     const streamUrl = getTrackAudioUrl(currentTrack);
     if (streamUrl) {
+      activeEl.preload = 'metadata';
       activeEl.dataset.trackId = currentTrack.id;
       if (activeEl.src !== streamUrl && !activeEl.src.endsWith(streamUrl)) {
         activeEl.src = streamUrl;
@@ -1903,15 +2108,15 @@ export default function App() {
       pushCurrentTime(0, true);
       setDuration(currentTrack.duration || 0);
     }
-  }, [currentTrack, getActiveAudioEl, getTrackAudioUrl]);
+  }, [currentTrack, getActiveAudioEl, getTrackAudioUrl, pushCurrentTime]);
 
   const togglePlayPause = useCallback(async () => {
     const targetTrack = currentTrack || allTracks[0] || null;
     if (!targetTrack) return;
 
     if (chromecast.activeDevice) {
-      audioRef.current?.pause();
-      plainAudioRef.current?.pause();
+      releaseAudioElement(audioRef.current);
+      releaseAudioElement(plainAudioRef.current);
       if (chromecast.castStatus.state === 'playing' || (chromecast.castStatus.state !== 'paused' && isPlaying)) {
         await chromecast.controlPlayback('pause');
         setIsPlaying(false);
@@ -1936,7 +2141,15 @@ export default function App() {
 
     if (audioEl.paused) {
       setTrackEnded(false);
-      const resumeTime = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+      const savedPaused =
+        pausedResumeSeekRef.current?.trackId === targetTrack.id
+          ? pausedResumeSeekRef.current.timeSec
+          : 0;
+      const resumeTime =
+        Number.isFinite(audioEl.currentTime) && audioEl.currentTime > 0
+          ? audioEl.currentTime
+          : savedPaused;
+      pausedResumeSeekRef.current = null;
       const streamUrl = await resolvePlayableStreamUrl(targetTrack);
 
       if (!useCorsFallbackRef.current) {
@@ -1957,6 +2170,7 @@ export default function App() {
             plainAudioRef.current &&
             streamUrl
           ) {
+            releaseAudioElement(audioRef.current);
             setUseCorsFallback(true);
             useCorsFallbackRef.current = true;
             const plainEl = plainAudioRef.current;
@@ -1968,11 +2182,7 @@ export default function App() {
               plainEl.src = streamUrl;
             }
             if (resumeTime > 0) {
-              try {
-                plainEl.currentTime = resumeTime;
-              } catch {
-                // Ignore seek before metadata
-              }
+              seekElementSafely(plainEl, resumeTime);
             }
             plainEl
               .play()
@@ -1986,7 +2196,8 @@ export default function App() {
                   });
                 }
               })
-              .catch(() => {
+              .catch((err) => {
+                if (err instanceof DOMException && err.name === 'AbortError') return;
                 diagnoseFailureRef.current(plainEl, true, targetTrack);
               });
             return;
@@ -1996,8 +2207,12 @@ export default function App() {
 
       audioEl.preload = 'auto';
       audioEl.dataset.trackId = targetTrack.id;
-      if (streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
+      const srcReloaded = Boolean(streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl));
+      if (streamUrl && srcReloaded) {
         audioEl.src = streamUrl;
+      }
+      if (resumeTime > 0 && (srcReloaded || audioEl.currentTime < 0.25)) {
+        seekElementSafely(audioEl, resumeTime);
       }
       audioEl
         .play()
@@ -2011,16 +2226,20 @@ export default function App() {
             });
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
           diagnoseFailureRef.current(audioEl, useCorsFallbackRef.current, targetTrack);
         });
     } else {
+      const pauseAt = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : currentTimeRef.current;
+      pausedResumeSeekRef.current = { trackId: targetTrack.id, timeSec: pauseAt };
       audioEl.pause();
+      audioEl.preload = 'metadata';
       setIsPlaying(false);
       if (sync.connected && !suppressingSyncBroadcastRef.current) {
         sync.broadcastCommand('pause', {
           track: targetTrack,
-          currentTime: audioEl.currentTime,
+          currentTime: pauseAt,
           isPlaying: false,
         });
       }
@@ -2035,7 +2254,9 @@ export default function App() {
     muted,
     needsAudioGraph,
     playTrack,
+    releaseAudioElement,
     resolvePlayableStreamUrl,
+    seekElementSafely,
     sync,
     volume,
   ]);
@@ -2167,11 +2388,11 @@ export default function App() {
   }, [playbackQueue, chromecast, currentTrack, handleNext, repeatMode, shuffle]);
   handleCastTrackEndedRef.current = handleCastTrackEnded;
 
-  // Sync Chromecast playback status into player state & keep local audio paused while casting
+  // Sync Chromecast playback status into player state & release local decoders while casting
   useEffect(() => {
     if (!chromecast.activeDevice) return;
-    audioRef.current?.pause();
-    plainAudioRef.current?.pause();
+    releaseAudioElement(audioRef.current);
+    releaseAudioElement(plainAudioRef.current);
     if (chromecast.castStatus.state === 'playing' || chromecast.castStatus.state === 'buffering') {
       setIsPlaying(true);
     } else if (chromecast.castStatus.state === 'paused') {
@@ -2190,7 +2411,7 @@ export default function App() {
     ) {
       setDuration(chromecast.castStatus.durationSec);
     }
-  }, [chromecast.activeDevice, chromecast.castStatus]);
+  }, [chromecast.activeDevice, chromecast.castStatus, releaseAudioElement]);
 
   useEffect(() => {
     if (!chromecast.activeDevice || !isPlaying) return;
@@ -2237,10 +2458,43 @@ export default function App() {
   const togglePlayPauseRef = useRef(togglePlayPause);
   togglePlayPauseRef.current = togglePlayPause;
 
-  // Recover missed ended events / suspended AudioContext when returning from background
+  // Trim image caches, release idle decoders & suspend WebAudio on background; recover when visible
   useEffect(() => {
     const handleVisibility = () => {
-      if (document.hidden) return;
+      const hidden = document.hidden;
+      setIsAppHidden(hidden);
+
+      if (hidden) {
+        const keepTrackId = currentTrackIdRef.current || '';
+        const keepPrefix = keepTrackId ? `${keepTrackId}|` : '';
+        widgetCoverDataCacheRef.current.forEach((_, key) => {
+          if (!keepPrefix || !key.startsWith(keepPrefix)) {
+            widgetCoverDataCacheRef.current.delete(key);
+          }
+        });
+        directBlobCacheRef.current.forEach((url, key) => {
+          if (key !== keepTrackId) {
+            directBlobCacheRef.current.delete(key);
+            if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+          }
+        });
+
+        if (!isPlayingRef.current) {
+          const activeEl = getActiveAudioEl();
+          if (keepTrackId && activeEl && Number.isFinite(activeEl.currentTime) && activeEl.currentTime > 0) {
+            pausedResumeSeekRef.current = { trackId: keepTrackId, timeSec: activeEl.currentTime };
+          }
+          releaseAudioElement(audioRef.current);
+          releaseAudioElement(plainAudioRef.current);
+          if (audioCtxRef.current?.state === 'running') {
+            audioCtxRef.current.suspend().catch(() => {});
+          }
+        } else {
+          releaseAudioElement(useCorsFallbackRef.current ? audioRef.current : plainAudioRef.current);
+        }
+        return;
+      }
+
       if (isPlayingRef.current && audioCtxRef.current?.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
       }
@@ -2251,9 +2505,8 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [getActiveAudioEl]);
+  }, [getActiveAudioEl, releaseAudioElement]);
 
-  const widgetCoverDataCacheRef = useRef<Map<string, string>>(new Map());
   const [widgetCoverSeq, setWidgetCoverSeq] = useState(0);
   const lastSentLyricsKeyRef = useRef<string>('');
 
@@ -2597,8 +2850,8 @@ export default function App() {
       } else if (action === 'seek' && typeof seekSec === 'number') {
         handleSeekRef.current(seekSec);
       } else if (action === 'exit') {
-        audioRef.current?.pause();
-        plainAudioRef.current?.pause();
+        releaseAudioElement(audioRef.current);
+        releaseAudioElement(plainAudioRef.current);
         setIsPlaying(false);
       }
     }).then((fn) => {
@@ -2626,7 +2879,7 @@ export default function App() {
       cleanupNative();
       document.removeEventListener('visibilitychange', handleVisibilityCheck);
     };
-  }, [getActiveAudioEl]);
+  }, [getActiveAudioEl, releaseAudioElement]);
 
   // Execute queued home-screen widget action once initial tracks hydrate
   useEffect(() => {
@@ -3251,17 +3504,11 @@ export default function App() {
       />
 
       {/* Main Content Shell */}
-      <div
-        className={`flex flex-col ${
-          activeTab === 'offline'
-            ? 'fixed inset-0 z-10 overflow-hidden'
-            : 'relative z-10 min-h-[100dvh]'
-        }`}
-      >
+      <div className="relative z-10 h-[100dvh] flex flex-col overflow-hidden">
         {/* Centered Top Bar */}
         <header
           style={barSurfaceStyle}
-          className="sticky top-0 z-30 shrink-0 tnhac-glass-3d-bar border-b border-white/60"
+          className="shrink-0 z-30 tnhac-glass-3d-bar border-b border-white/60"
         >
           <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
             {/* Brand: Cute Knitted Yarn Icon BEFORE "Trình Phát TNhạc" + Scrolling Ticker */}
@@ -3302,7 +3549,7 @@ export default function App() {
                   setSettingsOpen(false);
                   setActiveTab('player');
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'player' && !settingsOpen
                     ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
@@ -3319,7 +3566,7 @@ export default function App() {
                   setSettingsOpen(false);
                   setActiveTab('library');
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'library' && !settingsOpen
                     ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
@@ -3334,7 +3581,7 @@ export default function App() {
                   setSettingsOpen(false);
                   setActiveTab('offline');
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'offline' && !settingsOpen
                     ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
@@ -3346,7 +3593,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   settingsOpen || activeTab === 'admin'
                     ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
@@ -3362,7 +3609,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setCastModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
                   sync.connected || chromecast.activeDevice
                     ? 'border border-sky-400/80 bg-sky-50/90 text-sky-700 shadow-xs'
                     : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
@@ -3397,12 +3644,12 @@ export default function App() {
 
         {/* Main Viewport */}
         <main
-          className={`flex-1 max-w-[1320px] w-full mx-auto ${
+          className={`flex-1 min-h-0 max-w-[1320px] w-full mx-auto ${
             activeTab === 'player'
-              ? 'px-2.5 sm:px-6 pt-2 pb-[60px] sm:py-3 flex flex-col'
+              ? 'px-2.5 sm:px-6 pt-2 pb-2 sm:py-3 flex flex-col overflow-y-auto'
               : activeTab === 'offline'
-                ? 'px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 min-h-0 flex flex-col overflow-hidden'
-                : 'px-4 sm:px-6 pt-4 pb-20 sm:py-6'
+                ? 'px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 flex flex-col overflow-hidden'
+                : 'px-4 sm:px-6 pt-4 pb-6 sm:py-6 overflow-y-auto'
           }`}
         >
           {/* Keep player mounted (hidden off-tab) for instant 0ms switch-back */}
@@ -3660,8 +3907,8 @@ export default function App() {
                 <div className="flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
                   <TTPodVisualizer
                     analyser={analyserState}
-                    active={activeTab === 'player'}
-                    isPlaying={isPlaying && activeTab === 'player'}
+                    active={activeTab === 'player' && !isAppHidden}
+                    isPlaying={isPlaying && activeTab === 'player' && !isAppHidden}
                     mode={visualizerMode}
                     track={currentTrack}
                     prevTrack={prevTrack}
@@ -4022,58 +4269,64 @@ export default function App() {
               </div>
             }
           >
-            {activeTab === 'library' && (
-              <LibraryPanel
-                surfaceStyle={surfaceStyle}
-                allTracksCount={allTracks.length}
-                onlineTracksCount={tracks.length}
-                offlineTracksCount={offlineTracks.length}
-                filteredLibraryTracks={filteredLibraryTracks}
-                currentTrackId={currentTrack?.id}
-                b2Status={b2Status}
-                onlineUsedBytes={onlineUsedBytes}
-                onlineQuotaBytes={onlineQuotaBytes}
-                onlineRemainingBytes={onlineRemainingBytes}
-                librarySourceTab={librarySourceTab}
-                onLibrarySourceTabChange={setLibrarySourceTab}
-                searchQuery={searchQuery}
-                onSearchQueryChange={setSearchQuery}
-                formatFilter={formatFilter}
-                onFormatFilterChange={setFormatFilter}
-                formatOptions={FORMAT_FILTER_OPTIONS}
-                offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
-                offlineMessage={offlineMessage}
-                scanningOffline={scanningOffline}
-                offlineScanStats={offlineScanStats}
-                appearance={appearance}
-                onScanDownloadsFolder={handleScanDownloadsFolder}
-                onClearOffline={handleClearOffline}
-                onSelectTrackToPlay={handleSelectTrackToPlay}
-              />
+            {(visitedTabs.library || activeTab === 'library') && (
+              <div className={activeTab === 'library' ? '' : 'hidden'}>
+                <LibraryPanel
+                  isActive={activeTab === 'library' && !isAppHidden}
+                  surfaceStyle={surfaceStyle}
+                  allTracksCount={allTracks.length}
+                  onlineTracksCount={tracks.length}
+                  offlineTracksCount={offlineTracks.length}
+                  filteredLibraryTracks={filteredLibraryTracks}
+                  currentTrackId={currentTrack?.id}
+                  b2Status={b2Status}
+                  onlineUsedBytes={onlineUsedBytes}
+                  onlineQuotaBytes={onlineQuotaBytes}
+                  onlineRemainingBytes={onlineRemainingBytes}
+                  librarySourceTab={librarySourceTab}
+                  onLibrarySourceTabChange={setLibrarySourceTab}
+                  searchQuery={searchQuery}
+                  onSearchQueryChange={setSearchQuery}
+                  formatFilter={formatFilter}
+                  onFormatFilterChange={setFormatFilter}
+                  formatOptions={FORMAT_FILTER_OPTIONS}
+                  offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+                  offlineMessage={offlineMessage}
+                  scanningOffline={scanningOffline}
+                  offlineScanStats={offlineScanStats}
+                  appearance={appearance}
+                  onScanDownloadsFolder={handleScanDownloadsFolder}
+                  onClearOffline={handleClearOffline}
+                  onSelectTrackToPlay={handleSelectTrackToPlay}
+                />
+              </div>
             )}
 
-            {activeTab === 'offline' && (
-              <OfflinePanel
-                surfaceStyle={surfaceStyle}
-                offlineTracks={offlineTracks}
-                filteredOfflineTracks={filteredOfflineTracks}
-                currentTrackId={currentTrack?.id}
-                searchQuery={searchQuery}
-                onSearchQueryChange={setSearchQuery}
-                formatFilter={formatFilter}
-                onFormatFilterChange={handleOfflineFormatFilterChange}
-                offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
-                sortBy={offlineSortBy}
-                onSortChange={setOfflineSortBy}
-                offlineMessage={offlineMessage}
-                scanningOffline={scanningOffline}
-                offlineScanStats={offlineScanStats}
-                appearance={appearance}
-                jumpToTrack={jumpToTrackSignal}
-                onScanDownloadsFolder={handleScanDownloadsFolder}
-                onRefreshOffline={handleRefreshOffline}
-                onSelectTrackToPlay={handleSelectOfflineTrackToPlay}
-              />
+            {(visitedTabs.offline || activeTab === 'offline') && (
+              <div className={activeTab === 'offline' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+                <OfflinePanel
+                  isActive={activeTab === 'offline' && !isAppHidden}
+                  surfaceStyle={surfaceStyle}
+                  offlineTracks={offlineTracks}
+                  filteredOfflineTracks={filteredOfflineTracks}
+                  currentTrackId={currentTrack?.id}
+                  searchQuery={searchQuery}
+                  onSearchQueryChange={setSearchQuery}
+                  formatFilter={formatFilter}
+                  onFormatFilterChange={handleOfflineFormatFilterChange}
+                  offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
+                  sortBy={offlineSortBy}
+                  onSortChange={setOfflineSortBy}
+                  offlineMessage={offlineMessage}
+                  scanningOffline={scanningOffline}
+                  offlineScanStats={offlineScanStats}
+                  appearance={appearance}
+                  jumpToTrack={jumpToTrackSignal}
+                  onScanDownloadsFolder={handleScanDownloadsFolder}
+                  onRefreshOffline={handleRefreshOffline}
+                  onSelectTrackToPlay={handleSelectOfflineTrackToPlay}
+                />
+              </div>
             )}
 
             {activeTab === 'admin' && (
@@ -4104,7 +4357,8 @@ export default function App() {
               isPlaying={isPlaying}
               currentTime={currentTime}
               duration={duration}
-              dockedInline={activeTab === 'offline'}
+              dockedInline
+              suspended={isAppHidden}
               onTogglePlay={togglePlayPause}
               onPrev={handlePrev}
               onNext={handleNext}
@@ -4113,9 +4367,7 @@ export default function App() {
           ) : (
             <div
               style={barSurfaceStyle}
-              className={`shrink-0 w-full ${
-                activeTab === 'offline' ? 'relative' : 'sticky bottom-14 sm:bottom-0'
-              } z-30 tnhac-glass-3d-docked-bar`}
+              className="shrink-0 w-full relative z-30 tnhac-glass-3d-docked-bar"
             >
               <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
                 <button
@@ -4134,6 +4386,8 @@ export default function App() {
                       track={currentTrack}
                       appearance={appearance}
                       alt={currentTrack.title}
+                      variant="list"
+                      suspended={isAppHidden}
                       className="w-full h-full object-cover rounded-lg"
                     />
                   </div>
@@ -4205,9 +4459,7 @@ export default function App() {
         <nav
           style={barSurfaceStyle}
           aria-label="Thanh tab ứng dụng"
-          className={`sm:hidden ${
-            activeTab === 'offline' ? 'shrink-0' : 'fixed bottom-0 inset-x-0'
-          } z-40 h-14 tnhac-glass-3d-bar border-t border-white/70 grid grid-cols-4`}
+          className="sm:hidden shrink-0 z-40 h-14 tnhac-glass-3d-bar border-t border-white/70 grid grid-cols-4"
         >
           <button
             type="button"
@@ -4274,16 +4526,16 @@ export default function App() {
         <Suspense fallback={null}>
           <AppearanceDrawer
             open={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
+            onClose={handleCloseSettings}
             settings={appearance}
             onChange={setAppearance}
             adminAuthenticated={Boolean(adminToken)}
             adminUsername={adminUsername}
             b2Status={b2Status}
-            onOpenAdmin={() => setActiveTab('admin')}
+            onOpenAdmin={handleOpenAdminFromSettings}
             currentTrack={currentTrack}
             isPlaying={isPlaying}
-            currentTime={currentTime}
+            getLiveCurrentTime={getLiveCurrentTime}
             duration={duration}
             onTogglePlay={togglePlayPause}
             onPrev={handlePrev}
@@ -4326,16 +4578,16 @@ export default function App() {
             onScanCast={chromecast.scanDevices}
             onOpenSystemCastChooser={() => {
               if (!currentTrack) return;
-              audioRef.current?.pause();
-              plainAudioRef.current?.pause();
+              releaseAudioElement(audioRef.current);
+              releaseAudioElement(plainAudioRef.current);
               const resumePos =
                 currentTime > 1 && duration > 0 && currentTime < duration - 2 ? currentTime : 0;
               void chromecast.openSystemCastChooser(currentTrack, resumePos);
             }}
             onCastDevice={(dev) => {
               if (!currentTrack) return;
-              audioRef.current?.pause();
-              plainAudioRef.current?.pause();
+              releaseAudioElement(audioRef.current);
+              releaseAudioElement(plainAudioRef.current);
               const resumePos =
                 currentTime > 1 && duration > 0 && currentTime < duration - 2 ? currentTime : 0;
               void chromecast.castTrack(dev, currentTrack, resumePos);

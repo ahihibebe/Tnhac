@@ -259,6 +259,47 @@ export function isAudioFile(fileName: string): boolean {
   return AUDIO_EXTS.has(ext);
 }
 
+const MIME_BY_EXT: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  flac: 'audio/flac',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  opus: 'audio/opus',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  webm: 'audio/webm',
+  alac: 'audio/mp4',
+  aiff: 'audio/aiff',
+};
+
+export function inferAudioMime(fileName?: string, format?: string): string {
+  const ext = (fileName?.split('.').pop() || format || '').toLowerCase().trim();
+  return MIME_BY_EXT[ext] || 'audio/mpeg';
+}
+
+async function ensurePlayableAudioBlob(blob: Blob, track: Track): Promise<Blob | null> {
+  if (!blob || blob.size <= 0) return null;
+  try {
+    const headerBuf = await blob.slice(0, Math.min(32, blob.size)).arrayBuffer();
+    if (headerBuf.byteLength === 0) return null;
+    const bytes = new Uint8Array(headerBuf);
+    const head = String.fromCharCode(...bytes.slice(0, Math.min(16, bytes.length))).trimStart().toLowerCase();
+    if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{"error"')) {
+      return null;
+    }
+  } catch {
+    // Unreadable File/Blob reference (e.g. after app update or revoked permission)
+    return null;
+  }
+
+  const rawType = (blob.type || '').toLowerCase();
+  if (rawType.startsWith('audio/') || rawType === 'application/ogg') {
+    return blob;
+  }
+  const normalizedMime = inferAudioMime(track.fileName || track.title, track.format);
+  return blob.slice(0, blob.size, normalizedMime);
+}
+
 /**
  * Repairs common Vietnamese mojibake (UTF-8 misread as Latin-1, or Windows-1258/1252 issues).
  */
@@ -396,7 +437,7 @@ function detectImageBlobWithOffset(bytes: Uint8Array): Blob | null {
 }
 
 async function compressCoverBlobIfNeeded(blob: Blob): Promise<Blob> {
-  if (blob.size <= 48 * 1024 || typeof document === 'undefined') {
+  if (blob.size <= 12 * 1024 || typeof document === 'undefined') {
     return blob;
   }
   const objUrl = URL.createObjectURL(blob);
@@ -421,7 +462,7 @@ async function compressCoverBlobIfNeeded(blob: Blob): Promise<Blob> {
     if (!ctx) return blob;
     ctx.drawImage(img, 0, 0, targetW, targetH);
     const outBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78)
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.76)
     );
     canvas.width = 0;
     canvas.height = 0;
@@ -851,34 +892,80 @@ function openOfflineDb(): Promise<IDBDatabase> {
   });
 }
 
+function buildCleanIdbRecord(item: {
+  track: Track;
+  audioBlob?: Blob;
+  coverBlob?: Blob;
+}): PersistedOfflineRecord {
+  const cleanTrack: Track = {
+    ...item.track,
+    localObjectUrl: item.track.localObjectUrl?.startsWith('blob:') ? undefined : item.track.localObjectUrl,
+    fallbackObjectUrl: undefined,
+    coverUrl: item.track.coverUrl?.startsWith('blob:') ? undefined : item.track.coverUrl,
+  };
+  return {
+    track: cleanTrack,
+    audioBlob: item.audioBlob,
+    coverBlob: item.coverBlob,
+  };
+}
+
 export async function saveOfflineTracksToIdb(
   entries: Array<{ track: Track; audioBlob?: Blob; coverBlob?: Blob }>
 ): Promise<void> {
   if (entries.length === 0) return;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openOfflineDb();
+    db = await openOfflineDb();
     const tx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
     const store = tx.objectStore(OFFLINE_IDB_STORE);
     for (const item of entries) {
-      const cleanTrack: Track = {
-        ...item.track,
-        localObjectUrl: item.track.localObjectUrl?.startsWith('blob:') ? undefined : item.track.localObjectUrl,
-        fallbackObjectUrl: undefined,
-        coverUrl: item.track.coverUrl?.startsWith('blob:') ? undefined : item.track.coverUrl,
-      };
-      store.put({
-        track: cleanTrack,
-        audioBlob: item.audioBlob,
-        coverBlob: item.coverBlob,
-      } satisfies PersistedOfflineRecord);
+      store.put(buildCleanIdbRecord(item));
     }
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('IDB transaction aborted'));
     });
-    db.close();
+    return;
   } catch {
-    // Ignore IDB quota or restricted context
+    // Batch failed (e.g., quota or single large file); fall back to per-item puts so tracks aren't lost
+    if (db) {
+      for (const item of entries) {
+        try {
+          const singleTx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+          singleTx.objectStore(OFFLINE_IDB_STORE).put(buildCleanIdbRecord(item));
+          await new Promise<void>((resolve, reject) => {
+            singleTx.oncomplete = () => resolve();
+            singleTx.onerror = () => reject(singleTx.error);
+            singleTx.onabort = () => reject(singleTx.error);
+          });
+        } catch {
+          // If storing full audioBlob exceeds quota, persist metadata + cover so the track remains indexed
+          if (item.audioBlob) {
+            try {
+              const metaTx = db.transaction(OFFLINE_IDB_STORE, 'readwrite');
+              metaTx
+                .objectStore(OFFLINE_IDB_STORE)
+                .put(buildCleanIdbRecord({ track: item.track, coverBlob: item.coverBlob }));
+              await new Promise<void>((resolve) => {
+                metaTx.oncomplete = () => resolve();
+                metaTx.onerror = () => resolve();
+                metaTx.onabort = () => resolve();
+              });
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -1032,20 +1119,37 @@ export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
       req.onerror = () => resolve(undefined);
     });
     db.close();
-    if (rec?.audioBlob) return rec.audioBlob;
+    if (rec?.audioBlob) {
+      const verified = await ensurePlayableAudioBlob(rec.audioBlob, track);
+      if (verified) return verified;
+    }
   } catch {
     // Ignore IDB lookup failure
   }
 
-  const candidateUrl = track.localObjectUrl || track.fallbackObjectUrl || track.lanStreamUrl;
-  if (candidateUrl) {
+  const candidateUrls = [
+    track.localObjectUrl,
+    track.fallbackObjectUrl,
+    track.lanStreamUrl,
+  ].filter((u): u is string => Boolean(u && u.trim()));
+
+  for (const candidateUrl of candidateUrls) {
     try {
       const res = await fetch(candidateUrl);
-      if (res.ok) {
-        return await res.blob();
+      if (!res.ok) continue;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (
+        contentType.includes('text/html') ||
+        contentType.includes('application/json') ||
+        contentType.includes('text/plain')
+      ) {
+        continue;
       }
+      const fetched = await res.blob();
+      const verified = await ensurePlayableAudioBlob(fetched, track);
+      if (verified) return verified;
     } catch {
-      // Ignore fetch failure
+      // Try next candidate
     }
   }
   return null;
@@ -1079,7 +1183,7 @@ export async function filesToOfflineTracks(
   let persistChain: Promise<void> = Promise.resolve();
   const shouldProbeHtmlDuration = total <= 60;
   const CONCURRENCY = Math.min(2, Math.max(1, total));
-  const IDB_CHUNK = 15;
+  const IDB_CHUNK = 6;
 
   const enqueuePersistChunk = (force = false) => {
     if (!force && persistBuffer.length < IDB_CHUNK) return;

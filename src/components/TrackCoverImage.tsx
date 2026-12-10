@@ -1,9 +1,17 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import pastelGirlDefaultCover from '../assets/images/pastel_girl_cover_1796899413840.jpg';
+import simpleMinimalDefaultCover from '../assets/images/simple_minimal_cover_1796907660006.jpg';
 import type { AppearanceSettings, Track } from '../types/music';
 import { resolveApiUrl } from '../utils/api';
 
-export const BUILTIN_DEFAULT_COVER = pastelGirlDefaultCover;
+export const BUILTIN_DEFAULT_COVER = simpleMinimalDefaultCover;
+
+function appendCoverSizeParam(url: string, variant: 'list' | 'player'): string {
+  if (!url || !/\/cover(?:\?|$)/i.test(url) || /[?&]size=/i.test(url)) {
+    return url;
+  }
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}size=${variant}`;
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -50,6 +58,8 @@ interface TrackCoverImageProps {
   className?: string;
   defaultStyleEnabled?: boolean;
   fit?: 'cover' | 'contain';
+  variant?: 'list' | 'player';
+  suspended?: boolean;
 }
 
 export const TrackCoverImage = memo(function TrackCoverImage({
@@ -60,12 +70,15 @@ export const TrackCoverImage = memo(function TrackCoverImage({
   className = 'w-full h-full object-cover',
   defaultStyleEnabled = true,
   fit,
+  variant = 'player',
+  suspended = false,
 }: TrackCoverImageProps) {
   const candidates = useMemo(() => {
     const list: string[] = [];
     const addUnique = (val?: string) => {
       if (!val || !val.trim()) return;
-      if (!list.includes(val)) list.push(val);
+      const sized = appendCoverSizeParam(val, variant);
+      if (!list.includes(sized)) list.push(sized);
     };
 
     if (coverUrl) {
@@ -85,7 +98,7 @@ export const TrackCoverImage = memo(function TrackCoverImage({
     }
 
     return list;
-  }, [coverUrl, track]);
+  }, [coverUrl, track, variant]);
 
   const candidatesKey = candidates.join('|');
   const [attemptIdx, setAttemptIdx] = useState(0);
@@ -98,6 +111,10 @@ export const TrackCoverImage = memo(function TrackCoverImage({
   useEffect(() => {
     setCustomDefaultFailed(false);
   }, [appearance?.defaultCoverUrl]);
+
+  if (suspended) {
+    return <span aria-hidden="true" className={`block bg-slate-200/40 ${className}`} />;
+  }
 
   const isUsingDefault = attemptIdx >= candidates.length;
   const customDefaultUrl = !customDefaultFailed ? appearance?.defaultCoverUrl?.trim() : '';
@@ -125,6 +142,7 @@ export const TrackCoverImage = memo(function TrackCoverImage({
       alt={alt}
       loading="lazy"
       decoding="async"
+      fetchPriority={variant === 'player' ? 'high' : 'low'}
       referrerPolicy="no-referrer"
       style={defaultStyle}
       onError={() => {

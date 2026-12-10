@@ -20,6 +20,7 @@ const OFFLINE_MUSIC_PLUGIN_JAVA = `package com.tnhac.player;
 import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
+import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -33,8 +34,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.media.AudioDeviceCallback;
@@ -165,6 +165,7 @@ public class OfflineMusicPlugin extends Plugin {
     // Whitelisted content URIs exposed by /local and /cover (kept static for background NanoHTTPD streaming)
     private static final Map<String, Uri> allowedContentUris = new ConcurrentHashMap<>();
     private static final Map<String, String> trackMimeByUri = new ConcurrentHashMap<>();
+    private static final Map<String, Integer> trackBitrateByUri = new ConcurrentHashMap<>();
 
     // Built-in Wi-Fi LAN Sync Room state (Zero external server required)
     private static final Object syncLock = new Object();
@@ -195,6 +196,7 @@ public class OfflineMusicPlugin extends Plugin {
     private MediaRouter.Callback activeCastScanCallback;
     private WifiManager.MulticastLock castConnectMulticastLock;
     private final Map<String, MediaRouter.RouteInfo> discoveredCastRoutes = new ConcurrentHashMap<>();
+    private WeakReference<MediaRouteChooserDialog> activeCastDialogRef = new WeakReference<>(null);
     private volatile CastSession currentCastSession;
     private volatile RemoteMediaClient.Callback remoteMediaCallback;
     private volatile String pendingCastRouteId;
@@ -299,10 +301,37 @@ public class OfflineMusicPlugin extends Plugin {
         }
     };
 
+    private Context getAppCtx() {
+        if (appContext != null) return appContext;
+        Context ctx = getContext();
+        if (ctx != null) {
+            Context app = ctx.getApplicationContext();
+            if (app != null) {
+                appContext = app;
+                return app;
+            }
+            return ctx;
+        }
+        return null;
+    }
+
+    public static void trimMemoryCaches(Context ctx, int level) {
+        if (ctx != null && appContext == null) {
+            appContext = ctx.getApplicationContext();
+        }
+        OfflineMusicPlugin plugin = activeInstance.get();
+        if (plugin != null && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            boolean casting = plugin.currentCastSession != null && plugin.currentCastSession.isConnected();
+            if (!casting) {
+                plugin.discoveredCastRoutes.clear();
+            }
+        }
+    }
+
     @Override
     public void load() {
         super.load();
-        appContext = getContext().getApplicationContext();
+        getAppCtx();
         activeInstance = new WeakReference<>(this);
         appInForeground = true;
         startLocalHttpServer();
@@ -332,7 +361,16 @@ public class OfflineMusicPlugin extends Plugin {
         }
         unregisterSystemVolumeListeners();
         cleanupPendingCastAttempt();
-        mainHandler.post(() -> {
+
+        try {
+            MediaRouteChooserDialog dialog = activeCastDialogRef.get();
+            if (dialog != null && dialog.isShowing()) {
+                dialog.dismiss();
+            }
+        } catch (Exception ignored) {}
+        activeCastDialogRef.clear();
+
+        Runnable releaseCastListeners = () -> {
             try {
                 if (mediaRouter != null && persistentCastCallback != null) {
                     mediaRouter.removeCallback(persistentCastCallback);
@@ -346,15 +384,24 @@ public class OfflineMusicPlugin extends Plugin {
                 }
             } catch (Exception ignored) {}
             detachCastSession(currentCastSession);
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            releaseCastListeners.run();
+        } else {
+            mainHandler.post(releaseCastListeners);
+        }
+        mainHandler.removeCallbacksAndMessages(null);
 
         boolean keepAlive = MusicPlaybackService.shouldKeepServerAlive() || (currentCastSession != null && currentCastSession.isConnected());
         if (!keepAlive) {
-            try {
-                Intent stopIntent = new Intent(getContext(), MusicPlaybackService.class);
-                stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
-                getContext().stopService(stopIntent);
-            } catch (Exception ignored) {}
+            Context ctx = getAppCtx();
+            if (ctx != null) {
+                try {
+                    Intent stopIntent = new Intent(ctx, MusicPlaybackService.class);
+                    stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
+                    ctx.stopService(stopIntent);
+                } catch (Exception ignored) {}
+            }
             stopLanSyncRoomInternal();
             stopLocalHttpServerInternal();
         }
@@ -364,7 +411,8 @@ public class OfflineMusicPlugin extends Plugin {
 
     private void registerSystemVolumeListeners() {
         try {
-            Context ctx = getContext().getApplicationContext();
+            Context ctx = getAppCtx();
+            if (ctx == null) return;
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am != null && audioDeviceCallback == null) {
                 AudioDeviceCallback cb = new AudioDeviceCallback() {
@@ -378,11 +426,11 @@ public class OfflineMusicPlugin extends Plugin {
                         emitSystemVolumeChanged();
                     }
                 };
-                am.registerAudioDeviceCallback(cb, new Handler(Looper.getMainLooper()));
+                am.registerAudioDeviceCallback(cb, mainHandler);
                 audioDeviceCallback = cb;
             }
             if (systemVolumeObserver == null) {
-                systemVolumeObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                systemVolumeObserver = new ContentObserver(mainHandler) {
                     @Override
                     public void onChange(boolean selfChange) {
                         super.onChange(selfChange);
@@ -418,7 +466,8 @@ public class OfflineMusicPlugin extends Plugin {
 
     private void unregisterSystemVolumeListeners() {
         try {
-            Context ctx = getContext().getApplicationContext();
+            Context ctx = getAppCtx();
+            if (ctx == null) return;
             if (systemVolumeObserver != null) {
                 ctx.getContentResolver().unregisterContentObserver(systemVolumeObserver);
                 systemVolumeObserver = null;
@@ -532,7 +581,8 @@ public class OfflineMusicPlugin extends Plugin {
         boolean showUi = Boolean.TRUE.equals(call.getBoolean("showUi", false));
         double clamped = Math.max(0.0, Math.min(1.0, requested));
         try {
-            AudioManager am = (AudioManager) getContext().getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            Context ctx = getAppCtx();
+            AudioManager am = ctx != null ? (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE) : null;
             if (am != null) {
                 int maxStep = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
                 int minStep = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
@@ -566,8 +616,10 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private File getAppTnhacDir() {
-        File extDir = getContext().getExternalFilesDir(null);
-        File dir = new File(extDir != null ? extDir : getContext().getFilesDir(), "tnhac");
+        Context ctx = getAppCtx();
+        File extDir = ctx != null ? ctx.getExternalFilesDir(null) : null;
+        File baseDir = extDir != null ? extDir : (ctx != null ? ctx.getFilesDir() : new File("/tmp"));
+        File dir = new File(baseDir, "tnhac");
         if (!dir.exists()) {
             dir.mkdirs();
         }
@@ -638,7 +690,9 @@ public class OfflineMusicPlugin extends Plugin {
         } catch (Exception ignored) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentResolver cr = getContext().getContentResolver();
+            Context ctx = getAppCtx();
+            if (ctx == null) return null;
+            ContentResolver cr = ctx.getContentResolver();
             Uri filesUri = MediaStore.Files.getContentUri("external");
             for (String name : candidates) {
                 try (Cursor c = cr.query(
@@ -718,7 +772,9 @@ public class OfflineMusicPlugin extends Plugin {
             // 2. Save user-visible .lrc in public storage tnhac/ (Download/tnhac on Android 10+, /tnhac on older Android)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
-                    ContentResolver cr = getContext().getContentResolver();
+                    Context ctx = getAppCtx();
+                    ContentResolver cr = ctx != null ? ctx.getContentResolver() : null;
+                    if (cr == null) throw new IOException("No ContentResolver");
                     Uri downloadsUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
                     String relPath = Environment.DIRECTORY_DOWNLOADS + "/tnhac/";
                     try {
@@ -795,7 +851,9 @@ public class OfflineMusicPlugin extends Plugin {
                 } catch (Exception ignored) {}
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
-                        ContentResolver cr = getContext().getContentResolver();
+                        Context ctx = getAppCtx();
+                        if (ctx == null) continue;
+                        ContentResolver cr = ctx.getContentResolver();
                         Uri downloadsUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
                         String relPath = Environment.DIRECTORY_DOWNLOADS + "/tnhac/";
                         int rows = cr.delete(
@@ -943,8 +1001,10 @@ public class OfflineMusicPlugin extends Plugin {
                 expectedWidgetCoverUrl = cleanCoverUrl;
                 if (cleanCoverUrl.isEmpty()) {
                     try {
-                        File cacheFile = new File(ctx.getFilesDir(), "widget_cover_cache.png");
-                        if (cacheFile.exists()) cacheFile.delete();
+                        File cachePng = new File(ctx.getFilesDir(), "widget_cover_cache.png");
+                        if (cachePng.exists()) cachePng.delete();
+                        File cacheJpg = new File(ctx.getFilesDir(), "widget_cover_cache.jpg");
+                        if (cacheJpg.exists()) cacheJpg.delete();
                     } catch (Exception ignored) {}
                     TnhacKnittedWidgetProvider.saveCoverPath(ctx, "");
                 } else {
@@ -986,9 +1046,26 @@ public class OfflineMusicPlugin extends Plugin {
         } catch (Exception ignored) {}
     }
 
+    private static Bitmap decodeRgb565Sampled(byte[] bytes, int maxDim) {
+        if (bytes == null || bytes.length == 0) return null;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null;
+        opts.inSampleSize = calculateInSampleSize(opts.outWidth, opts.outHeight, maxDim, maxDim);
+        opts.inJustDecodeBounds = false;
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+        opts.inDither = true;
+        opts.inMutable = false;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+    }
+
     private static String fetchAndSaveWidgetCover(Context ctx, String sourceUrl) {
         if (ctx == null || sourceUrl == null || sourceUrl.isEmpty()) return "";
         Bitmap raw = null;
+        Bitmap squared = null;
+        Bitmap scaled = null;
+        Bitmap rounded = null;
         try {
             if (sourceUrl.startsWith("data:")) {
                 int commaIdx = sourceUrl.indexOf(',');
@@ -997,12 +1074,7 @@ public class OfflineMusicPlugin extends Plugin {
                     String payload = sourceUrl.substring(commaIdx + 1);
                     if (meta.contains(";base64")) {
                         byte[] bytes = Base64.decode(payload, Base64.DEFAULT);
-                        BitmapFactory.Options opts = new BitmapFactory.Options();
-                        opts.inJustDecodeBounds = true;
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-                        opts.inSampleSize = calculateInSampleSize(opts.outWidth, opts.outHeight, 224, 224);
-                        opts.inJustDecodeBounds = false;
-                        raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                        raw = decodeRgb565Sampled(bytes, 144);
                     }
                 }
             } else if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
@@ -1020,17 +1092,12 @@ public class OfflineMusicPlugin extends Plugin {
                         int total = 0;
                         while ((n = is.read(buf)) != -1) {
                             total += n;
-                            if (total > 4 * 1024 * 1024) break;
+                            if (total > 2 * 1024 * 1024) break;
                             baos.write(buf, 0, n);
                         }
                         byte[] bytes = baos.toByteArray();
                         if (bytes.length > 0) {
-                            BitmapFactory.Options opts = new BitmapFactory.Options();
-                            opts.inJustDecodeBounds = true;
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-                            opts.inSampleSize = calculateInSampleSize(opts.outWidth, opts.outHeight, 224, 224);
-                            opts.inJustDecodeBounds = false;
-                            raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                            raw = decodeRgb565Sampled(bytes, 144);
                         }
                     }
                 }
@@ -1039,34 +1106,36 @@ public class OfflineMusicPlugin extends Plugin {
             if (raw == null || raw.getWidth() <= 0 || raw.getHeight() <= 0) {
                 return "";
             }
-            int size = 192;
+            int size = 144;
             int minSide = Math.min(raw.getWidth(), raw.getHeight());
             int cropX = Math.max(0, (raw.getWidth() - minSide) / 2);
             int cropY = Math.max(0, (raw.getHeight() - minSide) / 2);
-            Bitmap squared = Bitmap.createBitmap(raw, cropX, cropY, minSide, minSide);
-            Bitmap scaled = Bitmap.createScaledBitmap(squared, size, size, true);
-            Bitmap rounded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            squared = Bitmap.createBitmap(raw, cropX, cropY, minSide, minSide);
+            scaled = Bitmap.createScaledBitmap(squared, size, size, true);
+            rounded = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
             Canvas canvas = new Canvas(rounded);
-            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            canvas.drawColor(0xFFF5EFE2);
+            Path clipPath = new Path();
             Rect rect = new Rect(0, 0, size, size);
-            RectF rectF = new RectF(rect);
-            canvas.drawARGB(0, 0, 0, 0);
-            paint.setColor(0xFFFFFFFF);
-            canvas.drawRoundRect(rectF, 26f, 26f, paint);
-            paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            clipPath.addRoundRect(new RectF(rect), 20f, 20f, Path.Direction.CW);
+            canvas.save();
+            canvas.clipPath(clipPath);
+            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
             canvas.drawBitmap(scaled, rect, rect, paint);
+            canvas.restore();
 
-            File outFile = new File(ctx.getFilesDir(), "widget_cover_cache.png");
+            File outFile = new File(ctx.getFilesDir(), "widget_cover_cache.jpg");
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                rounded.compress(Bitmap.CompressFormat.PNG, 90, fos);
+                rounded.compress(Bitmap.CompressFormat.JPEG, 82, fos);
             }
-            if (squared != raw) squared.recycle();
-            if (scaled != squared) scaled.recycle();
-            rounded.recycle();
-            raw.recycle();
             return outFile.getAbsolutePath();
         } catch (Exception ignored) {
             return "";
+        } finally {
+            if (rounded != null && !rounded.isRecycled()) rounded.recycle();
+            if (scaled != null && scaled != squared && !scaled.isRecycled()) scaled.recycle();
+            if (squared != null && squared != raw && !squared.isRecycled()) squared.recycle();
+            if (raw != null && !raw.isRecycled()) raw.recycle();
         }
     }
 
@@ -1133,14 +1202,17 @@ public class OfflineMusicPlugin extends Plugin {
 
     private String getDeviceRealName() {
         try {
-            ContentResolver cr = getContext().getContentResolver();
-            String devName = Settings.Global.getString(cr, "device_name");
-            if (devName != null && !devName.trim().isEmpty()) {
-                return devName.trim();
-            }
-            String btName = Settings.Secure.getString(cr, "bluetooth_name");
-            if (btName != null && !btName.trim().isEmpty()) {
-                return btName.trim();
+            Context ctx = getAppCtx();
+            ContentResolver cr = ctx != null ? ctx.getContentResolver() : null;
+            if (cr != null) {
+                String devName = Settings.Global.getString(cr, "device_name");
+                if (devName != null && !devName.trim().isEmpty()) {
+                    return devName.trim();
+                }
+                String btName = Settings.Secure.getString(cr, "bluetooth_name");
+                if (btName != null && !btName.trim().isEmpty()) {
+                    return btName.trim();
+                }
             }
         } catch (Exception ignored) {}
 
@@ -1189,7 +1261,8 @@ public class OfflineMusicPlugin extends Plugin {
         } catch (Exception ignored) {}
 
         try {
-            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            Context ctx = getAppCtx();
+            WifiManager wm = ctx != null ? (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE) : null;
             if (wm != null) {
                 WifiInfo info = wm.getConnectionInfo();
                 if (info != null) {
@@ -1292,7 +1365,9 @@ public class OfflineMusicPlugin extends Plugin {
         byte[] buf = new byte[readSize];
         int readLen = 0;
         int start = 0;
-        try (InputStream is = getContext().getContentResolver().openInputStream(uri)) {
+        Context appCtx = getAppCtx();
+        if (appCtx != null) {
+            try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
             if (is != null) {
                 byte[] hdr = new byte[10];
                 int hRead = 0;
@@ -1320,6 +1395,7 @@ public class OfflineMusicPlugin extends Plugin {
                 }
             }
         } catch (Exception ignored) {}
+        }
 
         if (("flac".equals(ext) || (start + 42 <= readLen && buf[start] == 'f' && buf[start + 1] == 'L' && buf[start + 2] == 'a' && buf[start + 3] == 'C'))
                 && start + 42 <= readLen) {
@@ -1393,12 +1469,13 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private boolean hasAudioPermission() {
+        Context ctx = getAppCtx();
         if (Build.VERSION.SDK_INT >= 33) {
             return getPermissionState("audio") == PermissionState.GRANTED ||
-                   ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
+                   (ctx != null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED);
         }
         return getPermissionState("storage") == PermissionState.GRANTED ||
-               ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+               (ctx != null && ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED);
     }
 
     @PluginMethod
@@ -1436,7 +1513,16 @@ public class OfflineMusicPlugin extends Plugin {
             String localBase = "http://127.0.0.1:" + httpPort;
             String lanBase = "http://" + lanIp + ":" + httpPort;
 
-            ContentResolver cr = getContext().getContentResolver();
+            Context ctx = getAppCtx();
+            if (ctx == null) {
+                JSObject empty = new JSObject();
+                empty.put("tracks", tracks);
+                empty.put("folderName", "Bộ nhớ điện thoại");
+                empty.put("needsPermission", false);
+                call.resolve(empty);
+                return;
+            }
+            ContentResolver cr = ctx.getContentResolver();
             Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
             List<String> projList = new ArrayList<>();
             projList.add(MediaStore.Audio.Media._ID);
@@ -1550,7 +1636,10 @@ public class OfflineMusicPlugin extends Plugin {
                         item.put("mimeType", mime);
                         if (spec[0] > 0) item.put("sampleRate", spec[0]);
                         if (spec[1] > 0) item.put("bitDepth", spec[1]);
-                        if (spec[2] > 0) item.put("bitrateKbps", spec[2]);
+                        if (spec[2] > 0) {
+                            item.put("bitrateKbps", spec[2]);
+                            trackBitrateByUri.put(id, spec[2]);
+                        }
                         item.put("isLossless", spec[3] == 1);
                         item.put("localObjectUrl", localBase + "/local?id=" + qId);
                         item.put("lanStreamUrl", lanBase + "/local?id=" + qId);
@@ -1617,10 +1706,13 @@ public class OfflineMusicPlugin extends Plugin {
             call.resolve(res);
             return;
         }
-        try {
-            getContext().getContentResolver().takePersistableUriPermission(
-                    treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (Exception ignored) {}
+        Context ctx = getAppCtx();
+        if (ctx != null) {
+            try {
+                ctx.getContentResolver().takePersistableUriPermission(
+                        treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {}
+        }
 
         startLocalHttpServer();
         executor.submit(() -> {
@@ -1629,7 +1721,8 @@ public class OfflineMusicPlugin extends Plugin {
             String localBase = "http://127.0.0.1:" + httpPort;
             String lanBase = "http://" + lanIp + ":" + httpPort;
 
-            DocumentFile root = DocumentFile.fromTreeUri(getContext(), treeUri);
+            Context scanCtx = getAppCtx();
+            DocumentFile root = scanCtx != null ? DocumentFile.fromTreeUri(scanCtx, treeUri) : null;
             String folderName = root != null && root.getName() != null ? root.getName() : "Thư mục nhạc";
             JSArray[] batchRef = new JSArray[]{ new JSArray() };
             if (root != null) {
@@ -1682,15 +1775,18 @@ public class OfflineMusicPlugin extends Plugin {
 
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
             try {
-                mmr.setDataSource(getContext(), fileUri);
-                String t = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
-                String a = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
-                String al = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
-                String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-                if (!t.isEmpty()) title = t;
-                if (!a.isEmpty()) artist = a;
-                if (!al.isEmpty()) albumTag = al;
-                if (d != null) durationSec = Math.max(0, Long.parseLong(d) / 1000.0);
+                Context mmrCtx = getAppCtx();
+                if (mmrCtx != null) {
+                    mmr.setDataSource(mmrCtx, fileUri);
+                    String t = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+                    String a = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+                    String al = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
+                    String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (!t.isEmpty()) title = t;
+                    if (!a.isEmpty()) artist = a;
+                    if (!al.isEmpty()) albumTag = al;
+                    if (d != null) durationSec = Math.max(0, Long.parseLong(d) / 1000.0);
+                }
             } catch (Exception ignored) {
             } finally {
                 try { mmr.release(); } catch (Exception ignored) {}
@@ -1712,7 +1808,10 @@ public class OfflineMusicPlugin extends Plugin {
                 item.put("mimeType", mime);
                 if (spec[0] > 0) item.put("sampleRate", spec[0]);
                 if (spec[1] > 0) item.put("bitDepth", spec[1]);
-                if (spec[2] > 0) item.put("bitrateKbps", spec[2]);
+                if (spec[2] > 0) {
+                    item.put("bitrateKbps", spec[2]);
+                    trackBitrateByUri.put(id, spec[2]);
+                }
                 item.put("isLossless", spec[3] == 1);
                 item.put("localObjectUrl", localBase + "/local?id=" + qId);
                 item.put("lanStreamUrl", lanBase + "/local?id=" + qId);
@@ -2155,8 +2254,7 @@ public class OfflineMusicPlugin extends Plugin {
 
     private synchronized void initCastQuietly() {
         try {
-            Activity act = getActivity();
-            Context ctx = act != null ? act : (appContext != null ? appContext : getContext());
+            Context ctx = getAppCtx();
             if (ctx == null) return;
             if (castContext == null) {
                 castContext = CastContext.getSharedInstance(ctx);
@@ -2833,8 +2931,11 @@ public class OfflineMusicPlugin extends Plugin {
 
             try {
                 MediaRouteChooserDialog dialog = new MediaRouteChooserDialog(act);
+                activeCastDialogRef = new WeakReference<>(dialog);
                 dialog.setRouteSelector(castSelector);
+                dialog.setOnDismissListener(d -> activeCastDialogRef.clear());
                 dialog.setOnCancelListener(d -> {
+                    activeCastDialogRef.clear();
                     if (pendingCastCall == call) {
                         CastSession cs = castContext != null ? castContext.getSessionManager().getCurrentCastSession() : null;
                         if (cs == null || (!cs.isConnected() && !cs.isConnecting())) {
@@ -2847,6 +2948,7 @@ public class OfflineMusicPlugin extends Plugin {
                 });
                 dialog.show();
             } catch (Exception e) {
+                activeCastDialogRef.clear();
                 pendingCastPayload = null;
                 pendingCastCall = null;
                 cleanupPendingCastAttempt();
@@ -3062,7 +3164,7 @@ public class OfflineMusicPlugin extends Plugin {
                     return serveLocalAudioNano(method, params.get("id"), headers.get("range"));
                 }
                 if ("/cover".equals(path)) {
-                    return serveLocalCoverNano(params.get("id"));
+                    return serveLocalCoverNano(params.get("id"), params.get("size"));
                 }
                 if (path.startsWith("/sync-room/")) {
                     String bodyText = "";
@@ -3397,6 +3499,58 @@ public class OfflineMusicPlugin extends Plugin {
         return is;
     }
 
+    private static class BoundedInputStream extends FilterInputStream {
+        private long remaining;
+
+        BoundedInputStream(InputStream in, long maxBytes) {
+            super(in);
+            this.remaining = Math.max(0L, maxBytes);
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0L) return -1;
+            int b = super.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0L) return -1;
+            int toRead = (int) Math.min(len, remaining);
+            int n = super.read(b, off, toRead);
+            if (n > 0) remaining -= n;
+            return n;
+        }
+    }
+
+    private static boolean isOpenEndedRange(String rangeHeader) {
+        if (rangeHeader == null) return false;
+        int eq = rangeHeader.indexOf('=');
+        if (eq < 0) return false;
+        String spec = rangeHeader.substring(eq + 1).trim();
+        int comma = spec.indexOf(',');
+        if (comma >= 0) spec = spec.substring(0, comma).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) return false;
+        String sPart = spec.substring(0, dash).trim();
+        String ePart = spec.substring(dash + 1).trim();
+        return !sPart.isEmpty() && ePart.isEmpty();
+    }
+
+    private static long computePlayerBufferWindowBytes(String id, String mime) {
+        boolean lossless = mime != null && (mime.contains("flac") || mime.contains("wav") || mime.contains("aiff"));
+        int defaultKbps = lossless ? 1000 : 320;
+        Integer stored = id != null ? trackBitrateByUri.get(id) : null;
+        int kbps = (stored != null && stored > 0) ? stored : defaultKbps;
+        long bytesPerSec = Math.max(16L * 1024L, (kbps * 1000L) / 8L);
+        long minWindow = bytesPerSec * 15L;
+        long maxWindow = bytesPerSec * 30L;
+        long targetWindow = Math.max(minWindow, Math.min(maxWindow, bytesPerSec * 22L));
+        return Math.max(512L * 1024L, Math.min(6L * 1024L * 1024L, targetWindow));
+    }
+
     private static NanoHTTPD.Response serveLocalAudioNano(NanoHTTPD.Method method, String id, String rangeHeader) throws IOException {
         Context ctx = appContext;
         Uri uri = resolveAuthorizedAudioUri(ctx, id);
@@ -3423,33 +3577,15 @@ public class OfflineMusicPlugin extends Plugin {
         }
 
         if (fileSize <= 0) {
-            try (InputStream is = cr.openInputStream(uri)) {
-                if (is == null) {
-                    return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
-                }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
-                byte[] full = baos.toByteArray();
-                long fullLen = full.length;
-                if (rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
-                    long[] bounds = parseByteRange(rangeHeader, fullLen);
-                    if (bounds == null) {
-                        NanoHTTPD.Response err = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.RANGE_NOT_SATISFIABLE, "text/plain", "");
-                        err.addHeader("Content-Range", "bytes */" + fullLen);
-                        return withCors(err);
-                    }
-                    long start = bounds[0];
-                    long end = bounds[1];
-                    long contentLen = end - start + 1;
-                    ByteArrayInputStream bais = new ByteArrayInputStream(full, (int) start, (int) contentLen);
-                    NanoHTTPD.Response res = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, bais, contentLen);
-                    res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fullLen);
-                    return withCors(res);
-                }
-                return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, mime, new ByteArrayInputStream(full), fullLen));
+            if (NanoHTTPD.Method.HEAD.equals(method)) {
+                return withCors(NanoHTTPD.newFixedLengthResponse(
+                        NanoHTTPD.Response.Status.OK, mime, new ByteArrayInputStream(new byte[0]), 0));
             }
+            InputStream stream = cr.openInputStream(uri);
+            if (stream == null) {
+                return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
+            }
+            return withCors(NanoHTTPD.newChunkedResponse(NanoHTTPD.Response.Status.OK, mime, stream));
         }
 
         boolean isRange = rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=");
@@ -3464,6 +3600,12 @@ public class OfflineMusicPlugin extends Plugin {
             }
             start = bounds[0];
             end = bounds[1];
+            if (!NanoHTTPD.Method.HEAD.equals(method) && isOpenEndedRange(rangeHeader)) {
+                long windowBytes = computePlayerBufferWindowBytes(id, mime);
+                if (end - start + 1L > windowBytes) {
+                    end = start + windowBytes - 1L;
+                }
+            }
         }
         long contentLen = end - start + 1L;
 
@@ -3484,10 +3626,11 @@ public class OfflineMusicPlugin extends Plugin {
         if (stream == null) {
             return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
         }
+        InputStream boundedStream = new BoundedInputStream(stream, contentLen);
         NanoHTTPD.Response res = NanoHTTPD.newFixedLengthResponse(
                 isRange ? NanoHTTPD.Response.Status.PARTIAL_CONTENT : NanoHTTPD.Response.Status.OK,
                 mime,
-                stream,
+                boundedStream,
                 contentLen
         );
         if (isRange) {
@@ -3529,35 +3672,94 @@ public class OfflineMusicPlugin extends Plugin {
         }
     }
 
-    private static NanoHTTPD.Response serveLocalCoverNano(String id) {
+    private static byte[] transcodeBitmapToRgb565Jpeg(Bitmap src, int maxDim, int quality) {
+        if (src == null || src.isRecycled() || src.getWidth() <= 0 || src.getHeight() <= 0) {
+            return null;
+        }
+        Bitmap scaled = null;
+        Bitmap rgb565 = null;
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            int maxSide = Math.max(w, h);
+            Bitmap work = src;
+            if (maxSide > maxDim) {
+                float ratio = (float) maxDim / (float) maxSide;
+                int targetW = Math.max(1, Math.round(w * ratio));
+                int targetH = Math.max(1, Math.round(h * ratio));
+                scaled = Bitmap.createScaledBitmap(src, targetW, targetH, true);
+                work = scaled;
+            }
+            if (work.getConfig() != Bitmap.Config.RGB_565) {
+                rgb565 = Bitmap.createBitmap(work.getWidth(), work.getHeight(), Bitmap.Config.RGB_565);
+                Canvas canvas = new Canvas(rgb565);
+                canvas.drawColor(0xFFFFFFFF);
+                Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+                canvas.drawBitmap(work, 0f, 0f, paint);
+                work = rgb565;
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            work.compress(Bitmap.CompressFormat.JPEG, quality, baos);
+            return baos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (rgb565 != null && !rgb565.isRecycled()) rgb565.recycle();
+            if (scaled != null && scaled != src && !scaled.isRecycled()) scaled.recycle();
+        }
+    }
+
+    private static byte[] transcodeBytesToRgb565Jpeg(byte[] rawBytes, int maxDim, int quality) {
+        if (rawBytes == null || rawBytes.length == 0) return null;
+        Bitmap decoded = null;
+        try {
+            decoded = decodeRgb565Sampled(rawBytes, maxDim);
+            if (decoded == null) return null;
+            return transcodeBitmapToRgb565Jpeg(decoded, maxDim, quality);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+        }
+    }
+
+    private static NanoHTTPD.Response serveLocalCoverNano(String id, String sizeParam) {
         Context ctx = appContext;
         Uri uri = resolveAuthorizedAudioUri(ctx, id);
         if (uri == null || ctx == null) {
             return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
         }
+        boolean isList = "list".equalsIgnoreCase(sizeParam);
+        int maxDim = isList ? 96 : 360;
+        int jpegQuality = isList ? 72 : 80;
+
         byte[] art = null;
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
             mmr.setDataSource(ctx, uri);
-            art = mmr.getEmbeddedPicture();
+            byte[] embedded = mmr.getEmbeddedPicture();
+            if (embedded != null && embedded.length > 0) {
+                art = transcodeBytesToRgb565Jpeg(embedded, maxDim, jpegQuality);
+            }
         } catch (Exception ignored) {
         } finally {
             try { mmr.release(); } catch (Exception ignored) {}
         }
 
-        if (art == null && Build.VERSION.SDK_INT >= 29) {
+        if ((art == null || art.length == 0) && Build.VERSION.SDK_INT >= 29) {
+            Bitmap thumb = null;
             try {
-                Bitmap bmp = ctx.getContentResolver().loadThumbnail(uri, new Size(512, 512), null);
-                if (bmp != null) {
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos);
-                    art = baos.toByteArray();
-                    bmp.recycle();
+                thumb = ctx.getContentResolver().loadThumbnail(uri, new Size(maxDim, maxDim), null);
+                if (thumb != null) {
+                    art = transcodeBitmapToRgb565Jpeg(thumb, maxDim, jpegQuality);
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            } finally {
+                if (thumb != null && !thumb.isRecycled()) thumb.recycle();
+            }
         }
 
-        if (art == null && id != null && id.startsWith("offline-ms-")) {
+        if ((art == null || art.length == 0) && id != null && id.startsWith("offline-ms-")) {
             try (Cursor ac = ctx.getContentResolver().query(
                     uri,
                     new String[]{ MediaStore.Audio.Media.ALBUM_ID },
@@ -3572,9 +3774,16 @@ public class OfflineMusicPlugin extends Plugin {
                                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                                 byte[] buf = new byte[16384];
                                 int n;
-                                while ((n = ais.read(buf)) != -1) baos.write(buf, 0, n);
+                                int total = 0;
+                                while ((n = ais.read(buf)) != -1) {
+                                    total += n;
+                                    if (total > 4 * 1024 * 1024) break;
+                                    baos.write(buf, 0, n);
+                                }
                                 byte[] loaded = baos.toByteArray();
-                                if (loaded.length > 0) art = loaded;
+                                if (loaded.length > 0) {
+                                    art = transcodeBytesToRgb565Jpeg(loaded, maxDim, jpegQuality);
+                                }
                             }
                         }
                     }
@@ -4258,16 +4467,30 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         );
 
         boolean appliedCover = false;
+        Bitmap decodedBmp = null;
         try {
             SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             String coverPath = prefs.getString(KEY_COVER_PATH, "");
             if (coverPath != null && !coverPath.isEmpty()) {
                 File f = new File(coverPath);
                 if (f.exists() && f.length() > 0L) {
-                    Bitmap bmp = BitmapFactory.decodeFile(coverPath);
-                    if (bmp != null) {
-                        views.setImageViewBitmap(R.id.widget_cover, bmp);
-                        appliedCover = true;
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(coverPath, bounds);
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        int inSample = 1;
+                        while ((bounds.outHeight / (inSample * 2)) >= 144 && (bounds.outWidth / (inSample * 2)) >= 144) {
+                            inSample *= 2;
+                        }
+                        bounds.inJustDecodeBounds = false;
+                        bounds.inSampleSize = Math.max(1, inSample);
+                        bounds.inPreferredConfig = Bitmap.Config.RGB_565;
+                        bounds.inDither = true;
+                        decodedBmp = BitmapFactory.decodeFile(coverPath, bounds);
+                        if (decodedBmp != null) {
+                            views.setImageViewBitmap(R.id.widget_cover, decodedBmp);
+                            appliedCover = true;
+                        }
                     }
                 }
             }
@@ -4304,7 +4527,13 @@ public class TnhacKnittedWidgetProvider extends AppWidgetProvider {
         views.setOnClickPendingIntent(R.id.widget_btn_play, buildActionIntent(context, ACTION_WIDGET_PLAY_PAUSE, 12));
         views.setOnClickPendingIntent(R.id.widget_btn_next, buildActionIntent(context, ACTION_WIDGET_NEXT, 13));
 
-        appWidgetManager.updateAppWidget(appWidgetId, views);
+        try {
+            appWidgetManager.updateAppWidget(appWidgetId, views);
+        } finally {
+            if (decodedBmp != null && !decodedBmp.isRecycled()) {
+                decodedBmp.recycle();
+            }
+        }
     }
 }
 `;
@@ -5125,23 +5354,27 @@ const WIDGET_LYRICS_PREVIEW_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 const MAIN_ACTIVITY_JAVA = `package com.tnhac.player;
 
+import android.content.ComponentCallbacks2;
 import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.KeyEvent;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 import com.google.android.gms.cast.framework.CastContext;
 
 public class MainActivity extends BridgeActivity {
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(OfflineMusicPlugin.class);
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         try {
-            CastContext.getSharedInstance(this);
+            CastContext.getSharedInstance(getApplicationContext());
         } catch (Throwable ignored) {}
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings settings = this.bridge.getWebView().getSettings();
@@ -5150,13 +5383,47 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void trimUiCaches(int level) {
+        OfflineMusicPlugin.trimMemoryCaches(getApplicationContext(), level);
+        if (this.bridge != null) {
+            WebView webView = this.bridge.getWebView();
+            if (webView != null) {
+                mainHandler.post(() -> {
+                    try {
+                        webView.clearCache(false);
+                    } catch (Exception ignored) {}
+                });
+            }
+        }
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        trimUiCaches(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            trimUiCaches(level);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
                 || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
                 || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
-            new Handler(Looper.getMainLooper()).postDelayed(
+            mainHandler.postDelayed(
                     OfflineMusicPlugin::notifyVolumeChanged,
                     40L
             );
@@ -5411,21 +5678,49 @@ function main() {
       );
     }
 
+    // Enable R8/ProGuard code & resource shrinking on release builds
+    gradle = gradle.replace(/\bminifyEnabled\s+false\b/g, 'minifyEnabled true');
+    if (!/\bminifyEnabled\s+true\b/.test(gradle)) {
+      gradle = gradle.replace(
+        /buildTypes\s*\{\s*release\s*\{/,
+        `buildTypes {\n        release {\n            minifyEnabled true`
+      );
+    }
+    if (!gradle.includes('shrinkResources')) {
+      gradle = gradle.replace(
+        /\bminifyEnabled\s+true\b/,
+        'minifyEnabled true\n            shrinkResources true'
+      );
+    } else {
+      gradle = gradle.replace(/\bshrinkResources\s+false\b/g, 'shrinkResources true');
+    }
+    gradle = gradle.replace(/proguard-android\.txt/g, 'proguard-android-optimize.txt');
+
     fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
   }
 
   const proguardPath = path.join(androidDir, 'app', 'proguard-rules.pro');
   if (fs.existsSync(proguardPath)) {
     let proguard = fs.readFileSync(proguardPath, 'utf8');
-    if (!proguard.includes('com.tnhac.player')) {
-      proguard += '\n-keep class com.tnhac.player.** { *; }\n';
+    const keepRules = [
+      '-keep class com.tnhac.player.** { *; }',
+      '-keep class com.tnhac.player.CastOptionsProvider { *; }',
+      '-keep class com.getcapacitor.** { *; }',
+      '-keepclassmembers class * extends com.getcapacitor.Plugin { @com.getcapacitor.PluginMethod <methods>; @com.getcapacitor.annotation.PermissionCallback <methods>; @com.getcapacitor.annotation.ActivityCallback <methods>; }',
+      '-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }',
+      '-keep class fi.iki.elonen.** { *; }',
+      '-dontwarn fi.iki.elonen.**',
+      '-keep class com.google.android.gms.cast.** { *; }',
+      '-keep class androidx.mediarouter.** { *; }',
+      '-dontwarn com.google.errorprone.annotations.**',
+      '-dontwarn javax.annotation.**',
+    ];
+    for (const rule of keepRules) {
+      if (!proguard.includes(rule)) {
+        proguard += `\n${rule}`;
+      }
     }
-    if (!proguard.includes('CastOptionsProvider')) {
-      proguard += '-keep class com.tnhac.player.CastOptionsProvider { *; }\n';
-    }
-    if (!proguard.includes('fi.iki.elonen')) {
-      proguard += '-keep class fi.iki.elonen.** { *; }\n-dontwarn fi.iki.elonen.**\n';
-    }
+    proguard += '\n';
     fs.writeFileSync(proguardPath, proguard, 'utf8');
   }
 
