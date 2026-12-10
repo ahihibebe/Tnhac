@@ -19,6 +19,7 @@ export interface VisualizerLyricsSearchState {
 }
 
 interface TTPodVisualizerProps {
+  active?: boolean;
   analyser: AnalyserNode | null;
   isPlaying: boolean;
   mode: VisualizerMode;
@@ -72,109 +73,40 @@ function hexToRgb(hex?: string): { r: number; g: number; b: number } {
   return { r: 14, g: 165, b: 233 };
 }
 
-export const TTPodVisualizer = memo(function TTPodVisualizer({
+interface SpectrumCanvasStageProps {
+  analyser: AnalyserNode | null;
+  isPlaying: boolean;
+  mode: 'bars' | 'wave' | 'disc';
+  barColor: string;
+  barOpacity: number;
+}
+
+const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
   analyser,
   isPlaying,
   mode,
-  track,
-  prevTrack,
-  nextTrack,
-  coverUrl,
-  appearance,
-  trackTitle,
-  audioBadge,
-  currentTime = 0,
-  duration = 0,
-  getLiveCurrentTime,
-  onSeek,
-  lyrics,
-  lyricsSearchState,
-  onSearchLyricsOnline,
-  onUpdateLyrics,
-  onDeleteLyrics,
-  onSwipePrev,
-  onSwipeNext,
-}: TTPodVisualizerProps) {
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  barColor,
+  barOpacity,
+}: SpectrumCanvasStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
-  const [isSwipingX, setIsSwipingX] = useState(false);
-  const [commitDir, setCommitDir] = useState<'next' | 'prev' | null>(null);
-  const [suppressTransition, setSuppressTransition] = useState(false);
-  const [stageRatio, setStageRatio] = useState(1);
-  const commitTimerRef = useRef<number | null>(null);
-  const swipeGestureRef = useRef<{
-    active: boolean;
-    pointerId: number | null;
-    startX: number;
-    startY: number;
-    lastX: number;
-    startTime: number;
-    locked: 'none' | 'x' | 'y';
-  }>({
-    active: false,
-    pointerId: null,
-    startX: 0,
-    startY: 0,
-    lastX: 0,
-    startTime: 0,
-    locked: 'none',
-  });
-  const suppressClickUntilRef = useRef(0);
   const peaksRef = useRef<number[]>(new Array(56).fill(0));
   const peakHoldRef = useRef<number[]>(new Array(56).fill(0));
   const smoothBarsRef = useRef<number[]>(new Array(56).fill(0));
   const phaseRef = useRef<number>(0);
 
-  const modeRef = useRef<VisualizerMode>(mode);
+  const modeRef = useRef<'bars' | 'wave' | 'disc'>(mode);
   const isPlayingRef = useRef<boolean>(isPlaying);
   const analyserRef = useRef<AnalyserNode | null>(analyser);
-
-  const coverOpacity =
-    typeof appearance?.defaultCoverOpacity === 'number'
-      ? Math.max(0, Math.min(100, appearance.defaultCoverOpacity)) / 100
-      : 1;
-  const coverOpacityRef = useRef<number>(coverOpacity);
-
-  const barColor =
-    typeof appearance?.visualizerBarColor === 'string' &&
-    /^#[0-9a-fA-F]{6}$/.test(appearance.visualizerBarColor)
-      ? appearance.visualizerBarColor
-      : '#0ea5e9';
-  const barOpacity =
-    typeof appearance?.visualizerBarOpacity === 'number'
-      ? Math.max(10, Math.min(100, appearance.visualizerBarOpacity)) / 100
-      : 0.72;
   const barColorRef = useRef<string>(barColor);
   const barOpacityRef = useRef<number>(barOpacity);
+  const wakeLoopRef = useRef<((idleFrames?: number) => void) | null>(null);
 
   modeRef.current = mode;
   isPlayingRef.current = isPlaying;
   analyserRef.current = analyser;
-  coverOpacityRef.current = coverOpacity;
   barColorRef.current = barColor;
   barOpacityRef.current = barOpacity;
 
-  const wakeLoopRef = useRef<((idleFrames?: number) => void) | null>(null);
-
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const syncRatio = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const next = rect.width / rect.height;
-        setStageRatio((prev) => (Math.abs(prev - next) >= 0.015 ? next : prev));
-      }
-    };
-    syncRatio();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(syncRatio);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  // Canvas Visualizer loop (automatically paused when mode === 'cover' or 'lyrics')
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -220,11 +152,6 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       }
 
       const activeMode = modeRef.current;
-      if (activeMode === 'cover' || activeMode === 'lyrics') {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        return;
-      }
-
       const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       const width = canvas.width / dpr;
       const height = canvas.height / dpr;
@@ -414,11 +341,6 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
 
       drawFrame();
 
-      if (modeRef.current === 'cover' || modeRef.current === 'lyrics') {
-        idleFramesRemaining = 0;
-        return;
-      }
-
       if (isPlayingRef.current) {
         rafId = requestAnimationFrame(tick);
       } else if (idleFramesRemaining > 0) {
@@ -450,12 +372,109 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       wakeLoopRef.current = null;
       if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, []);
 
   useEffect(() => {
     wakeLoopRef.current?.(isPlaying ? 0 : 24);
-  }, [mode, isPlaying, analyser, coverOpacity]);
+  }, [mode, isPlaying, analyser, barColor, barOpacity]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="absolute inset-0 z-10 w-full h-full block"
+    />
+  );
+});
+
+export const TTPodVisualizer = memo(function TTPodVisualizer({
+  active = true,
+  analyser,
+  isPlaying,
+  mode,
+  track,
+  prevTrack,
+  nextTrack,
+  coverUrl,
+  appearance,
+  trackTitle,
+  audioBadge,
+  currentTime = 0,
+  duration = 0,
+  getLiveCurrentTime,
+  onSeek,
+  lyrics,
+  lyricsSearchState,
+  onSearchLyricsOnline,
+  onUpdateLyrics,
+  onDeleteLyrics,
+  onSwipePrev,
+  onSwipeNext,
+}: TTPodVisualizerProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [swipeOffsetX, setSwipeOffsetX] = useState(0);
+  const [isSwipingX, setIsSwipingX] = useState(false);
+  const [commitDir, setCommitDir] = useState<'next' | 'prev' | null>(null);
+  const [suppressTransition, setSuppressTransition] = useState(false);
+  const [stageRatio, setStageRatio] = useState(1);
+  const commitTimerRef = useRef<number | null>(null);
+  const swipeGestureRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    lastX: number;
+    startTime: number;
+    locked: 'none' | 'x' | 'y';
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    startTime: 0,
+    locked: 'none',
+  });
+  const suppressClickUntilRef = useRef(0);
+
+  const coverOpacity =
+    typeof appearance?.defaultCoverOpacity === 'number'
+      ? Math.max(0, Math.min(100, appearance.defaultCoverOpacity)) / 100
+      : 1;
+
+  const barColor =
+    typeof appearance?.visualizerBarColor === 'string' &&
+    /^#[0-9a-fA-F]{6}$/.test(appearance.visualizerBarColor)
+      ? appearance.visualizerBarColor
+      : '#0ea5e9';
+  const barOpacity =
+    typeof appearance?.visualizerBarOpacity === 'number'
+      ? Math.max(10, Math.min(100, appearance.visualizerBarOpacity)) / 100
+      : 0.72;
+
+  const showSpectrumCanvas =
+    active && (mode === 'bars' || mode === 'wave' || mode === 'disc');
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const syncRatio = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const next = rect.width / rect.height;
+        setStageRatio((prev) => (Math.abs(prev - next) >= 0.015 ? next : prev));
+      }
+    };
+    syncRatio();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncRatio);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+
 
   // ---------------- Karaoke Lyrics Mode ----------------
   const parsedLyrics = useMemo(
@@ -778,7 +797,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     slideAlt: string
   ) => (
     <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
-      {!isNearSquareStage && (
+      {!isNearSquareStage && mode !== 'lyrics' && (
         <TrackCoverImage
           track={slideTrack}
           coverUrl={slideCoverUrl}
@@ -887,7 +906,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         style={{ opacity: mode === 'lyrics' ? Math.max(0.35, coverOpacity) : coverOpacity }}
       >
         <div
-          className="relative w-full h-full will-change-transform"
+          className={`relative w-full h-full ${
+            isSwipingX || commitDir !== null ? 'will-change-transform' : ''
+          }`}
           style={{
             transform: `translate3d(${swipeOffsetX}px, 0, 0)`,
             transition:
@@ -920,22 +941,23 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/45 via-slate-900/10 to-transparent" />
         )}
         {mode === 'lyrics' && (
-          <div className="absolute inset-0 bg-slate-950/72 backdrop-blur-[2px]" />
+          <div className="absolute inset-0 bg-slate-950/75" />
         )}
         {mode === 'cover' && (
           <div className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/25" />
         )}
       </div>
 
-      {/* Persistent canvas fills entire stage down to bottom edge */}
-      <canvas
-        ref={canvasRef}
-        className={`absolute inset-0 z-10 w-full h-full block transition-opacity duration-150 ${
-          mode === 'cover' || mode === 'lyrics'
-            ? 'opacity-0 pointer-events-none'
-            : 'opacity-100'
-        }`}
-      />
+      {/* Spectrum/Wave/Disc canvas mounts ONLY when actively used */}
+      {showSpectrumCanvas && (
+        <SpectrumCanvasStage
+          analyser={analyser}
+          isPlaying={isPlaying}
+          mode={mode}
+          barColor={barColor}
+          barOpacity={barOpacity}
+        />
+      )}
 
       {mode === 'disc' && (
         <div

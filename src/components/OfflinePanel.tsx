@@ -107,8 +107,6 @@ export const OfflinePanel = memo(function OfflinePanel({
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [folderCoverSeed, setFolderCoverSeed] = useState(0);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [justTappedTrackId, setJustTappedTrackId] = useState<string | null>(null);
-  const tappedTrackTimerRef = useRef<number | null>(null);
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const swipeAreaRef = useRef<HTMLDivElement | null>(null);
@@ -136,7 +134,8 @@ export const OfflinePanel = memo(function OfflinePanel({
     locked: 'none',
   });
 
-  const [folderTracksLimit, setFolderTracksLimit] = useState(48);
+  const [folderTracksLimit, setFolderTracksLimit] = useState(28);
+  const [mobileWindow, setMobileWindow] = useState({ start: 0, count: 24 });
   const [canScroll, setCanScroll] = useState(false);
   const scrollMetricsRef = useRef({
     scrollTop: 0,
@@ -166,13 +165,25 @@ export const OfflinePanel = memo(function OfflinePanel({
   const listTabLabel =
     formatFilter === 'all' || !activeFormatOption ? 'Tất cả' : activeFormatOption.label;
 
+  const showStatsTab = offlineSubTab === 'stats' || isTabSwipingX || tabSwipeOffsetX !== 0;
+  const showFolderTab = offlineSubTab === 'folder' || isTabSwipingX || tabSwipeOffsetX !== 0;
+
   useEffect(() => {
     if (offlineSubTab === 'folder') {
       setFolderCoverSeed((prev) => prev + 1);
     }
   }, [offlineSubTab]);
 
+  const folderCount = useMemo(() => {
+    const names = new Set<string>();
+    for (const track of filteredOfflineTracks) {
+      names.add(resolveTrackFolderName(track));
+    }
+    return names.size;
+  }, [filteredOfflineTracks]);
+
   const folderGroups = useMemo(() => {
+    if (!showFolderTab) return [];
     void folderCoverSeed;
     const map = new Map<string, Track[]>();
     for (const track of filteredOfflineTracks) {
@@ -196,9 +207,10 @@ export const OfflinePanel = memo(function OfflinePanel({
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'vi', { sensitivity: 'base' }));
-  }, [filteredOfflineTracks, folderCoverSeed]);
+  }, [filteredOfflineTracks, folderCoverSeed, showFolderTab]);
 
   useEffect(() => {
+    if (!showFolderTab) return;
     if (folderGroups.length === 0) {
       if (selectedFolder !== '') setSelectedFolder('');
       return;
@@ -206,7 +218,7 @@ export const OfflinePanel = memo(function OfflinePanel({
     if (!folderGroups.some((g) => g.name === selectedFolder)) {
       setSelectedFolder(folderGroups[0].name);
     }
-  }, [folderGroups, selectedFolder]);
+  }, [folderGroups, selectedFolder, showFolderTab]);
 
   const activeFolderGroup = useMemo(
     () => folderGroups.find((g) => g.name === selectedFolder) || folderGroups[0] || null,
@@ -219,14 +231,16 @@ export const OfflinePanel = memo(function OfflinePanel({
   }, [filteredOfflineTracks, jumpToTrack]);
 
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
-    filteredOfflineTracks.length,
+    isDesktop ? filteredOfflineTracks.length : 0,
     `${formatFilter}:${searchQuery}`,
-    36,
-    40,
-    jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0,
+    32,
+    32,
+    isDesktop && jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0,
     listScrollRef
   );
-  const visibleTracks = filteredOfflineTracks.slice(0, visibleCount);
+  const visibleTracks = isDesktop
+    ? filteredOfflineTracks.slice(0, visibleCount)
+    : filteredOfflineTracks;
 
   const ROPE_START_Y = 26;
   const MIN_ROPE_LEN = 6;
@@ -238,6 +252,8 @@ export const OfflinePanel = memo(function OfflinePanel({
   visibleTracksLengthRef.current = visibleTracks.length;
   const filteredTracksLengthRef = useRef(filteredOfflineTracks.length);
   filteredTracksLengthRef.current = filteredOfflineTracks.length;
+  const isDesktopRef = useRef(isDesktop);
+  isDesktopRef.current = isDesktop;
   const marioStyleRef = useRef(appearance.seekbarMarioStyle || 'pixel-mario');
   marioStyleRef.current = appearance.seekbarMarioStyle || 'pixel-mario';
 
@@ -258,6 +274,22 @@ export const OfflinePanel = memo(function OfflinePanel({
     const ratio = nextCanScroll ? Math.max(0, Math.min(1, scrollTop / maxScroll)) : 0;
     const thumbTop = TOP_THUMB_Y + ratio * travelPx;
     const ropeHeight = Math.max(4, thumbTop + 3 - ROPE_START_Y);
+
+    if (!isDesktopRef.current) {
+      const approxVisibleRows = Math.max(8, Math.ceil((scroller.clientHeight || 560) / 64));
+      const desiredStart = Math.max(0, Math.floor(scrollTop / 64) - 6);
+      const desiredCount = approxVisibleRows + 12;
+      setMobileWindow((prev) => {
+        if (
+          prev.count === desiredCount &&
+          Math.abs(prev.start - desiredStart) < 4 &&
+          !(desiredStart === 0 && prev.start !== 0)
+        ) {
+          return prev;
+        }
+        return { start: desiredStart, count: desiredCount };
+      });
+    }
 
     if (railThumbElRef.current) {
       railThumbElRef.current.style.transform = `translate3d(0, ${thumbTop.toFixed(1)}px, 0)`;
@@ -334,9 +366,6 @@ export const OfflinePanel = memo(function OfflinePanel({
       if (swingResetTimerRef.current !== null) {
         window.clearTimeout(swingResetTimerRef.current);
       }
-      if (tappedTrackTimerRef.current !== null) {
-        window.clearTimeout(tappedTrackTimerRef.current);
-      }
       if (scrollRafRef.current !== null) {
         window.cancelAnimationFrame(scrollRafRef.current);
       }
@@ -344,19 +373,15 @@ export const OfflinePanel = memo(function OfflinePanel({
   }, []);
 
   useEffect(() => {
-    setFolderTracksLimit(48);
+    setFolderTracksLimit(28);
   }, [selectedFolder, formatFilter, searchQuery]);
 
-  const triggerRowTapFeedback = useCallback((trackId: string) => {
-    playUiSound('select');
-    setJustTappedTrackId(trackId);
-    if (tappedTrackTimerRef.current !== null) {
-      window.clearTimeout(tappedTrackTimerRef.current);
+  useEffect(() => {
+    setMobileWindow((prev) => ({ start: 0, count: prev.count }));
+    if (listScrollRef.current && !isDesktopRef.current) {
+      listScrollRef.current.scrollTop = 0;
     }
-    tappedTrackTimerRef.current = window.setTimeout(() => {
-      setJustTappedTrackId((prev) => (prev === trackId ? null : prev));
-    }, 440);
-  }, []);
+  }, [formatFilter, searchQuery, sortBy]);
 
   const handleListScroll = () => {
     const scroller = listScrollRef.current;
@@ -375,7 +400,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       }, 140);
     }
 
-    if (hasMore && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 160) {
+    if (isDesktop && hasMore && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 160) {
       showMore();
     }
     scheduleMarioRailSync();
@@ -562,6 +587,13 @@ export const OfflinePanel = memo(function OfflinePanel({
     const timer = window.setTimeout(() => {
       const root = listScrollRef.current || sectionRef.current;
       if (!root) return;
+      if (!isDesktop && listScrollRef.current) {
+        const scroller = listScrollRef.current;
+        const targetTop = Math.max(0, jumpTargetIndex * 64 - scroller.clientHeight / 2 + 32);
+        scroller.scrollTop = targetTop;
+        applyMarioRailDom();
+        return;
+      }
       const escapedId =
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
           ? CSS.escape(jumpToTrack.trackId)
@@ -570,7 +602,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [jumpToTrack, jumpTargetIndex, isDesktop]);
+  }, [jumpToTrack, jumpTargetIndex, isDesktop, applyMarioRailDom]);
 
   const {
     hiResCount,
@@ -580,6 +612,17 @@ export const OfflinePanel = memo(function OfflinePanel({
     k320Pct,
     otherPct,
   } = useMemo(() => {
+    if (!showStatsTab || offlineTracks.length === 0) {
+      return {
+        hiResCount: 0,
+        hiFiCount: 0,
+        losslessPct: 0,
+        hiResPct: 0,
+        k320Pct: 0,
+        otherPct: 0,
+      };
+    }
+
     let hiRes = 0;
     let hiFi = 0;
     let losslessOnly = 0;
@@ -612,17 +655,6 @@ export const OfflinePanel = memo(function OfflinePanel({
     }
 
     const total = offlineTracks.length;
-    if (total === 0) {
-      return {
-        hiResCount: 0,
-        hiFiCount: 0,
-        losslessPct: 0,
-        hiResPct: 0,
-        k320Pct: 0,
-        otherPct: 0,
-      };
-    }
-
     const counts = [losslessOnly, hiRes, k320, other];
     const exact = counts.map((c) => (c / total) * 100);
     const floors = exact.map((v) => Math.floor(v));
@@ -643,7 +675,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       k320Pct: floors[2],
       otherPct: floors[3],
     };
-  }, [offlineTracks]);
+  }, [offlineTracks, showStatsTab]);
 
   const activeSubIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
 
@@ -664,94 +696,87 @@ export const OfflinePanel = memo(function OfflinePanel({
       );
     }
 
+    const useMobileWindow = !isDesktop && opts.withMarioRail && items.length > 28;
+    const startIdx = useMobileWindow ? Math.min(items.length, mobileWindow.start) : 0;
+    const endIdx = useMobileWindow
+      ? Math.min(items.length, startIdx + mobileWindow.count)
+      : items.length;
+    const renderedMobileItems = useMobileWindow ? items.slice(startIdx, endIdx) : items;
+    const topSpacerPx = useMobileWindow ? startIdx * 64 : 0;
+    const bottomSpacerPx = useMobileWindow ? Math.max(0, (items.length - endIdx) * 64) : 0;
+
     return (
       <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
         {!isDesktop ? (
           <div
             ref={opts.withMarioRail ? listScrollRef : undefined}
             onScroll={opts.withMarioRail ? handleListScroll : undefined}
-            className={`tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto divide-y divide-white/45 ${
+            className={`tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto ${
               opts.withMarioRail ? 'pr-8' : 'pr-1'
             }`}
           >
-            {items.map((track, idx) => {
-              const isActive = currentTrackId === track.id;
-              const isJustTapped = justTappedTrackId === track.id;
-              const bitKhz = formatBitAndKhz(track);
-              return (
-                <button
-                  key={track.id}
-                  data-track-id={track.id}
-                  type="button"
-                  onClick={(e) => {
-                    triggerRowTapFeedback(track.id);
-                    const coverEl =
-                      e.currentTarget.querySelector<HTMLElement>('[data-offline-cover="true"]');
-                    const rect = coverEl?.getBoundingClientRect() ?? null;
-                    const imgEl = coverEl?.querySelector('img');
-                    const coverSrc = imgEl?.currentSrc || imgEl?.src || undefined;
-                    onSelectTrackToPlay(track, rect, coverSrc, opts.folderName);
-                  }}
-                  className={`tnhac-list-row tnhac-row-press w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left ${
-                    isJustTapped ? 'tnhac-row-tap-flash' : ''
-                  } ${
-                    isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
-                  }`}
-                >
-                  <span className="min-w-[18px] text-[11px] font-mono text-slate-500 text-center tabular-nums shrink-0">
-                    {String(idx + 1).padStart(2, '0')}
-                  </span>
-                  <div
-                    data-offline-cover="true"
-                    className={`relative w-10 h-10 rounded-lg overflow-hidden border border-white/75 shrink-0 bg-white/70 shadow-2xs transition-transform duration-200 ${
-                      isJustTapped ? 'scale-105 ring-2 ring-sky-400/70' : ''
+            {topSpacerPx > 0 && <div aria-hidden="true" style={{ height: `${topSpacerPx}px` }} />}
+            <div className="divide-y divide-white/45">
+              {renderedMobileItems.map((track, localIdx) => {
+                const idx = startIdx + localIdx;
+                const isActive = currentTrackId === track.id;
+                const bitKhz = formatBitAndKhz(track);
+                return (
+                  <button
+                    key={track.id}
+                    data-track-id={track.id}
+                    type="button"
+                    onClick={() => {
+                      playUiSound('select');
+                      onSelectTrackToPlay(track, undefined, undefined, opts.folderName);
+                    }}
+                    className={`tnhac-list-row w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left transition-colors ${
+                      isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
                     }`}
                   >
-                    <TrackCoverImage
-                      track={track}
-                      appearance={appearance}
-                      alt={track.title}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
-                      {track.format}
+                    <span className="min-w-[18px] text-[11px] font-mono text-slate-500 text-center tabular-nums shrink-0">
+                      {String(idx + 1).padStart(2, '0')}
                     </span>
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    {isActive ? (
-                      <MarqueeText
-                        text={track.title}
-                        className="text-sm text-sky-700 font-semibold"
+                    <div
+                      data-offline-cover="true"
+                      className="relative w-10 h-10 rounded-lg overflow-hidden border border-white/75 shrink-0 bg-white/70 shadow-2xs"
+                    >
+                      <TrackCoverImage
+                        track={track}
+                        appearance={appearance}
+                        alt={track.title}
+                        className="w-full h-full object-cover"
                       />
-                    ) : (
-                      <p className="text-sm text-slate-900 font-medium truncate">{track.title}</p>
-                    )}
-                    <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-600">
-                      <span className="min-w-0 truncate">{track.artist}</span>
-                      {bitKhz ? (
-                        <span className="font-mono text-[11px] text-sky-700 shrink-0">
-                          {bitKhz}
-                        </span>
-                      ) : null}
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
+                        {track.format}
+                      </span>
                     </div>
-                  </div>
-                  <span className="text-xs font-mono text-slate-500 shrink-0 tabular-nums">
-                    {track.duration > 0 ? formatTime(track.duration) : '—'}
-                  </span>
-                </button>
-              );
-            })}
-            {opts.includeShowMore && hasMore && (
-              <div ref={sentinelRef} className="p-4 text-center">
-                <button
-                  type="button"
-                  onClick={showMore}
-                  className="text-xs font-semibold text-sky-700 hover:underline"
-                >
-                  Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
-                </button>
-              </div>
-            )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      {isActive ? (
+                        <MarqueeText
+                          text={track.title}
+                          className="text-sm text-sky-700 font-semibold"
+                        />
+                      ) : (
+                        <p className="text-sm text-slate-900 font-medium truncate">{track.title}</p>
+                      )}
+                      <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-600">
+                        <span className="min-w-0 truncate">{track.artist}</span>
+                        {bitKhz ? (
+                          <span className="font-mono text-[11px] text-sky-700 shrink-0">
+                            {bitKhz}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <span className="text-xs font-mono text-slate-500 shrink-0 tabular-nums">
+                      {track.duration > 0 ? formatTime(track.duration) : '—'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {bottomSpacerPx > 0 && <div aria-hidden="true" style={{ height: `${bottomSpacerPx}px` }} />}
           </div>
         ) : (
           <div
@@ -776,24 +801,16 @@ export const OfflinePanel = memo(function OfflinePanel({
               <tbody className="divide-y divide-white/40 text-sm">
                 {items.map((track, idx) => {
                   const isActive = currentTrackId === track.id;
-                  const isJustTapped = justTappedTrackId === track.id;
                   const bitKhz = formatBitAndKhz(track);
                   return (
                     <tr
                       key={track.id}
                       data-track-id={track.id}
-                      onClick={(e) => {
-                        triggerRowTapFeedback(track.id);
-                        const coverEl =
-                          e.currentTarget.querySelector<HTMLElement>('[data-offline-cover="true"]');
-                        const rect = coverEl?.getBoundingClientRect() ?? null;
-                        const imgEl = coverEl?.querySelector('img');
-                        const coverSrc = imgEl?.currentSrc || imgEl?.src || undefined;
-                        onSelectTrackToPlay(track, rect, coverSrc, opts.folderName);
+                      onClick={() => {
+                        playUiSound('select');
+                        onSelectTrackToPlay(track, undefined, undefined, opts.folderName);
                       }}
-                      className={`tnhac-list-row tnhac-row-press h-[64px] cursor-pointer ${
-                        isJustTapped ? 'tnhac-row-tap-flash' : ''
-                      } ${
+                      className={`tnhac-list-row h-[64px] cursor-pointer transition-colors ${
                         isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
                       }`}
                     >
@@ -804,9 +821,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                         <div className="flex items-center gap-3 min-w-0">
                           <div
                             data-offline-cover="true"
-                            className={`relative w-10 h-10 rounded-lg overflow-hidden border border-white/75 shrink-0 bg-white/70 transition-transform duration-200 ${
-                              isJustTapped ? 'scale-105 ring-2 ring-sky-400/70' : ''
-                            }`}
+                            className="relative w-10 h-10 rounded-lg overflow-hidden border border-white/75 shrink-0 bg-white/70"
                           >
                             <TrackCoverImage
                               track={track}
@@ -1352,7 +1367,7 @@ export const OfflinePanel = memo(function OfflinePanel({
             <FolderOpen className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Thư mục</span>
             <span className="font-mono text-[10px] sm:text-[11px] opacity-80 tabular-nums shrink-0">
-              ({folderGroups.length})
+              ({folderCount})
             </span>
           </button>
         </div>
@@ -1419,7 +1434,9 @@ export const OfflinePanel = memo(function OfflinePanel({
         className="relative flex-1 min-h-0 overflow-hidden"
       >
         <div
-          className="flex h-full w-full will-change-transform"
+          className={`flex h-full w-full ${
+            isTabSwipingX || tabSwipeOffsetX !== 0 ? 'will-change-transform' : ''
+          }`}
           style={{
             transform: `translate3d(calc(-${activeSubIdx * 100}% + ${tabSwipeOffsetX}px), 0, 0)`,
             transition: isTabSwipingX ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
@@ -1515,7 +1532,9 @@ export const OfflinePanel = memo(function OfflinePanel({
 
           {/* Tab 2: Thống kê */}
           <div className="w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-4">
-            <div className="rounded-xl tnhac-glass-3d-sub p-3.5 space-y-2.5">
+            {showStatsTab && (
+              <>
+                <div className="rounded-xl tnhac-glass-3d-sub p-3.5 space-y-2.5">
               <div className="space-y-1.5">
                 <div className="h-2.5 w-full rounded-full bg-slate-200/80 overflow-hidden flex">
                   {offlineTracks.length > 0 && (
@@ -1744,11 +1763,13 @@ export const OfflinePanel = memo(function OfflinePanel({
                 </button>
               </div>
             </div>
+              </>
+            )}
           </div>
 
           {/* Tab 3: Thư mục (Horizontal Folder Cover Strip + Track List Underneath) */}
           <div className="w-full shrink-0 h-full min-h-0 flex flex-col">
-            {folderGroups.length === 0 ? (
+            {!showFolderTab ? null : folderGroups.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
                 <FolderOpen className="w-8 h-8 text-slate-300 mx-auto" />
                 <p className="text-sm text-slate-600">

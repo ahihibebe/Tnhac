@@ -11,9 +11,42 @@ export type UiSoundKind =
 let uiAudioCtx: AudioContext | null = null;
 let uiSoundsEnabled = true;
 let lastPlayedAt = 0;
+let idleCloseTimer: number | null = null;
+
+const UI_AUDIO_IDLE_MS = 20000;
+
+function clearIdleCloseTimer(): void {
+  if (idleCloseTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(idleCloseTimer);
+    idleCloseTimer = null;
+  }
+}
+
+export function releaseUiAudioContext(): void {
+  clearIdleCloseTimer();
+  if (uiAudioCtx) {
+    const ctx = uiAudioCtx;
+    uiAudioCtx = null;
+    if (ctx.state !== 'closed') {
+      ctx.close().catch(() => {});
+    }
+  }
+}
+
+function scheduleIdleClose(): void {
+  if (typeof window === 'undefined') return;
+  clearIdleCloseTimer();
+  idleCloseTimer = window.setTimeout(() => {
+    idleCloseTimer = null;
+    releaseUiAudioContext();
+  }, UI_AUDIO_IDLE_MS);
+}
 
 export function setUiSoundsEnabled(enabled: boolean): void {
   uiSoundsEnabled = enabled;
+  if (!enabled) {
+    releaseUiAudioContext();
+  }
 }
 
 export function isUiSoundsEnabled(): boolean {
@@ -21,7 +54,10 @@ export function isUiSoundsEnabled(): boolean {
 }
 
 function getUiAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
+  if (!uiSoundsEnabled || typeof window === 'undefined') return null;
+  if (uiAudioCtx && uiAudioCtx.state === 'closed') {
+    uiAudioCtx = null;
+  }
   if (!uiAudioCtx) {
     const AudioCtx =
       window.AudioContext ||
@@ -40,6 +76,7 @@ function getUiAudioContext(): AudioContext | null {
   if (uiAudioCtx.state === 'suspended') {
     uiAudioCtx.resume().catch(() => {});
   }
+  scheduleIdleClose();
   return uiAudioCtx;
 }
 

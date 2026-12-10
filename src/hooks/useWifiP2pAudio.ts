@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Track } from '../types/music';
 import { getOfflineTrackBlob } from '../utils/offlineScanner';
 
@@ -188,6 +188,58 @@ export function useWifiP2pAudio({ offlineTracks, sendSignal, sendTunnel }: UseWi
       }
     >
   >(new Map());
+
+  const cacheBlobUrl = useCallback((cacheKey: string, url: string) => {
+    const cache = blobCacheRef.current;
+    const prev = cache.get(cacheKey);
+    if (prev && prev !== url && prev.startsWith('blob:')) {
+      URL.revokeObjectURL(prev);
+    }
+    cache.delete(cacheKey);
+    cache.set(cacheKey, url);
+    while (cache.size > 2) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestUrl = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldestUrl && oldestUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(oldestUrl);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const blobCache = blobCacheRef.current;
+    const senderSessions = senderSessionsRef.current;
+    const receiverPending = receiverPendingRef.current;
+    const tunnelReceivers = tunnelReceiversRef.current;
+    return () => {
+      blobCache.forEach((url) => {
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+      });
+      blobCache.clear();
+      senderSessions.forEach((s) => {
+        s.aborted = true;
+        try {
+          s.pc.close();
+        } catch {
+          // ignore
+        }
+      });
+      senderSessions.clear();
+      receiverPending.forEach((r) => {
+        r.settled = true;
+        try {
+          r.pc.close();
+        } catch {
+          // ignore
+        }
+      });
+      receiverPending.clear();
+      tunnelReceivers.forEach((t) => window.clearTimeout(t.timer));
+      tunnelReceivers.clear();
+    };
+  }, []);
 
   const abortTunnelTransfer = useCallback((transferId: string, errMsg: string) => {
     const rec = tunnelReceiversRef.current.get(transferId);
@@ -681,14 +733,14 @@ export function useWifiP2pAudio({ offlineTracks, sendSignal, sendTunnel }: UseWi
       // Tier 2: Hardened WebRTC P2P DataChannel
       try {
         const webrtcUrl = await requestViaWebRtc(hostClientId, track);
-        blobCacheRef.current.set(cacheKey, webrtcUrl);
+        cacheBlobUrl(cacheKey, webrtcUrl);
         return webrtcUrl;
       } catch {
         // Tier 3: Seamless ephemeral in-memory Wi-Fi room bridge fallback (no disk upload)
         try {
           setP2pMessage('Đang chuyển sang luồng Wi-Fi ổn định...');
           const tunnelUrl = await requestViaTunnel(hostClientId, track);
-          blobCacheRef.current.set(cacheKey, tunnelUrl);
+          cacheBlobUrl(cacheKey, tunnelUrl);
           return tunnelUrl;
         } catch (tunnelErr) {
           const msg =
@@ -701,7 +753,7 @@ export function useWifiP2pAudio({ offlineTracks, sendSignal, sendTunnel }: UseWi
         }
       }
     },
-    [requestViaTunnel, requestViaWebRtc]
+    [cacheBlobUrl, requestViaTunnel, requestViaWebRtc]
   );
 
   const resetP2pStatus = useCallback(() => {

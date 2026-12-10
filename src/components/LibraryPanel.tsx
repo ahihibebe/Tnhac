@@ -273,7 +273,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                   playUiSound('select');
                   onSelectTrackToPlay(track);
                 }}
-                className={`tnhac-list-row tnhac-row-press w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left ${
+                className={`tnhac-list-row w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left transition-colors ${
                   isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                 }`}
               >
@@ -359,7 +359,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                       playUiSound('select');
                       onSelectTrackToPlay(track);
                     }}
-                    className={`tnhac-list-row tnhac-row-press cursor-pointer ${
+                    className={`tnhac-list-row cursor-pointer transition-colors ${
                       isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                     }`}
                   >

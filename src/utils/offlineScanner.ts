@@ -395,6 +395,47 @@ function detectImageBlobWithOffset(bytes: Uint8Array): Blob | null {
   return null;
 }
 
+async function compressCoverBlobIfNeeded(blob: Blob): Promise<Blob> {
+  if (blob.size <= 48 * 1024 || typeof document === 'undefined') {
+    return blob;
+  }
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('cover decode failed'));
+      el.src = objUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return blob;
+    const maxDim = 320;
+    const ratio = Math.min(1, maxDim / Math.max(w, h));
+    const targetW = Math.max(1, Math.round(w * ratio));
+    const targetH = Math.max(1, Math.round(h * ratio));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return blob;
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const outBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78)
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+    if (outBlob && outBlob.size > 0 && outBlob.size < blob.size) {
+      return outBlob;
+    }
+    return blob;
+  } catch {
+    return blob;
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
 function readUint32BE(bytes: Uint8Array, offset: number): number {
   return (
     ((bytes[offset] << 24) |
@@ -750,6 +791,16 @@ async function extractBrowserMetadata(file: File): Promise<BrowserAudioMetadata>
         offset = payloadStart + size;
       }
     }
+    if (meta.coverBlob) {
+      const compressedCover = await compressCoverBlobIfNeeded(meta.coverBlob);
+      if (compressedCover !== meta.coverBlob) {
+        if (meta.coverUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(meta.coverUrl);
+        }
+        meta.coverBlob = compressedCover;
+        meta.coverUrl = URL.createObjectURL(compressedCover);
+      }
+    }
   } catch {
     return meta;
   }
@@ -1020,13 +1071,23 @@ export async function filesToOfflineTracks(
   }
 
   const tracks: Track[] = [];
-  const toPersist: Array<{ track: Track; audioBlob: Blob; coverBlob?: Blob }> = [];
+  let persistBuffer: Array<{ track: Track; audioBlob: Blob; coverBlob?: Blob }> = [];
   let pendingBatch: Track[] = [];
   let scanned = 0;
   let cursor = 0;
   let lastEmitAt = 0;
+  let persistChain: Promise<void> = Promise.resolve();
   const shouldProbeHtmlDuration = total <= 60;
-  const CONCURRENCY = Math.min(10, Math.max(2, total));
+  const CONCURRENCY = Math.min(2, Math.max(1, total));
+  const IDB_CHUNK = 15;
+
+  const enqueuePersistChunk = (force = false) => {
+    if (!force && persistBuffer.length < IDB_CHUNK) return;
+    if (persistBuffer.length === 0) return;
+    const chunk = persistBuffer;
+    persistBuffer = [];
+    persistChain = persistChain.then(() => saveOfflineTracksToIdb(chunk));
+  };
 
   const flushBatch = async (currentFileName?: string, force = false) => {
     const now = Date.now();
@@ -1102,11 +1163,12 @@ export async function filesToOfflineTracks(
 
     tracks.push(track);
     pendingBatch.push(track);
-    toPersist.push({
+    persistBuffer.push({
       track,
       audioBlob: file,
       coverBlob: meta.coverBlob,
     });
+    enqueuePersistChunk(false);
     scanned += 1;
     await flushBatch(file.name, false);
   };
@@ -1130,11 +1192,8 @@ export async function filesToOfflineTracks(
     addedTracks: [],
   });
 
-  // Save to IndexedDB in chunks so UI stays responsive on huge libraries
-  const IDB_CHUNK = 50;
-  for (let i = 0; i < toPersist.length; i += IDB_CHUNK) {
-    await saveOfflineTracksToIdb(toPersist.slice(i, i + IDB_CHUNK));
-  }
+  enqueuePersistChunk(true);
+  await persistChain;
 
   onProgress?.({
     phase: 'done',

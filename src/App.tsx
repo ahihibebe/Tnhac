@@ -40,7 +40,6 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
-import { FlyingNoteEffect, type FlyingNoteRequest } from './components/FlyingNoteEffect';
 import { KnittedPlayerWidget, MiniPlayerWaveform } from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
@@ -489,6 +488,8 @@ function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('player');
+  const activeTabRef = useRef<AppTab>(activeTab);
+  activeTabRef.current = activeTab;
   const [tracks, setTracks] = useState<Track[]>([]);
   const [offlineTracks, setOfflineTracks] = useState<Track[]>([]);
   const [remoteTracks, setRemoteTracks] = useState<Track[]>([]);
@@ -558,6 +559,8 @@ export default function App() {
 
   // Visualizer & EQ state
   const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars');
+  const visualizerModeRef = useRef<VisualizerMode>(visualizerMode);
+  visualizerModeRef.current = visualizerMode;
   const [eqPreset, setEqPreset] = useState<EqPresetId>('flat');
   const eqPresetRef = useRef<EqPresetId>(eqPreset);
   eqPresetRef.current = eqPreset;
@@ -630,13 +633,6 @@ export default function App() {
   const [playerDragY, setPlayerDragY] = useState(0);
   const [isPlayerDragging, setIsPlayerDragging] = useState(false);
 
-  // Flying Note -> Mini Player Spring & Waveform State
-  const [flyingNotes, setFlyingNotes] = useState<FlyingNoteRequest[]>([]);
-  const flyingNoteSeqRef = useRef(0);
-  const [miniArrivalSeq, setMiniArrivalSeq] = useState(0);
-  const [fallbackSpringActive, setFallbackSpringActive] = useState(false);
-  const [fallbackReadyWave, setFallbackReadyWave] = useState(false);
-
   // Settings & Cast Modal
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -655,6 +651,7 @@ export default function App() {
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const [analyserState, setAnalyserState] = useState<AnalyserNode | null>(null);
   const directBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const rehydratedAudioUrlRef = useRef<{ trackId: string; url: string } | null>(null);
   const suppressingSyncBroadcastRef = useRef(false);
   const useCorsFallbackRef = useRef(useCorsFallback);
   useCorsFallbackRef.current = useCorsFallback;
@@ -759,14 +756,26 @@ export default function App() {
     offlineTracksRef.current = offlineTracks;
   }, [offlineTracks]);
 
-  // Revoke offline blob URLs ONLY when the app itself unmounts (never when batch-adding tracks)
+  // Revoke blob URLs & close WebAudio ONLY when the app itself unmounts
   useEffect(() => {
+    const directCache = directBlobCacheRef.current;
     return () => {
       offlineTracksRef.current.forEach((t) => {
         if (t.localObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.localObjectUrl);
         if (t.fallbackObjectUrl?.startsWith('blob:')) URL.revokeObjectURL(t.fallbackObjectUrl);
         if (t.coverUrl?.startsWith('blob:')) URL.revokeObjectURL(t.coverUrl);
       });
+      if (rehydratedAudioUrlRef.current?.url.startsWith('blob:')) {
+        URL.revokeObjectURL(rehydratedAudioUrlRef.current.url);
+        rehydratedAudioUrlRef.current = null;
+      }
+      directCache.forEach((url) => {
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+      });
+      directCache.clear();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
     };
   }, []);
 
@@ -937,6 +946,12 @@ export default function App() {
         } else {
           resolvedCoverUrl = payload.coverUrl || undefined;
         }
+        if (
+          targetTrack.coverUrl?.startsWith('blob:') &&
+          targetTrack.coverUrl !== resolvedCoverUrl
+        ) {
+          URL.revokeObjectURL(targetTrack.coverUrl);
+        }
       }
 
       const nowIso = new Date().toISOString();
@@ -1104,6 +1119,16 @@ export default function App() {
     [currentTrack]
   );
 
+  const needsAudioGraph = useCallback(() => {
+    return (
+      eqPresetRef.current !== 'flat' ||
+      (activeTabRef.current === 'player' &&
+        (visualizerModeRef.current === 'bars' ||
+          visualizerModeRef.current === 'wave' ||
+          visualizerModeRef.current === 'disc'))
+    );
+  }, []);
+
   const ensureAudioGraph = useCallback(() => {
     const audioEl = audioRef.current;
     if (!audioEl || useCorsFallback) return;
@@ -1147,6 +1172,13 @@ export default function App() {
       audioCtxRef.current.resume().catch(() => {});
     }
   }, [useCorsFallback]);
+
+  useEffect(() => {
+    if (!isPlaying || useCorsFallback) return;
+    if (needsAudioGraph()) {
+      ensureAudioGraph();
+    }
+  }, [isPlaying, useCorsFallback, eqPreset, visualizerMode, activeTab, ensureAudioGraph, needsAudioGraph]);
 
   useEffect(() => {
     const gains = EQ_PRESETS[eqPreset].gains;
@@ -1316,9 +1348,40 @@ export default function App() {
     scheduleCloseVolumePopover(240);
   }, [applyNativeVolumeStatus, muted, scheduleCloseVolumePopover, volume]);
 
+  const registerRehydratedAudioUrl = useCallback((trackId: string, freshUrl: string) => {
+    const prev = rehydratedAudioUrlRef.current;
+    if (prev && prev.url !== freshUrl && prev.url.startsWith('blob:')) {
+      URL.revokeObjectURL(prev.url);
+    }
+    rehydratedAudioUrlRef.current = { trackId, url: freshUrl };
+    return freshUrl;
+  }, []);
+
+  const cacheDirectAudioBlobUrl = useCallback((trackId: string, blobUrl: string) => {
+    const cache = directBlobCacheRef.current;
+    const existing = cache.get(trackId);
+    if (existing && existing !== blobUrl && existing.startsWith('blob:')) {
+      URL.revokeObjectURL(existing);
+    }
+    cache.delete(trackId);
+    cache.set(trackId, blobUrl);
+    while (cache.size > 2) {
+      const oldestKey = cache.keys().next().value;
+      if (!oldestKey) break;
+      const oldestUrl = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldestUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(oldestUrl);
+      }
+    }
+  }, []);
+
   const getTrackAudioUrl = useCallback((track: Track): string => {
     if (track.remoteStreamUrl) return track.remoteStreamUrl;
     if (track.source === 'offline') {
+      if (rehydratedAudioUrlRef.current?.trackId === track.id) {
+        return rehydratedAudioUrlRef.current.url;
+      }
       return track.localObjectUrl || track.fallbackObjectUrl || track.lanStreamUrl || '';
     }
     const cachedDirect = directBlobCacheRef.current.get(track.id);
@@ -1334,15 +1397,12 @@ export default function App() {
         const blob = await getOfflineTrackBlob(track);
         if (blob) {
           const freshUrl = URL.createObjectURL(blob);
-          setOfflineTracks((prev) =>
-            prev.map((t) => (t.id === track.id ? { ...t, localObjectUrl: freshUrl } : t))
-          );
-          return freshUrl;
+          return registerRehydratedAudioUrl(track.id, freshUrl);
         }
       }
       return '';
     },
-    [getTrackAudioUrl]
+    [getTrackAudioUrl, registerRehydratedAudioUrl]
   );
 
   // Multi-Device Sync & Wi-Fi P2P Audio Hooks
@@ -1571,11 +1631,9 @@ export default function App() {
         try {
           const blob = await getOfflineTrackBlob(targetTrack);
           if (blob) {
-            const freshUrl = URL.createObjectURL(blob);
-            setOfflineTracks((prev) =>
-              prev.map((t) =>
-                t.id === targetTrack.id ? { ...t, localObjectUrl: freshUrl } : t
-              )
+            const freshUrl = registerRehydratedAudioUrl(
+              targetTrack.id,
+              URL.createObjectURL(blob)
             );
             if (!isPlainElement && (await playOnPlainFallback(freshUrl))) {
               return;
@@ -1607,7 +1665,7 @@ export default function App() {
         if (directCreds && !directBlobCacheRef.current.has(targetTrack.id)) {
           try {
             const blobUrl = await directB2FetchAudioBlobUrl(directCreds, targetTrack);
-            directBlobCacheRef.current.set(targetTrack.id, blobUrl);
+            cacheDirectAudioBlobUrl(targetTrack.id, blobUrl);
             failedEl.dataset.trackId = targetTrack.id;
             failedEl.src = blobUrl;
             await failedEl.play();
@@ -1760,7 +1818,9 @@ export default function App() {
       const audioEl = audioRef.current;
       if (!audioEl) return;
 
-      ensureAudioGraph();
+      if (needsAudioGraph() || audioCtxRef.current) {
+        ensureAudioGraph();
+      }
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         await Promise.race([
           audioCtxRef.current.resume().catch(() => {}),
@@ -1818,7 +1878,16 @@ export default function App() {
         diagnoseFailureRef.current(audioEl, false, track);
       }
     },
-    [chromecast, ensureAudioGraph, muted, recordTrackPlay, resolvePlayableStreamUrl, sync, volume]
+    [
+      chromecast,
+      ensureAudioGraph,
+      muted,
+      needsAudioGraph,
+      recordTrackPlay,
+      resolvePlayableStreamUrl,
+      sync,
+      volume,
+    ]
   );
 
   useEffect(() => {
@@ -1871,7 +1940,9 @@ export default function App() {
       const streamUrl = await resolvePlayableStreamUrl(targetTrack);
 
       if (!useCorsFallbackRef.current) {
-        ensureAudioGraph();
+        if (needsAudioGraph() || audioCtxRef.current) {
+          ensureAudioGraph();
+        }
         if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
           await Promise.race([
             audioCtxRef.current.resume().catch(() => {}),
@@ -1962,6 +2033,7 @@ export default function App() {
     getActiveAudioEl,
     isPlaying,
     muted,
+    needsAudioGraph,
     playTrack,
     resolvePlayableStreamUrl,
     sync,
@@ -2195,39 +2267,35 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(rawCover);
-        const blob = await res.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        try {
-          const img = new window.Image();
-          await new Promise<void>((resolve, reject) => {
-            img.onload = () => resolve();
-            img.onerror = () => reject(new Error('cover load failed'));
-            img.src = objectUrl;
-          });
-          if (cancelled) return;
-          const size = 192;
-          const canvas = document.createElement('canvas');
-          canvas.width = size;
-          canvas.height = size;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return;
-          const sw = img.naturalWidth || img.width || size;
-          const sh = img.naturalHeight || img.height || size;
-          const crop = Math.min(sw, sh);
-          const sx = Math.max(0, (sw - crop) / 2);
-          const sy = Math.max(0, (sh - crop) / 2);
-          ctx.drawImage(img, sx, sy, crop, crop, 0, 0, size, size);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
-          widgetCoverDataCacheRef.current.set(cacheKey, dataUrl);
-          if (widgetCoverDataCacheRef.current.size > 24) {
-            const oldestKey = widgetCoverDataCacheRef.current.keys().next().value;
-            if (oldestKey) widgetCoverDataCacheRef.current.delete(oldestKey);
-          }
-          setWidgetCoverSeq((s) => s + 1);
-        } finally {
-          URL.revokeObjectURL(objectUrl);
+        const img = new window.Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('cover load failed'));
+          img.src = rawCover;
+        });
+        if (cancelled) return;
+        const size = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const sw = img.naturalWidth || img.width || size;
+        const sh = img.naturalHeight || img.height || size;
+        const crop = Math.min(sw, sh);
+        const sx = Math.max(0, (sw - crop) / 2);
+        const sy = Math.max(0, (sh - crop) / 2);
+        ctx.drawImage(img, sx, sy, crop, crop, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        canvas.width = 0;
+        canvas.height = 0;
+        widgetCoverDataCacheRef.current.set(cacheKey, dataUrl);
+        while (widgetCoverDataCacheRef.current.size > 6) {
+          const oldestKey = widgetCoverDataCacheRef.current.keys().next().value;
+          if (!oldestKey) break;
+          widgetCoverDataCacheRef.current.delete(oldestKey);
         }
+        setWidgetCoverSeq((s) => s + 1);
       } catch {
         // Ignore non-image or revoked blob URLs
       }
@@ -2331,15 +2399,17 @@ export default function App() {
   ]);
 
   const parsedWidgetLyrics = useMemo(
-    () => parseLyrics(currentTrack?.lyrics),
+    () => (isCapacitorNative() ? parseLyrics(currentTrack?.lyrics) : []),
     [currentTrack?.lyrics]
   );
 
   const widgetKaraokeTokensByLine = useMemo(
     () =>
-      parsedWidgetLyrics.map((line, idx) =>
-        buildLineKaraokeTokens(line, idx, parsedWidgetLyrics, duration)
-      ),
+      isCapacitorNative()
+        ? parsedWidgetLyrics.map((line, idx) =>
+            buildLineKaraokeTokens(line, idx, parsedWidgetLyrics, duration)
+          )
+        : [],
     [parsedWidgetLyrics, duration]
   );
 
@@ -2963,33 +3033,41 @@ export default function App() {
     setUiSoundsEnabled(appearance.buttonSoundsEnabled !== false);
   }, [appearance.buttonSoundsEnabled]);
 
+  const hasWallpaper = Boolean(appearance.wallpaperUrl);
+
   const surfaceStyle: CSSProperties = useMemo(() => {
     const rawRatio = Math.max(0.35, Math.min(1, appearance.surfaceOpacity / 100));
     const glassAlpha = glass3dEnabled
       ? Math.max(0.22, Math.min(0.92, rawRatio * 0.74))
       : rawRatio;
-    const blurPx = glass3dEnabled
-      ? Math.max(10, Math.min(24, appearance.blurAmount || 18))
-      : Math.max(0, Math.min(24, appearance.blurAmount));
+    const blurPx =
+      !hasWallpaper || appearance.blurAmount <= 0
+        ? 0
+        : glass3dEnabled
+          ? Math.max(10, Math.min(24, appearance.blurAmount || 18))
+          : Math.max(0, Math.min(24, appearance.blurAmount));
     return {
       '--tnhac-surface-alpha': glassAlpha.toFixed(3),
       '--tnhac-blur': `${blurPx}px`,
     } as CSSProperties;
-  }, [appearance.surfaceOpacity, appearance.blurAmount, glass3dEnabled]);
+  }, [appearance.surfaceOpacity, appearance.blurAmount, glass3dEnabled, hasWallpaper]);
 
   const barSurfaceStyle: CSSProperties = useMemo(() => {
     const rawRatio = Math.max(0, Math.min(1, (appearance.barOpacity ?? 92) / 100));
     const glassAlpha = glass3dEnabled
       ? Math.max(0.12, Math.min(0.92, rawRatio * 0.78))
       : rawRatio;
-    const blurPx = glass3dEnabled
-      ? Math.max(10, Math.min(24, appearance.blurAmount || 18))
-      : Math.max(0, Math.min(24, appearance.blurAmount));
+    const blurPx =
+      !hasWallpaper || appearance.blurAmount <= 0
+        ? 0
+        : glass3dEnabled
+          ? Math.max(10, Math.min(24, appearance.blurAmount || 18))
+          : Math.max(0, Math.min(24, appearance.blurAmount));
     return {
       '--tnhac-bar-alpha': glassAlpha.toFixed(3),
       '--tnhac-blur': `${blurPx}px`,
     } as CSSProperties;
-  }, [appearance.barOpacity, appearance.blurAmount, glass3dEnabled]);
+  }, [appearance.barOpacity, appearance.blurAmount, glass3dEnabled, hasWallpaper]);
 
   const headerTickerLines = useMemo<string[]>(() => {
     if (chromecast.activeDevice?.name) {
@@ -3040,33 +3118,8 @@ export default function App() {
     [filteredLibraryTracks, playTrack]
   );
 
-  const handleFlyingNoteArrive = useCallback(() => {
-    setMiniArrivalSeq((prev) => prev + 1);
-  }, []);
-
-  const handleFlyingNoteComplete = useCallback((flightId: number) => {
-    setFlyingNotes((prev) => prev.filter((item) => item.id !== flightId));
-  }, []);
-
-  useEffect(() => {
-    if (miniArrivalSeq <= 0 || appearance.knittedWidgetEnabled !== false) return;
-    setFallbackSpringActive(false);
-    setFallbackReadyWave(true);
-    let springTimer = 0;
-    const rafId = window.requestAnimationFrame(() => {
-      setFallbackSpringActive(true);
-      springTimer = window.setTimeout(() => setFallbackSpringActive(false), 600);
-    });
-    const waveTimer = window.setTimeout(() => setFallbackReadyWave(false), 2400);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      if (springTimer) window.clearTimeout(springTimer);
-      window.clearTimeout(waveTimer);
-    };
-  }, [miniArrivalSeq, appearance.knittedWidgetEnabled]);
-
   const handleSelectOfflineTrackToPlay = useCallback(
-    (track: Track, sourceCoverRect?: DOMRect | null, coverSrc?: string, folderName?: string) => {
+    (track: Track, _sourceCoverRect?: DOMRect | null, _coverSrc?: string, folderName?: string) => {
       const cleanFolder = folderName?.trim() || '';
       if (cleanFolder) {
         setPlaybackScope('folder');
@@ -3077,29 +3130,6 @@ export default function App() {
       }
       playTrack(track);
       setSettingsOpen(false);
-
-      const reducedMotion =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-      if (reducedMotion || !sourceCoverRect || sourceCoverRect.width <= 0) {
-        setMiniArrivalSeq((prev) => prev + 1);
-        return;
-      }
-
-      const nextId = (flyingNoteSeqRef.current += 1);
-      setFlyingNotes((prev) => [
-        ...prev,
-        {
-          id: nextId,
-          startLeft: sourceCoverRect.left,
-          startTop: sourceCoverRect.top,
-          startWidth: sourceCoverRect.width,
-          startHeight: sourceCoverRect.height,
-          coverSrc,
-        },
-      ]);
     },
     [playTrack]
   );
@@ -3127,6 +3157,7 @@ export default function App() {
   return (
     <div
       data-glass-3d={glass3dEnabled ? 'on' : 'off'}
+      data-has-wallpaper={hasWallpaper ? 'on' : 'off'}
       style={{
         ...surfaceStyle,
         ...barSurfaceStyle,
@@ -3146,7 +3177,6 @@ export default function App() {
                 ? {
                     filter: `blur(${Math.min(18, appearance.blurAmount)}px)`,
                     transform: 'translate3d(0, 0, 0) scale(1.06)',
-                    willChange: 'transform',
                   }
                 : undefined
             }
@@ -3630,6 +3660,7 @@ export default function App() {
                 <div className="flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
                   <TTPodVisualizer
                     analyser={analyserState}
+                    active={activeTab === 'player'}
                     isPlaying={isPlaying && activeTab === 'player'}
                     mode={visualizerMode}
                     track={currentTrack}
@@ -4073,7 +4104,6 @@ export default function App() {
               isPlaying={isPlaying}
               currentTime={currentTime}
               duration={duration}
-              arrivalSeq={miniArrivalSeq}
               dockedInline={activeTab === 'offline'}
               onTogglePlay={togglePlayPause}
               onPrev={handlePrev}
@@ -4085,9 +4115,7 @@ export default function App() {
               style={barSurfaceStyle}
               className={`shrink-0 w-full ${
                 activeTab === 'offline' ? 'relative' : 'sticky bottom-14 sm:bottom-0'
-              } z-30 tnhac-glass-3d-docked-bar ${
-                fallbackSpringActive ? 'animate-tnhac-mini-spring' : ''
-              }`}
+              } z-30 tnhac-glass-3d-docked-bar`}
             >
               <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
                 <button
@@ -4096,11 +4124,11 @@ export default function App() {
                     playUiSound('tap');
                     setActiveTab('player');
                   }}
-                  className="tnhac-btn-press flex items-center gap-3 min-w-0 text-left rounded-xl"
+                  className="flex items-center gap-3 min-w-0 text-left rounded-xl"
                 >
                   <div
                     data-mini-player-cover="true"
-                    className="relative w-10 h-10 rounded-lg border border-white/75 shrink-0 bg-white/60 overflow-visible"
+                    className="relative w-10 h-10 rounded-lg border border-white/75 shrink-0 bg-white/60 overflow-hidden"
                   >
                     <TrackCoverImage
                       track={currentTrack}
@@ -4108,22 +4136,13 @@ export default function App() {
                       alt={currentTrack.title}
                       className="w-full h-full object-cover rounded-lg"
                     />
-                    {fallbackSpringActive && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute -inset-1 rounded-xl bg-sky-400/55 ring-2 ring-sky-300 animate-tnhac-cover-absorb"
-                      />
-                    )}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <p className="text-sm font-semibold text-slate-900 truncate">
                         {currentTrack.title}
                       </p>
-                      <MiniPlayerWaveform
-                        active={isPlaying || fallbackReadyWave}
-                        className="ml-0.5"
-                      />
+                      <MiniPlayerWaveform active={isPlaying} className="ml-0.5" />
                     </div>
                     <p className="text-xs text-slate-500 truncate">
                       {!currentTrack.artist?.trim() ||
@@ -4147,7 +4166,7 @@ export default function App() {
                       handlePrev();
                     }}
                     aria-label="Bài trước"
-                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
+                    className="p-2 rounded-xl text-slate-700 hover:text-slate-950 transition-colors"
                   >
                     <SkipBack className="w-4 h-4" />
                   </button>
@@ -4158,7 +4177,7 @@ export default function App() {
                       togglePlayPause();
                     }}
                     aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                    className="tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shadow-sm"
+                    className="w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 transition-colors flex items-center justify-center shadow-sm"
                   >
                     {isPlaying ? (
                       <Pause className="w-4 h-4" />
@@ -4173,7 +4192,7 @@ export default function App() {
                       handleNext();
                     }}
                     aria-label="Bài tiếp theo"
-                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
+                    className="p-2 rounded-xl text-slate-700 hover:text-slate-950 transition-colors"
                   >
                     <SkipForward className="w-4 h-4" />
                   </button>
@@ -4344,13 +4363,6 @@ export default function App() {
           />
         </Suspense>
       )}
-
-      {/* Morphing Track Cover -> Glowing Music Note Bezier Flight Overlay */}
-      <FlyingNoteEffect
-        flights={flyingNotes}
-        onArrive={handleFlyingNoteArrive}
-        onComplete={handleFlyingNoteComplete}
-      />
     </div>
   );
 }

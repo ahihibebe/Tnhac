@@ -126,8 +126,8 @@ export const MarqueeText = memo(function MarqueeText({
         <span
           key={`${lineIndex}-${activeText}`}
           onAnimationEnd={() => setLineIndex((prev) => (prev + 1) % normalizedLines.length)}
-          className={`inline-block whitespace-nowrap pl-[100%] will-change-transform ${
-            inView ? 'animate-tnhac-ticker-sweep' : ''
+          className={`inline-block whitespace-nowrap pl-[100%] ${
+            inView ? 'will-change-transform animate-tnhac-ticker-sweep' : ''
           }`}
           style={{ animationDuration: `${durationSec}s` }}
         >
@@ -165,8 +165,8 @@ export const MarqueeText = memo(function MarqueeText({
       }}
     >
       <div
-        className={`inline-flex items-center whitespace-nowrap will-change-transform ${
-          inView ? 'animate-tnhac-marquee' : ''
+        className={`inline-flex items-center whitespace-nowrap ${
+          inView ? 'will-change-transform animate-tnhac-marquee' : ''
         }`}
         style={{ animationDuration: `${durationSec}s` }}
       >

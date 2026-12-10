@@ -52,7 +52,6 @@ export interface KnittedPlayerWidgetProps {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
-  arrivalSeq?: number;
   dockedInline?: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -215,7 +214,6 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
   isPlaying,
   currentTime,
   duration,
-  arrivalSeq = 0,
   dockedInline = false,
   onTogglePlay,
   onPrev,
@@ -223,26 +221,6 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
   onOpenPlayer,
   onCycleSize,
 }: KnittedPlayerWidgetProps) {
-  const [springActive, setSpringActive] = useState(false);
-  const [readyWave, setReadyWave] = useState(false);
-
-  useEffect(() => {
-    if (variant !== 'bar' || arrivalSeq <= 0) return;
-    setSpringActive(false);
-    setReadyWave(true);
-    let springTimer = 0;
-    const rafId = window.requestAnimationFrame(() => {
-      setSpringActive(true);
-      springTimer = window.setTimeout(() => setSpringActive(false), 600);
-    });
-    const waveTimer = window.setTimeout(() => setReadyWave(false), 2400);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      if (springTimer) window.clearTimeout(springTimer);
-      window.clearTimeout(waveTimer);
-    };
-  }, [arrivalSeq, variant]);
-
   const resolvedWidth = resolveWidgetWidth(appearance);
   const glassAlpha =
     variant === 'bar' ? resolveMiniBarGlassAlpha(appearance) : resolveWidgetGlassAlpha(appearance);
@@ -260,15 +238,13 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
   } as CSSProperties;
 
   if (variant === 'bar') {
-    const waveActive = isPlaying || readyWave;
+    const waveActive = isPlaying;
     return (
       <div
         style={glassStyle}
         className={`shrink-0 w-full ${
           dockedInline ? 'relative' : 'sticky bottom-14 sm:bottom-0'
-        } z-30 tnhac-glass-3d-docked-bar ${
-          springActive ? 'animate-tnhac-mini-spring' : ''
-        }`}
+        } z-30 tnhac-glass-3d-docked-bar`}
       >
         <div className="h-[3px] w-full bg-white/30 overflow-hidden">
           <div
@@ -283,23 +259,17 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               playUiSound('tap');
               onOpenPlayer?.();
             }}
-            className="tnhac-btn-press flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl"
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl"
           >
             <div
               data-mini-player-cover="true"
-              className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl p-0.5 bg-white/40 border border-white/80 shrink-0 overflow-visible shadow-xs"
+              className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl p-0.5 bg-white/40 border border-white/80 shrink-0 overflow-hidden shadow-xs"
             >
               <WidgetArtwork
                 track={track}
                 alt={titleText}
                 className="w-full h-full object-cover rounded-[12px]"
               />
-              {springActive && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -inset-1 rounded-2xl bg-sky-400/55 ring-2 ring-sky-300 animate-tnhac-cover-absorb"
-                />
-              )}
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -336,7 +306,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                 onPrev();
               }}
               aria-label="Bài trước"
-              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
+              className="w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 transition-colors shadow-xs flex items-center justify-center"
             >
               <SkipBack className="w-4 h-4" />
             </button>
@@ -347,7 +317,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                 onTogglePlay();
               }}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-              className="tnhac-btn-play-press w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
+              className="w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 transition-colors shadow-xs flex items-center justify-center"
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
             </button>
@@ -358,7 +328,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                 onNext();
               }}
               aria-label="Bài tiếp theo"
-              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
+              className="w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 transition-colors shadow-xs flex items-center justify-center"
             >
               <SkipForward className="w-4 h-4" />
             </button>
