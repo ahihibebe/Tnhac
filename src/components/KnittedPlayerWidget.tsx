@@ -4,6 +4,7 @@ import tnhacKnittedIcon from '../assets/images/tnhac_knitted_icon_1796478106560.
 import type { AppearanceSettings, Track } from '../types/music';
 import { resolveApiUrl } from '../utils/api';
 import { formatTime } from '../utils/format';
+import { playUiSound } from '../utils/uiSounds';
 import { MarqueeText } from './MarqueeText';
 
 export type WidgetSizePreset = 'compact' | 'medium' | 'large';
@@ -52,6 +53,7 @@ export interface KnittedPlayerWidgetProps {
   currentTime: number;
   duration: number;
   arrivalSeq?: number;
+  dockedInline?: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -213,6 +215,7 @@ export function KnittedPlayerWidget({
   currentTime,
   duration,
   arrivalSeq = 0,
+  dockedInline = false,
   onTogglePlay,
   onPrev,
   onNext,
@@ -260,11 +263,13 @@ export function KnittedPlayerWidget({
     return (
       <div
         style={glassStyle}
-        className={`sticky bottom-14 sm:bottom-0 z-30 tnhac-glass-3d-shell rounded-t-2xl ${
+        className={`shrink-0 w-full ${
+          dockedInline ? 'relative' : 'sticky bottom-14 sm:bottom-0'
+        } z-30 tnhac-glass-3d-docked-bar ${
           springActive ? 'animate-tnhac-mini-spring' : ''
         }`}
       >
-        <div className="h-[3px] w-full bg-white/30 overflow-hidden rounded-t-2xl">
+        <div className="h-[3px] w-full bg-white/30 overflow-hidden">
           <div
             className="h-full bg-sky-600/90 transition-[width] duration-200"
             style={{ width: `${progressPct}%` }}
@@ -273,8 +278,11 @@ export function KnittedPlayerWidget({
         <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5">
           <button
             type="button"
-            onClick={onOpenPlayer}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+            onClick={() => {
+              playUiSound('tap');
+              onOpenPlayer?.();
+            }}
+            className="tnhac-btn-press flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl"
           >
             <div
               data-mini-player-cover="true"
@@ -322,25 +330,34 @@ export function KnittedPlayerWidget({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onPrev}
+              onClick={() => {
+                playUiSound('prev');
+                onPrev();
+              }}
               aria-label="Bài trước"
-              className="w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center transition-colors"
+              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
             >
               <SkipBack className="w-4 h-4" />
             </button>
             <button
               type="button"
-              onClick={onTogglePlay}
+              onClick={() => {
+                playUiSound(isPlaying ? 'pause' : 'play');
+                onTogglePlay();
+              }}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-              className="w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center transition-colors"
+              className="tnhac-btn-play-press w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
             </button>
             <button
               type="button"
-              onClick={onNext}
+              onClick={() => {
+                playUiSound('next');
+                onNext();
+              }}
               aria-label="Bài tiếp theo"
-              className="w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center transition-colors"
+              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
             >
               <SkipForward className="w-4 h-4" />
             </button>
@@ -396,10 +413,13 @@ export function KnittedPlayerWidget({
           {onCycleSize && (
             <button
               type="button"
-              onClick={onCycleSize}
+              onClick={() => {
+                playUiSound('tap');
+                onCycleSize();
+              }}
               aria-label={isCompact ? 'Phóng to widget' : 'Thu gọn widget'}
               title={isCompact ? 'Đổi kích thước widget' : 'Thu gọn widget'}
-              className="w-6 h-6 rounded-lg text-slate-700 hover:bg-white/60 flex items-center justify-center transition-colors shrink-0"
+              className="tnhac-btn-press w-6 h-6 rounded-lg text-slate-700 hover:bg-white/60 flex items-center justify-center transition-colors shrink-0"
             >
               {isCompact ? (
                 <Maximize2 className="w-3 h-3" />
@@ -413,8 +433,11 @@ export function KnittedPlayerWidget({
         <div className={`flex items-center ${isCompact ? 'gap-2' : 'gap-2.5'}`}>
           <button
             type="button"
-            onClick={onOpenPlayer}
-            className={`${
+            onClick={() => {
+              playUiSound('tap');
+              onOpenPlayer?.();
+            }}
+            className={`tnhac-btn-press ${
               isCompact ? 'w-10 h-10 rounded-xl' : 'w-12 h-12 rounded-2xl'
             } p-0.5 bg-white/45 border border-white/85 shrink-0 overflow-hidden shadow-sm`}
             title="Mở trình phát"
@@ -460,21 +483,27 @@ export function KnittedPlayerWidget({
         <div className={`flex items-center justify-center ${isCompact ? 'gap-2' : 'gap-3'}`}>
           <button
             type="button"
-            onClick={onPrev}
+            onClick={() => {
+              playUiSound('prev');
+              onPrev();
+            }}
             aria-label="Bài trước"
-            className={`${
+            className={`tnhac-btn-press ${
               isCompact ? 'w-8 h-8' : 'w-9 h-9'
-            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 active:scale-95 flex items-center justify-center shadow-xs transition-all`}
+            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`}
           >
             <SkipBack className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
           </button>
           <button
             type="button"
-            onClick={onTogglePlay}
+            onClick={() => {
+              playUiSound(isPlaying ? 'pause' : 'play');
+              onTogglePlay();
+            }}
             aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-            className={`${
+            className={`tnhac-btn-play-press ${
               isCompact ? 'w-9 h-9' : 'w-10 h-10'
-            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 active:scale-95 flex items-center justify-center shadow-xs transition-all`}
+            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`}
           >
             {isPlaying ? (
               <Pause className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
@@ -484,11 +513,14 @@ export function KnittedPlayerWidget({
           </button>
           <button
             type="button"
-            onClick={onNext}
+            onClick={() => {
+              playUiSound('next');
+              onNext();
+            }}
             aria-label="Bài tiếp theo"
-            className={`${
+            className={`tnhac-btn-press ${
               isCompact ? 'w-8 h-8' : 'w-9 h-9'
-            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 active:scale-95 flex items-center justify-center shadow-xs transition-all`}
+            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`}
           >
             <SkipForward className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
           </button>

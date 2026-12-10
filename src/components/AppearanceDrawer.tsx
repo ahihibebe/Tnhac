@@ -35,8 +35,9 @@ import {
   WIDGET_SIZE_WIDTHS,
   type WidgetSizePreset,
 } from './KnittedPlayerWidget';
-import { SEEKBAR_MARIO_OPTIONS, SeekbarRunnerIcon } from './MarioSeekbar';
+import { SeekbarRunnerIcon, SEEKBAR_MARIO_OPTIONS } from './MarioSeekbar';
 import { BUILTIN_DEFAULT_COVER, getDefaultCoverStyle } from './TrackCoverImage';
+import { playUiSound, setUiSoundsEnabled } from '../utils/uiSounds';
 
 interface AppearanceDrawerProps {
   open: boolean;
@@ -605,21 +606,21 @@ export function AppearanceDrawer({
       onClick={onClose}
     >
       <aside
-        className="w-full max-w-md bg-white h-full border-l border-slate-200 shadow-xl flex flex-col"
+        className="w-full max-w-md tnhac-glass-3d-modal h-full flex flex-col"
         onClick={(e) => e.stopPropagation()}
         aria-label="Cài đặt TNhac"
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/50">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Cài đặt TNhac</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ảnh nền, Ảnh cover, Tiện ích, Quản trị &amp; Info
+              Ảnh nền, Ảnh cover, Hiệu ứng, Quản trị &amp; Info
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/50 transition-colors"
             aria-label="Đóng bảng cài đặt"
           >
             <X className="w-5 h-5" />
@@ -628,7 +629,7 @@ export function AppearanceDrawer({
 
         {/* Sub-tabs inside Cài đặt */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-5 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"
               onClick={() => setDrawerTab('wallpaper')}
@@ -663,7 +664,7 @@ export function AppearanceDrawer({
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>Tiện ích</span>
+              <span>Hiệu ứng</span>
             </button>
             <button
               type="button"
@@ -898,8 +899,81 @@ export function AppearanceDrawer({
             </>
           ) : drawerTab === 'utilities' ? (
             <>
+              {/* 3D Clear Glass & Button Sound Effects Toggles */}
+              <section className="space-y-2.5">
+                <div className="rounded-xl tnhac-glass-3d-sub px-3.5 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900">
+                      Hiệu ứng kính trong 3D
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Bật viền kính nổi 3D trong suốt cho toàn bộ giao diện
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.glass3dEnabled !== false}
+                    aria-label="Bật tắt hiệu ứng kính trong 3D"
+                    onClick={() => {
+                      playUiSound('toggle');
+                      onChange({
+                        ...settings,
+                        glass3dEnabled: settings.glass3dEnabled === false,
+                      });
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      settings.glass3dEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.glass3dEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="rounded-xl tnhac-glass-3d-sub px-3.5 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900">
+                      Âm thanh bấm nút
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Phát tiếng chạm nhẹ khi bấm nút điều khiển và chọn bài hát
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.buttonSoundsEnabled !== false}
+                    aria-label="Bật tắt âm thanh bấm nút"
+                    onClick={() => {
+                      const nextEnabled = settings.buttonSoundsEnabled === false;
+                      setUiSoundsEnabled(nextEnabled);
+                      if (nextEnabled) {
+                        playUiSound('toggle');
+                      }
+                      onChange({
+                        ...settings,
+                        buttonSoundsEnabled: nextEnabled,
+                      });
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      settings.buttonSoundsEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.buttonSoundsEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </section>
+
               {/* 3D Transparent Glass Widget Preview, Resizer & Controls */}
-              <section className="space-y-3.5">
+              <section className="space-y-3.5 pt-4 border-t border-slate-100">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <KnittedYarnBallIcon className="w-5 h-5 shrink-0" />
@@ -935,7 +1009,7 @@ export function AppearanceDrawer({
                           }
                         : undefined
                     }
-                    className={`relative rounded-2xl border border-slate-200/80 p-4 flex items-center justify-center overflow-hidden min-h-[178px] ${
+                    className={`tnhac-widget-preview-3d relative rounded-2xl border border-slate-200/80 p-4 flex items-center justify-center overflow-hidden min-h-[178px] ${
                       settings.wallpaperUrl ? '' : 'tnhac-glass-preview-stage'
                     }`}
                   >

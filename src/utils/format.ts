@@ -206,3 +206,88 @@ export function parseLyrics(raw?: string): LyricLine[] {
     return a.time - b.time;
   });
 }
+
+export interface KaraokeWordToken {
+  word: string;
+  startTime: number;
+  endTime: number;
+}
+
+export function buildLineKaraokeTokens(
+  line: LyricLine,
+  idx: number,
+  lines: LyricLine[],
+  durationSec: number
+): KaraokeWordToken[] {
+  const lineStart = line.time;
+  if (lineStart === null) return [];
+
+  let nextLineTime = durationSec > lineStart + 0.5 ? durationSec : lineStart + 4.5;
+  for (let j = idx + 1; j < lines.length; j += 1) {
+    if (lines[j].time !== null) {
+      nextLineTime = Math.max(lineStart + 0.4, lines[j].time as number);
+      break;
+    }
+  }
+
+  // Enhanced word-level LRC (<mm:ss.xx>) timing when available
+  if (line.words && line.words.length > 0) {
+    const out: KaraokeWordToken[] = [];
+    for (let wIdx = 0; wIdx < line.words.length; wIdx += 1) {
+      const seg = line.words[wIdx];
+      const segStart = seg.time ?? lineStart;
+      const nextSeg = line.words[wIdx + 1];
+      const segEnd = Math.max(
+        segStart + 0.12,
+        nextSeg?.time !== null && nextSeg?.time !== undefined ? nextSeg.time : nextLineTime
+      );
+      const subWords = seg.text.trim().split(/\s+/).filter(Boolean);
+      if (subWords.length === 0) continue;
+      if (subWords.length === 1) {
+        out.push({ word: subWords[0], startTime: segStart, endTime: segEnd });
+      } else {
+        const totalChars = subWords.reduce((s, w) => s + Math.max(1, w.length), 0);
+        let acc = 0;
+        for (const sw of subWords) {
+          const weight = Math.max(1, sw.length);
+          const sTime = segStart + (acc / totalChars) * (segEnd - segStart);
+          acc += weight;
+          const eTime = segStart + (acc / totalChars) * (segEnd - segStart);
+          out.push({ word: sw, startTime: sTime, endTime: eTime });
+        }
+      }
+    }
+    if (out.length > 0) return out;
+  }
+
+  const words = line.text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const weights = words.map((w) => Math.max(1, w.length) + 0.6);
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  const rawSpan = Math.max(0.6, nextLineTime - lineStart);
+  const singSpan =
+    rawSpan <= 7
+      ? rawSpan * 0.94
+      : Math.min(rawSpan * 0.92, Math.max(2.4, totalWeight * 0.14));
+
+  let cumWeight = 0;
+  return words.map((word, wIdx) => {
+    const weight = weights[wIdx];
+    const startTime = lineStart + (cumWeight / totalWeight) * singSpan;
+    cumWeight += weight;
+    const endTime = lineStart + (cumWeight / totalWeight) * singSpan;
+    return { word, startTime, endTime };
+  });
+}
+
+export function resolveTrackFolderName(track: Pick<Track, 'folderName' | 'album'>): string {
+  const scanned = (track.folderName || '').trim();
+  if (scanned) return scanned;
+  const album = (track.album || '').trim();
+  if (album && !/^(<unknown>|unknown|unknown album|nghệ sĩ chưa xác định)$/i.test(album)) {
+    return album;
+  }
+  return 'Thư mục khác';
+}
+

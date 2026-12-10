@@ -5,6 +5,7 @@ export interface Track {
   title: string;
   artist: string;
   album: string;
+  folderName?: string;
   duration: number; // seconds, 0 if unknown until loaded
   format: string; // e.g., MP3, FLAC, WAV
   fileName: string; // original or B2 object key
@@ -66,7 +67,7 @@ export type FormatFilter =
   | '320'
   | '128';
 
-export type OfflineSortBy = 'recent' | 'folder' | 'name';
+export type OfflineSortBy = 'recent' | 'mostPlayed' | 'name';
 
 export type SeekbarMarioStyle =
   | 'pixel-mario'
@@ -96,4 +97,6 @@ export interface AppearanceSettings {
   visualizerBarColor?: string;
   visualizerBarOpacity?: number;
   seekbarMarioStyle?: SeekbarMarioStyle;
+  glass3dEnabled?: boolean;
+  buttonSoundsEnabled?: boolean;
 }

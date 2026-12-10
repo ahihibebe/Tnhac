@@ -905,7 +905,13 @@ public class OfflineMusicPlugin extends Plugin {
             String current = call.getString("current", "");
             String next = call.getString("next", "");
             String next2 = call.getString("next2", "");
-            TnhacLyricsWidgetProvider.saveAndUpdateLyricsWidgets(ctx, title, artist, playing, prev, current, next, next2);
+            Integer startObj = call.getInt("activeStart", 0);
+            Integer endObj = call.getInt("activeEnd", 0);
+            int activeStart = startObj != null ? startObj : 0;
+            int activeEnd = endObj != null ? endObj : 0;
+            TnhacLyricsWidgetProvider.saveAndUpdateLyricsWidgets(
+                    ctx, title, artist, playing, prev, current, next, next2, activeStart, activeEnd
+            );
         } catch (Exception ignored) {}
         JSObject ret = new JSObject();
         ret.put("ok", true);
@@ -1432,17 +1438,22 @@ public class OfflineMusicPlugin extends Plugin {
 
             ContentResolver cr = getContext().getContentResolver();
             Uri collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-            String[] projection = new String[]{
-                    MediaStore.Audio.Media._ID,
-                    MediaStore.Audio.Media.TITLE,
-                    MediaStore.Audio.Media.ARTIST,
-                    MediaStore.Audio.Media.ALBUM,
-                    MediaStore.Audio.Media.DURATION,
-                    MediaStore.Audio.Media.DISPLAY_NAME,
-                    MediaStore.Audio.Media.SIZE,
-                    MediaStore.Audio.Media.MIME_TYPE,
-                    MediaStore.Audio.Media.IS_MUSIC
-            };
+            List<String> projList = new ArrayList<>();
+            projList.add(MediaStore.Audio.Media._ID);
+            projList.add(MediaStore.Audio.Media.TITLE);
+            projList.add(MediaStore.Audio.Media.ARTIST);
+            projList.add(MediaStore.Audio.Media.ALBUM);
+            projList.add(MediaStore.Audio.Media.DURATION);
+            projList.add(MediaStore.Audio.Media.DISPLAY_NAME);
+            projList.add(MediaStore.Audio.Media.SIZE);
+            projList.add(MediaStore.Audio.Media.MIME_TYPE);
+            projList.add(MediaStore.Audio.Media.IS_MUSIC);
+            projList.add(MediaStore.Audio.Media.DATA);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                projList.add(MediaStore.Audio.Media.RELATIVE_PATH);
+                projList.add(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME);
+            }
+            String[] projection = projList.toArray(new String[0]);
 
             try (Cursor cursor = cr.query(collection, projection, null, null, MediaStore.Audio.Media.DATE_ADDED + " DESC")) {
                 if (cursor != null) {
@@ -1456,6 +1467,13 @@ public class OfflineMusicPlugin extends Plugin {
                     int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME);
                     int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE);
                     int mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE);
+                    int dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+                    int relPathCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                            : -1;
+                    int bucketCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? cursor.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
+                            : -1;
 
                     while (cursor.moveToNext()) {
                         long mediaId = cursor.getLong(idCol);
@@ -1481,8 +1499,34 @@ public class OfflineMusicPlugin extends Plugin {
                         if (artist.isEmpty() || "<unknown>".equalsIgnoreCase(artist)) {
                             artist = "Nghệ sĩ chưa xác định";
                         }
+                        String scannedFolderName = "";
+                        if (relPathCol >= 0) {
+                            String relPath = cursor.getString(relPathCol);
+                            if (relPath != null && !relPath.trim().isEmpty()) {
+                                String trimmedPath = relPath.replace('\\\\', '/').replaceAll("/+$", "");
+                                if (!trimmedPath.isEmpty()) {
+                                    int lastSlash = trimmedPath.lastIndexOf('/');
+                                    scannedFolderName = fixMojibake(lastSlash >= 0 ? trimmedPath.substring(lastSlash + 1) : trimmedPath);
+                                }
+                            }
+                        }
+                        if (scannedFolderName.isEmpty() && bucketCol >= 0) {
+                            scannedFolderName = fixMojibake(cursor.getString(bucketCol));
+                        }
+                        if (scannedFolderName.isEmpty() && dataCol >= 0) {
+                            String dataPath = cursor.getString(dataCol);
+                            if (dataPath != null && !dataPath.trim().isEmpty()) {
+                                File parentDir = new File(dataPath).getParentFile();
+                                if (parentDir != null && parentDir.getName() != null) {
+                                    scannedFolderName = fixMojibake(parentDir.getName());
+                                }
+                            }
+                        }
+                        if (scannedFolderName.isEmpty()) {
+                            scannedFolderName = "Bộ nhớ điện thoại";
+                        }
                         String album = fixMojibake(cursor.getString(albumCol));
-                        if (album.isEmpty()) album = "Bộ nhớ điện thoại";
+                        if (album.isEmpty()) album = scannedFolderName;
 
                         String ext = "AUDIO";
                         int dot = fileName.lastIndexOf('.');
@@ -1498,6 +1542,7 @@ public class OfflineMusicPlugin extends Plugin {
                         item.put("title", title);
                         item.put("artist", artist);
                         item.put("album", album);
+                        item.put("folderName", scannedFolderName);
                         item.put("duration", durationSec);
                         item.put("format", ext);
                         item.put("fileName", fileName);
@@ -1627,8 +1672,12 @@ public class OfflineMusicPlugin extends Plugin {
             allowedContentUris.put(id, fileUri);
             trackMimeByUri.put(id, mime);
 
+            String currentFolder = dir.getName() != null && !dir.getName().trim().isEmpty()
+                    ? fixMojibake(dir.getName().trim())
+                    : rootFolderName;
             String title = fixMojibake(name.replaceFirst("\\\\.[^.]+$", ""));
             String artist = "Nghệ sĩ chưa xác định";
+            String albumTag = "";
             double durationSec = 0;
 
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
@@ -1636,9 +1685,11 @@ public class OfflineMusicPlugin extends Plugin {
                 mmr.setDataSource(getContext(), fileUri);
                 String t = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
                 String a = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+                String al = fixMojibake(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
                 String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 if (!t.isEmpty()) title = t;
                 if (!a.isEmpty()) artist = a;
+                if (!al.isEmpty()) albumTag = al;
                 if (d != null) durationSec = Math.max(0, Long.parseLong(d) / 1000.0);
             } catch (Exception ignored) {
             } finally {
@@ -1652,7 +1703,8 @@ public class OfflineMusicPlugin extends Plugin {
                 item.put("id", id);
                 item.put("title", title);
                 item.put("artist", artist);
-                item.put("album", dir.getName() != null ? dir.getName() : "Thư mục trên máy");
+                item.put("album", !albumTag.isEmpty() ? albumTag : currentFolder);
+                item.put("folderName", currentFolder);
                 item.put("duration", durationSec);
                 item.put("format", ext.toUpperCase(Locale.ROOT));
                 item.put("fileName", name);
@@ -4266,7 +4318,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Typeface;
 import android.os.Bundle;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -4279,6 +4337,8 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
     private static final String KEY_CUR_LINE = "cur_line";
     private static final String KEY_NEXT_LINE = "next_line";
     private static final String KEY_NEXT2_LINE = "next2_line";
+    private static final String KEY_ACTIVE_START = "active_start";
+    private static final String KEY_ACTIVE_END = "active_end";
 
     public static void saveAndUpdatePlayState(Context ctx, String title, String artist, boolean playing) {
         if (ctx == null) return;
@@ -4301,7 +4361,9 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
             String prevLine,
             String curLine,
             String nextLine,
-            String next2Line
+            String next2Line,
+            int activeStart,
+            int activeEnd
     ) {
         if (ctx == null) return;
         try {
@@ -4314,6 +4376,8 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
                     .putString(KEY_CUR_LINE, curLine != null ? curLine : "")
                     .putString(KEY_NEXT_LINE, nextLine != null ? nextLine : "")
                     .putString(KEY_NEXT2_LINE, next2Line != null ? next2Line : "")
+                    .putInt(KEY_ACTIVE_START, Math.max(0, activeStart))
+                    .putInt(KEY_ACTIVE_END, Math.max(0, activeEnd))
                     .apply();
             refreshWidgets(ctx);
         } catch (Exception ignored) {}
@@ -4330,13 +4394,28 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
             String cur = prefs.getString(KEY_CUR_LINE, "Chạm để mở trình phát và xem lời");
             String next = prefs.getString(KEY_NEXT_LINE, "");
             String next2 = prefs.getString(KEY_NEXT2_LINE, "");
+            int activeStart = prefs.getInt(KEY_ACTIVE_START, 0);
+            int activeEnd = prefs.getInt(KEY_ACTIVE_END, 0);
 
             AppWidgetManager awm = AppWidgetManager.getInstance(ctx.getApplicationContext());
             ComponentName cn = new ComponentName(ctx.getApplicationContext(), TnhacLyricsWidgetProvider.class);
             int[] ids = awm.getAppWidgetIds(cn);
             if (ids != null && ids.length > 0) {
                 for (int appWidgetId : ids) {
-                    updateSingleWidget(ctx.getApplicationContext(), awm, appWidgetId, title, artist, playing, prev, cur, next, next2);
+                    updateSingleWidget(
+                            ctx.getApplicationContext(),
+                            awm,
+                            appWidgetId,
+                            title,
+                            artist,
+                            playing,
+                            prev,
+                            cur,
+                            next,
+                            next2,
+                            activeStart,
+                            activeEnd
+                    );
                 }
             }
         } catch (Exception ignored) {}
@@ -4353,8 +4432,12 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
         String cur = prefs.getString(KEY_CUR_LINE, "Chạm để mở trình phát và xem lời");
         String next = prefs.getString(KEY_NEXT_LINE, "");
         String next2 = prefs.getString(KEY_NEXT2_LINE, "");
+        int activeStart = prefs.getInt(KEY_ACTIVE_START, 0);
+        int activeEnd = prefs.getInt(KEY_ACTIVE_END, 0);
         for (int appWidgetId : appWidgetIds) {
-            updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing, prev, cur, next, next2);
+            updateSingleWidget(
+                    context, appWidgetManager, appWidgetId, title, artist, playing, prev, cur, next, next2, activeStart, activeEnd
+            );
         }
     }
 
@@ -4370,7 +4453,11 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
         String cur = prefs.getString(KEY_CUR_LINE, "Chạm để mở trình phát và xem lời");
         String next = prefs.getString(KEY_NEXT_LINE, "");
         String next2 = prefs.getString(KEY_NEXT2_LINE, "");
-        updateSingleWidget(context, appWidgetManager, appWidgetId, title, artist, playing, prev, cur, next, next2);
+        int activeStart = prefs.getInt(KEY_ACTIVE_START, 0);
+        int activeEnd = prefs.getInt(KEY_ACTIVE_END, 0);
+        updateSingleWidget(
+                context, appWidgetManager, appWidgetId, title, artist, playing, prev, cur, next, next2, activeStart, activeEnd
+        );
     }
 
     private static void updateSingleWidget(
@@ -4383,7 +4470,9 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
             String prevLine,
             String curLine,
             String nextLine,
-            String next2Line
+            String next2Line,
+            int activeStart,
+            int activeEnd
     ) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_tnhac_lyrics);
         String headerLabel = (title != null && !title.isEmpty() ? title : "Trình Phát TNhạc")
@@ -4402,7 +4491,26 @@ public class TnhacLyricsWidgetProvider extends AppWidgetProvider {
         String safeNext2 = next2Line != null ? next2Line.trim() : "";
 
         views.setTextViewText(R.id.widget_lyric_prev, safePrev);
-        views.setTextViewText(R.id.widget_lyric_current, safeCur);
+        if (playing && activeEnd > 0 && !safeCur.isEmpty()) {
+            int safeEnd = Math.max(0, Math.min(safeCur.length(), activeEnd));
+            int safeStart = Math.max(0, Math.min(safeEnd, activeStart));
+            SpannableStringBuilder ssb = new SpannableStringBuilder(safeCur);
+            if (safeStart > 0) {
+                ssb.setSpan(new ForegroundColorSpan(0xFF0284C7), 0, safeStart, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new StyleSpan(Typeface.BOLD), 0, safeStart, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (safeEnd > safeStart) {
+                ssb.setSpan(new ForegroundColorSpan(0xFF0369A1), safeStart, safeEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new BackgroundColorSpan(0x3838BDF8), safeStart, safeEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new StyleSpan(Typeface.BOLD), safeStart, safeEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (safeEnd < safeCur.length()) {
+                ssb.setSpan(new ForegroundColorSpan(0xFF475569), safeEnd, safeCur.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            views.setTextViewText(R.id.widget_lyric_current, ssb);
+        } else {
+            views.setTextViewText(R.id.widget_lyric_current, safeCur);
+        }
         views.setTextViewText(R.id.widget_lyric_next, safeNext);
         views.setTextViewText(R.id.widget_lyric_next2, safeNext2);
 

@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import cuteGirlDefaultCover from '../assets/images/cute_girl_cover_1796880846587.jpg';
 import type { AppearanceSettings, Track } from '../types/music';
 import { resolveApiUrl } from '../utils/api';
 
-export const BUILTIN_DEFAULT_COVER =
-  '/src/assets/images/cover_default_vinyl_1796010501924.jpg';
+export const BUILTIN_DEFAULT_COVER = cuteGirlDefaultCover;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));

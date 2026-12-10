@@ -94,12 +94,14 @@ import {
   loadDirectB2Credentials,
 } from './utils/directB2';
 import {
+  buildLineKaraokeTokens,
   formatBitAndKhz,
   formatFileSize,
   formatTime,
   isHiResAudio,
   isLosslessAudio,
   parseLyrics,
+  resolveTrackFolderName,
 } from './utils/format';
 import {
   deleteLrcFromTnhacStorage,
@@ -126,6 +128,7 @@ import {
   type OfflineScanProgress,
   type SystemVolumeInfo,
 } from './utils/offlineScanner';
+import { playUiSound, setUiSoundsEnabled } from './utils/uiSounds';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
 
@@ -150,12 +153,95 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   visualizerBarColor: '#0ea5e9',
   visualizerBarOpacity: 72,
   seekbarMarioStyle: 'pixel-mario',
+  glass3dEnabled: true,
+  buttonSoundsEnabled: true,
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
 const FAVORITES_STORAGE_KEY = 'ttpod_white_favorites_v1';
 const TRACK_META_OVERRIDES_STORAGE_KEY = 'tnhac_track_meta_overrides_v1';
 const LAST_TRACK_ID_STORAGE_KEY = 'tnhac_last_track_id_v1';
+const PLAY_COUNTS_STORAGE_KEY = 'tnhac_play_counts_v1';
+const OFFLINE_FORMAT_FILTER_STORAGE_KEY = 'tnhac_offline_format_filter_v1';
+const OFFLINE_SORT_BY_STORAGE_KEY = 'tnhac_offline_sort_by_v1';
+const PLAYBACK_SCOPE_STORAGE_KEY = 'tnhac_playback_scope_v1';
+const PLAYBACK_FOLDER_STORAGE_KEY = 'tnhac_playback_folder_v1';
+
+type PlaybackScope = 'all' | 'library' | 'offline' | 'folder';
+
+const VALID_FORMAT_FILTERS: ReadonlySet<string> = new Set([
+  'all',
+  'hires',
+  'lossless',
+  'wav',
+  'flac',
+  'm4a',
+  'ogg',
+  '320',
+  '128',
+]);
+
+function loadSavedFormatFilter(): FormatFilter {
+  try {
+    const raw = localStorage.getItem(OFFLINE_FORMAT_FILTER_STORAGE_KEY);
+    if (raw && VALID_FORMAT_FILTERS.has(raw)) {
+      return raw as FormatFilter;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'all';
+}
+
+function loadSavedOfflineSortBy(): OfflineSortBy {
+  try {
+    const raw = localStorage.getItem(OFFLINE_SORT_BY_STORAGE_KEY);
+    if (raw === 'recent' || raw === 'mostPlayed' || raw === 'name') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'recent';
+}
+
+function loadSavedPlaybackScope(): PlaybackScope {
+  try {
+    const raw = localStorage.getItem(PLAYBACK_SCOPE_STORAGE_KEY);
+    if (raw === 'all' || raw === 'library' || raw === 'offline' || raw === 'folder') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'offline';
+}
+
+function loadSavedPlaybackFolder(): string {
+  try {
+    return localStorage.getItem(PLAYBACK_FOLDER_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function loadSavedPlayCounts(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(PLAY_COUNTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 interface TrackMetaOverride {
   title?: string;
@@ -350,6 +436,10 @@ function loadSavedAppearance(): AppearanceSettings {
         parsed.seekbarMarioStyle === 'star-mario'
           ? parsed.seekbarMarioStyle
           : 'pixel-mario',
+      glass3dEnabled:
+        typeof parsed.glass3dEnabled === 'boolean' ? parsed.glass3dEnabled : true,
+      buttonSoundsEnabled:
+        typeof parsed.buttonSoundsEnabled === 'boolean' ? parsed.buttonSoundsEnabled : true,
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -499,13 +589,29 @@ export default function App() {
   // Search, Filters & Favorites
   const [searchQuery, setSearchQuery] = useState('');
   const [librarySourceTab, setLibrarySourceTab] = useState<LibrarySourceTab>('all');
-  const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
-  const [offlineSortBy, setOfflineSortBy] = useState<OfflineSortBy>('recent');
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>(loadSavedFormatFilter);
+  const [offlineSortBy, setOfflineSortBy] = useState<OfflineSortBy>(loadSavedOfflineSortBy);
+  const [playbackScope, setPlaybackScope] = useState<PlaybackScope>(loadSavedPlaybackScope);
+  const [playbackFolder, setPlaybackFolder] = useState<string>(loadSavedPlaybackFolder);
+  const [playCounts, setPlayCounts] = useState<Record<string, number>>(loadSavedPlayCounts);
   const [favorites, setFavorites] = useState<string[]>(loadSavedFavorites);
   const [jumpToTrackSignal, setJumpToTrackSignal] = useState<{
     trackId: string;
     seq: number;
   } | null>(null);
+
+  const recordTrackPlay = useCallback((trackId: string) => {
+    if (!trackId) return;
+    setPlayCounts((prev) => {
+      const next = { ...prev, [trackId]: (prev[trackId] || 0) + 1 };
+      try {
+        localStorage.setItem(PLAY_COUNTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
   const playerSectionRef = useRef<HTMLElement | null>(null);
   const [playerDragY, setPlayerDragY] = useState(0);
   const [isPlayerDragging, setIsPlayerDragging] = useState(false);
@@ -584,6 +690,39 @@ export default function App() {
       // Ignore storage issues
     }
   }, [favorites]);
+
+  // Persist offline format filter, sort order, and remembered playback scope/folder
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_FORMAT_FILTER_STORAGE_KEY, formatFilter);
+    } catch {
+      // Ignore storage issues
+    }
+  }, [formatFilter]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OFFLINE_SORT_BY_STORAGE_KEY, offlineSortBy);
+    } catch {
+      // Ignore storage issues
+    }
+  }, [offlineSortBy]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLAYBACK_SCOPE_STORAGE_KEY, playbackScope);
+    } catch {
+      // Ignore storage issues
+    }
+  }, [playbackScope]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLAYBACK_FOLDER_STORAGE_KEY, playbackFolder);
+    } catch {
+      // Ignore storage issues
+    }
+  }, [playbackFolder]);
 
   // Load persisted offline tracks from IndexedDB on boot
   useEffect(() => {
@@ -877,16 +1016,18 @@ export default function App() {
       return (
         t.title.toLowerCase().includes(q) ||
         t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q)
+        t.album.toLowerCase().includes(q) ||
+        (t.folderName || '').toLowerCase().includes(q)
       );
     });
 
-    if (offlineSortBy === 'folder') {
+    if (offlineSortBy === 'mostPlayed') {
       return [...filtered].sort((a, b) => {
-        const folderCmp = (a.album || '').localeCompare(b.album || '', 'vi', {
-          sensitivity: 'base',
-        });
-        if (folderCmp !== 0) return folderCmp;
+        const diff = (playCounts[b.id] || 0) - (playCounts[a.id] || 0);
+        if (diff !== 0) return diff;
+        const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+        const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+        if (tb !== ta) return tb - ta;
         return a.title.localeCompare(b.title, 'vi', { sensitivity: 'base' });
       });
     }
@@ -908,7 +1049,33 @@ export default function App() {
       if (tb !== ta) return tb - ta;
       return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
     });
-  }, [offlineTracks, searchQuery, formatFilter, offlineSortBy]);
+  }, [offlineTracks, searchQuery, formatFilter, offlineSortBy, playCounts]);
+
+  const playbackQueue = useMemo(() => {
+    if (playbackScope === 'folder' && playbackFolder) {
+      const folderTracks = filteredOfflineTracks.filter(
+        (t) => resolveTrackFolderName(t) === playbackFolder
+      );
+      if (folderTracks.length > 0) return folderTracks;
+    }
+    if (playbackScope === 'offline' || playbackScope === 'folder') {
+      if (filteredOfflineTracks.length > 0) return filteredOfflineTracks;
+      if (offlineTracks.length > 0) return offlineTracks;
+      return allTracks;
+    }
+    if (playbackScope === 'library') {
+      if (filteredLibraryTracks.length > 0) return filteredLibraryTracks;
+      return allTracks;
+    }
+    return allTracks;
+  }, [
+    allTracks,
+    filteredLibraryTracks,
+    filteredOfflineTracks,
+    offlineTracks,
+    playbackFolder,
+    playbackScope,
+  ]);
 
   const currentAudioBadge = useMemo(
     () =>
@@ -1487,6 +1654,14 @@ export default function App() {
   const playTrack = useCallback(
     async (track: Track) => {
       const attemptId = ++playAttemptIdRef.current;
+      let countedPlay = false;
+      const markPlayed = () => {
+        if (!countedPlay) {
+          countedPlay = true;
+          recordTrackPlay(track.id);
+        }
+      };
+
       setAudioError('');
       setTrackEnded(false);
       setCurrentTrackId(track.id);
@@ -1498,6 +1673,7 @@ export default function App() {
         plainAudioRef.current?.pause();
         await chromecast.castTrack(chromecast.activeDevice, track, 0);
         if (playAttemptIdRef.current !== attemptId) return;
+        markPlayed();
         setIsPlaying(true);
         if (sync.connected && !suppressingSyncBroadcastRef.current) {
           sync.broadcastCommand('play', {
@@ -1537,6 +1713,7 @@ export default function App() {
         try {
           await plainEl.play();
           if (playAttemptIdRef.current !== attemptId) return;
+          markPlayed();
           setIsPlaying(true);
           if (sync.connected && !suppressingSyncBroadcastRef.current) {
             sync.broadcastCommand('play', {
@@ -1612,6 +1789,7 @@ export default function App() {
           await playDirectlyOnPlain();
           return;
         }
+        markPlayed();
         setIsPlaying(true);
         if (sync.connected && !suppressingSyncBroadcastRef.current) {
           sync.broadcastCommand('play', {
@@ -1626,7 +1804,7 @@ export default function App() {
         diagnoseFailureRef.current(audioEl, false, track);
       }
     },
-    [chromecast, ensureAudioGraph, muted, resolvePlayableStreamUrl, sync, volume]
+    [chromecast, ensureAudioGraph, muted, recordTrackPlay, resolvePlayableStreamUrl, sync, volume]
   );
 
   useEffect(() => {
@@ -1778,18 +1956,18 @@ export default function App() {
   ]);
 
   const handleNext = useCallback(() => {
-    if (allTracks.length === 0) return;
+    if (playbackQueue.length === 0) return;
     setTrackEnded(false);
-    if (shuffle && allTracks.length > 1) {
-      const candidates = allTracks.filter((t) => t.id !== currentTrack?.id);
+    if (shuffle && playbackQueue.length > 1) {
+      const candidates = playbackQueue.filter((t) => t.id !== currentTrack?.id);
       const randomTrack = candidates[Math.floor(Math.random() * candidates.length)];
       if (randomTrack) playTrack(randomTrack);
       return;
     }
-    const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-    const nextIdx = idx === -1 ? 0 : (idx + 1) % allTracks.length;
-    playTrack(allTracks[nextIdx]);
-  }, [allTracks, currentTrack, shuffle, playTrack]);
+    const idx = playbackQueue.findIndex((t) => t.id === currentTrack?.id);
+    const nextIdx = idx === -1 ? 0 : (idx + 1) % playbackQueue.length;
+    playTrack(playbackQueue[nextIdx]);
+  }, [playbackQueue, currentTrack, shuffle, playTrack]);
 
   const handleSeek = useCallback(
     (timeSec: number) => {
@@ -1820,7 +1998,7 @@ export default function App() {
   );
 
   const handlePrev = useCallback(() => {
-    if (allTracks.length === 0) return;
+    if (playbackQueue.length === 0) return;
     setTrackEnded(false);
     if (chromecast.activeDevice) {
       if (currentTime > 3) {
@@ -1834,20 +2012,48 @@ export default function App() {
         return;
       }
     }
-    const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-    const prevIdx = idx <= 0 ? allTracks.length - 1 : idx - 1;
-    playTrack(allTracks[prevIdx]);
-  }, [allTracks, chromecast.activeDevice, currentTime, currentTrack, getActiveAudioEl, handleSeek, playTrack]);
+    const idx = playbackQueue.findIndex((t) => t.id === currentTrack?.id);
+    const prevIdx = idx <= 0 ? playbackQueue.length - 1 : idx - 1;
+    playTrack(playbackQueue[prevIdx]);
+  }, [playbackQueue, chromecast.activeDevice, currentTime, currentTrack, getActiveAudioEl, handleSeek, playTrack]);
+
+  const currentQueueIndex = useMemo(
+    () => (currentTrack ? playbackQueue.findIndex((t) => t.id === currentTrack.id) : -1),
+    [playbackQueue, currentTrack]
+  );
+  const prevTrack = useMemo(() => {
+    if (playbackQueue.length === 0) return null;
+    if (currentQueueIndex < 0) return playbackQueue[playbackQueue.length - 1] || null;
+    if (playbackQueue.length <= 1) return null;
+    return playbackQueue[(currentQueueIndex - 1 + playbackQueue.length) % playbackQueue.length] || null;
+  }, [playbackQueue, currentQueueIndex]);
+  const nextTrack = useMemo(() => {
+    if (playbackQueue.length === 0) return null;
+    if (currentQueueIndex < 0) return playbackQueue[0] || null;
+    if (playbackQueue.length <= 1) return null;
+    return playbackQueue[(currentQueueIndex + 1) % playbackQueue.length] || null;
+  }, [playbackQueue, currentQueueIndex]);
+
+  const handleSwipePrev = useCallback(() => {
+    if (playbackQueue.length === 0) return;
+    setTrackEnded(false);
+    if (prevTrack) {
+      void playTrack(prevTrack);
+      return;
+    }
+    const prevIdx = currentQueueIndex <= 0 ? playbackQueue.length - 1 : currentQueueIndex - 1;
+    void playTrack(playbackQueue[prevIdx]);
+  }, [playbackQueue, currentQueueIndex, playTrack, prevTrack]);
 
   const handleCastTrackEnded = useCallback(() => {
-    if (!chromecast.activeDevice || allTracks.length === 0) return;
+    if (!chromecast.activeDevice || playbackQueue.length === 0) return;
     if (repeatMode === 'one' && currentTrack) {
       void chromecast.castTrack(chromecast.activeDevice, currentTrack, 0);
       return;
     }
     if (repeatMode === 'off') {
-      const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-      if (idx === allTracks.length - 1 && !shuffle) {
+      const idx = playbackQueue.findIndex((t) => t.id === currentTrack?.id);
+      if (idx === playbackQueue.length - 1 && !shuffle) {
         setTrackEnded(true);
         setIsPlaying(false);
         return;
@@ -1855,7 +2061,7 @@ export default function App() {
     }
     setTrackEnded(true);
     handleNext();
-  }, [allTracks, chromecast, currentTrack, handleNext, repeatMode, shuffle]);
+  }, [playbackQueue, chromecast, currentTrack, handleNext, repeatMode, shuffle]);
   handleCastTrackEndedRef.current = handleCastTrackEnded;
 
   // Sync Chromecast playback status into player state & keep local audio paused while casting
@@ -1906,8 +2112,8 @@ export default function App() {
       return;
     }
     if (repeatMode === 'off') {
-      const idx = allTracks.findIndex((t) => t.id === currentTrack?.id);
-      if (idx === allTracks.length - 1 && !shuffle) {
+      const idx = playbackQueue.findIndex((t) => t.id === currentTrack?.id);
+      if (idx === playbackQueue.length - 1 && !shuffle) {
         setTrackEnded(true);
         setIsPlaying(false);
         return;
@@ -1915,7 +2121,7 @@ export default function App() {
     }
     setTrackEnded(true);
     handleNext();
-  }, [allTracks, currentTrack, getActiveAudioEl, handleNext, playTrack, repeatMode, shuffle]);
+  }, [playbackQueue, currentTrack, getActiveAudioEl, handleNext, playTrack, repeatMode, shuffle]);
 
   const handleTrackEndedRef = useRef(handleTrackEnded);
   handleTrackEndedRef.current = handleTrackEnded;
@@ -2099,66 +2305,131 @@ export default function App() {
     [currentTrack?.lyrics]
   );
 
-  // Sync live lyrics to Android Home-Screen Lyrics Widget whenever active line changes
-  useEffect(() => {
-    if (!isCapacitorNative()) return;
-    const title = currentTrack?.title || 'Trình Phát TNhạc';
-    const artist = currentTrack?.artist || 'Đan len cute';
+  const widgetKaraokeTokensByLine = useMemo(
+    () =>
+      parsedWidgetLyrics.map((line, idx) =>
+        buildLineKaraokeTokens(line, idx, parsedWidgetLyrics, duration)
+      ),
+    [parsedWidgetLyrics, duration]
+  );
 
-    let prev = '';
-    let current = '';
-    let next = '';
-    let next2 = '';
+  const syncWidgetLyricsAtTime = useCallback(
+    (timeSec: number) => {
+      if (!isCapacitorNative()) return;
+      const title = currentTrack?.title || 'Trình Phát TNhạc';
+      const artist = currentTrack?.artist || 'Đan len cute';
+      const playingFlag = isPlaying || Boolean(chromecast.activeDevice);
 
-    if (parsedWidgetLyrics.length === 0) {
-      current = currentTrack
-        ? 'Chưa có lời bài hát'
-        : 'Mở TNhạc để nghe nhạc và xem lời';
-    } else {
-      const hasTimed = parsedWidgetLyrics.some((line) => line.time !== null);
-      if (hasTimed) {
-        let activeIdx = -1;
-        for (let i = 0; i < parsedWidgetLyrics.length; i += 1) {
-          const t = parsedWidgetLyrics[i].time;
-          if (t !== null && t <= currentTime + 0.12) {
-            activeIdx = i;
+      let prev = '';
+      let current = '';
+      let next = '';
+      let next2 = '';
+      let activeIdx = -1;
+      let activeStart = 0;
+      let activeEnd = 0;
+
+      if (parsedWidgetLyrics.length === 0) {
+        current = currentTrack
+          ? 'Chưa có lời bài hát'
+          : 'Mở TNhạc để nghe nhạc và xem lời';
+      } else {
+        const hasTimed = parsedWidgetLyrics.some((line) => line.time !== null);
+        if (hasTimed) {
+          for (let i = 0; i < parsedWidgetLyrics.length; i += 1) {
+            const t = parsedWidgetLyrics[i].time;
+            if (t !== null && t <= timeSec + 0.12) {
+              activeIdx = i;
+            }
           }
-        }
-        if (activeIdx < 0) {
+          if (activeIdx < 0) {
+            current = parsedWidgetLyrics[0]?.text || '';
+            next = parsedWidgetLyrics[1]?.text || '';
+            next2 = parsedWidgetLyrics[2]?.text || '';
+          } else {
+            prev = activeIdx > 0 ? parsedWidgetLyrics[activeIdx - 1].text : '';
+            current = parsedWidgetLyrics[activeIdx]?.text || '';
+            next = parsedWidgetLyrics[activeIdx + 1]?.text || '';
+            next2 = parsedWidgetLyrics[activeIdx + 2]?.text || '';
+
+            const tokens = widgetKaraokeTokensByLine[activeIdx] || [];
+            if (playingFlag && tokens.length > 0 && current) {
+              let cursor = 0;
+              const spans = tokens.map((tok) => {
+                const found = current.indexOf(tok.word, cursor);
+                const start = found >= 0 ? found : cursor;
+                const end = found >= 0 ? found + tok.word.length : cursor;
+                cursor = Math.max(cursor, end);
+                return { start, end, tok };
+              });
+
+              let curWordIdx = -1;
+              for (let w = 0; w < spans.length; w += 1) {
+                if (timeSec >= spans[w].tok.startTime) {
+                  curWordIdx = w;
+                }
+              }
+
+              if (curWordIdx >= 0) {
+                activeStart = spans[curWordIdx].start;
+                activeEnd = spans[curWordIdx].end;
+              }
+            }
+          }
+        } else {
           current = parsedWidgetLyrics[0]?.text || '';
           next = parsedWidgetLyrics[1]?.text || '';
           next2 = parsedWidgetLyrics[2]?.text || '';
-        } else {
-          prev = activeIdx > 0 ? parsedWidgetLyrics[activeIdx - 1].text : '';
-          current = parsedWidgetLyrics[activeIdx]?.text || '';
-          next = parsedWidgetLyrics[activeIdx + 1]?.text || '';
-          next2 = parsedWidgetLyrics[activeIdx + 2]?.text || '';
         }
-      } else {
-        current = parsedWidgetLyrics[0]?.text || '';
-        next = parsedWidgetLyrics[1]?.text || '';
-        next2 = parsedWidgetLyrics[2]?.text || '';
       }
-    }
 
-    const key = `${currentTrack?.id || ''}|${isPlaying ? 1 : 0}|${prev}|${current}|${next}|${next2}`;
-    if (key === lastSentLyricsKeyRef.current) return;
-    lastSentLyricsKeyRef.current = key;
-    void updateNativeWidgetLyrics({
-      title,
-      artist,
-      playing: isPlaying || Boolean(chromecast.activeDevice),
-      prev,
-      current,
-      next,
-      next2,
-    });
+      const key = `${currentTrack?.id || ''}|${playingFlag ? 1 : 0}|${activeIdx}|${activeStart}|${activeEnd}|${prev}|${current}|${next}|${next2}`;
+      if (key === lastSentLyricsKeyRef.current) return;
+      lastSentLyricsKeyRef.current = key;
+      void updateNativeWidgetLyrics({
+        title,
+        artist,
+        playing: playingFlag,
+        prev,
+        current,
+        next,
+        next2,
+        activeStart,
+        activeEnd,
+      });
+    },
+    [
+      chromecast.activeDevice,
+      currentTrack,
+      isPlaying,
+      parsedWidgetLyrics,
+      widgetKaraokeTokensByLine,
+    ]
+  );
+
+  // Sync live lyrics to Android Home-Screen Lyrics Widget whenever time, line, or play state changes
+  useEffect(() => {
+    syncWidgetLyricsAtTime(currentTime);
+  }, [currentTime, syncWidgetLyricsAtTime]);
+
+  // Fast 100ms timer for fluid word-by-word karaoke progression on the Android home-screen widget
+  useEffect(() => {
+    if (!isCapacitorNative() || (!isPlaying && !chromecast.activeDevice) || parsedWidgetLyrics.length === 0) {
+      return;
+    }
+    const timerId = window.setInterval(() => {
+      const liveSec = chromecast.activeDevice
+        ? currentTime
+        : getActiveAudioEl()?.currentTime ?? currentTime;
+      syncWidgetLyricsAtTime(liveSec);
+    }, 100);
+    return () => window.clearInterval(timerId);
   }, [
     chromecast.activeDevice,
     currentTime,
-    currentTrack,
+    getActiveAudioEl,
     isPlaying,
-    parsedWidgetLyrics,
+    parsedWidgetLyrics.length,
+    syncWidgetLyricsAtTime,
   ]);
 
   useEffect(() => {
@@ -2302,6 +2573,8 @@ export default function App() {
           // Update stale proxy/blob URLs on re-scan while keeping list stable
           next[existingIdx] = {
             ...next[existingIdx],
+            album: item.album || next[existingIdx].album,
+            folderName: item.folderName || next[existingIdx].folderName,
             localObjectUrl: item.localObjectUrl || next[existingIdx].localObjectUrl,
             lanStreamUrl: item.lanStreamUrl || next[existingIdx].lanStreamUrl,
             coverUrl: item.coverUrl || next[existingIdx].coverUrl,
@@ -2651,26 +2924,39 @@ export default function App() {
     setOfflineMessage('Đã xóa danh sách nhạc Offline tạm thời.');
   }, []);
 
+  const glass3dEnabled = appearance.glass3dEnabled !== false;
+
+  useEffect(() => {
+    setUiSoundsEnabled(appearance.buttonSoundsEnabled !== false);
+  }, [appearance.buttonSoundsEnabled]);
+
   const surfaceStyle: CSSProperties = useMemo(() => {
-    const alpha = Math.max(0.35, Math.min(1, appearance.surfaceOpacity / 100));
+    const rawRatio = Math.max(0.35, Math.min(1, appearance.surfaceOpacity / 100));
+    const glassAlpha = glass3dEnabled
+      ? Math.max(0.22, Math.min(0.92, rawRatio * 0.74))
+      : rawRatio;
+    const blurPx = glass3dEnabled
+      ? Math.max(10, Math.min(24, appearance.blurAmount || 18))
+      : Math.max(0, Math.min(24, appearance.blurAmount));
     return {
-      backgroundColor: `rgba(255, 255, 255, ${alpha})`,
-    };
-  }, [appearance.surfaceOpacity]);
+      '--tnhac-surface-alpha': glassAlpha.toFixed(3),
+      '--tnhac-blur': `${blurPx}px`,
+    } as CSSProperties;
+  }, [appearance.surfaceOpacity, appearance.blurAmount, glass3dEnabled]);
 
   const barSurfaceStyle: CSSProperties = useMemo(() => {
-    const alpha = Math.max(0, Math.min(1, (appearance.barOpacity ?? 92) / 100));
-    const blur = appearance.blurAmount > 0 && alpha < 0.98 ? Math.min(16, appearance.blurAmount) : 0;
+    const rawRatio = Math.max(0, Math.min(1, (appearance.barOpacity ?? 92) / 100));
+    const glassAlpha = glass3dEnabled
+      ? Math.max(0.12, Math.min(0.92, rawRatio * 0.78))
+      : rawRatio;
+    const blurPx = glass3dEnabled
+      ? Math.max(10, Math.min(24, appearance.blurAmount || 18))
+      : Math.max(0, Math.min(24, appearance.blurAmount));
     return {
-      backgroundColor: `rgba(255, 255, 255, ${alpha})`,
-      ...(blur > 0
-        ? {
-            backdropFilter: `blur(${blur}px)`,
-            WebkitBackdropFilter: `blur(${blur}px)`,
-          }
-        : {}),
-    };
-  }, [appearance.barOpacity, appearance.blurAmount]);
+      '--tnhac-bar-alpha': glassAlpha.toFixed(3),
+      '--tnhac-blur': `${blurPx}px`,
+    } as CSSProperties;
+  }, [appearance.barOpacity, appearance.blurAmount, glass3dEnabled]);
 
   const headerTickerLines = useMemo<string[]>(() => {
     if (chromecast.activeDevice?.name) {
@@ -2701,13 +2987,24 @@ export default function App() {
     [currentTrackId]
   );
 
+  const handleOfflineFormatFilterChange = useCallback((nextFilter: FormatFilter) => {
+    setFormatFilter(nextFilter);
+    setPlaybackScope('offline');
+    setPlaybackFolder('');
+  }, []);
+
   const handleSelectTrackToPlay = useCallback(
     (track: Track) => {
+      if (filteredLibraryTracks.some((t) => t.id === track.id)) {
+        setPlaybackScope('library');
+      } else {
+        setPlaybackScope('all');
+      }
       playTrack(track);
       setSettingsOpen(false);
       setActiveTab('player');
     },
-    [playTrack]
+    [filteredLibraryTracks, playTrack]
   );
 
   const handleFlyingNoteArrive = useCallback(() => {
@@ -2736,7 +3033,15 @@ export default function App() {
   }, [miniArrivalSeq, appearance.knittedWidgetEnabled]);
 
   const handleSelectOfflineTrackToPlay = useCallback(
-    (track: Track, sourceCoverRect?: DOMRect | null, coverSrc?: string) => {
+    (track: Track, sourceCoverRect?: DOMRect | null, coverSrc?: string, folderName?: string) => {
+      const cleanFolder = folderName?.trim() || '';
+      if (cleanFolder) {
+        setPlaybackScope('folder');
+        setPlaybackFolder(cleanFolder);
+      } else {
+        setPlaybackScope('offline');
+        setPlaybackFolder('');
+      }
       playTrack(track);
       setSettingsOpen(false);
 
@@ -2787,7 +3092,14 @@ export default function App() {
   const onlineRemainingBytes = Math.max(0, onlineQuotaBytes - onlineUsedBytes);
 
   return (
-    <div className="relative min-h-screen text-slate-900 bg-white">
+    <div
+      data-glass-3d={glass3dEnabled ? 'on' : 'off'}
+      style={{
+        ...surfaceStyle,
+        ...barSurfaceStyle,
+      }}
+      className="relative min-h-screen text-slate-900 bg-gradient-to-br from-sky-50/70 via-white to-indigo-50/70"
+    >
       {/* Custom Background Wallpaper & White Veil Layer (static blur on img for 60fps UI) */}
       {appearance.wallpaperUrl && (
         <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
@@ -2876,11 +3188,17 @@ export default function App() {
       />
 
       {/* Main Content Shell */}
-      <div className="relative z-10 min-h-[100dvh] flex flex-col">
+      <div
+        className={`flex flex-col ${
+          activeTab === 'offline'
+            ? 'fixed inset-0 z-10 overflow-hidden'
+            : 'relative z-10 min-h-[100dvh]'
+        }`}
+      >
         {/* Centered Top Bar */}
         <header
-          style={surfaceStyle}
-          className="sticky top-0 z-30 border-b border-slate-200/80"
+          style={barSurfaceStyle}
+          className="sticky top-0 z-30 shrink-0 tnhac-glass-3d-bar border-b border-white/60"
         >
           <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
             {/* Brand: Cute Knitted Yarn Icon BEFORE "Trình Phát TNhạc" + Scrolling Ticker */}
@@ -2913,7 +3231,7 @@ export default function App() {
             {/* Centered Nav Menu */}
             <nav
               aria-label="Điều hướng chính"
-              className="hidden sm:inline-flex justify-self-center items-center gap-1 p-1 rounded-xl bg-slate-100/85 border border-slate-200/70"
+              className="hidden sm:inline-flex justify-self-center items-center gap-1 p-1 rounded-xl tnhac-glass-3d-sub"
             >
               <button
                 type="button"
@@ -2923,7 +3241,7 @@ export default function App() {
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'player' && !settingsOpen
-                    ? 'bg-white text-sky-700 shadow-xs'
+                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2940,7 +3258,7 @@ export default function App() {
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'library' && !settingsOpen
-                    ? 'bg-white text-sky-700 shadow-xs'
+                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2955,7 +3273,7 @@ export default function App() {
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   activeTab === 'offline' && !settingsOpen
-                    ? 'bg-white text-sky-700 shadow-xs'
+                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2967,7 +3285,7 @@ export default function App() {
                 onClick={() => setSettingsOpen(true)}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
                   settingsOpen || activeTab === 'admin'
-                    ? 'bg-white text-sky-700 shadow-xs'
+                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2981,10 +3299,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setCastModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-xl transition-all whitespace-nowrap shrink-0 ${
                   sync.connected || chromecast.activeDevice
-                    ? 'border-sky-600 bg-sky-50 text-sky-700'
-                    : 'border-slate-200 bg-white/90 text-slate-700 hover:bg-slate-50'
+                    ? 'border border-sky-400/80 bg-sky-50/90 text-sky-700 shadow-xs'
+                    : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
                 }`}
                 title="Phát Chromecast hoặc đồng bộ nhiều thiết bị"
               >
@@ -3019,7 +3337,9 @@ export default function App() {
           className={`flex-1 max-w-[1320px] w-full mx-auto ${
             activeTab === 'player'
               ? 'px-2.5 sm:px-6 pt-2 pb-[60px] sm:py-3 flex flex-col'
-              : 'px-4 sm:px-6 pt-4 pb-20 sm:py-6'
+              : activeTab === 'offline'
+                ? 'px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 min-h-0 flex flex-col overflow-hidden'
+                : 'px-4 sm:px-6 pt-4 pb-20 sm:py-6'
           }`}
         >
           {/* Keep player mounted (hidden off-tab) for instant 0ms switch-back */}
@@ -3032,7 +3352,7 @@ export default function App() {
                   transform: playerDragY > 0 ? `translate3d(0, ${playerDragY}px, 0)` : undefined,
                   opacity: playerDragY > 0 ? Math.max(0.62, 1 - playerDragY / 260) : undefined,
                 }}
-                className={`flex-1 min-h-0 rounded-2xl border border-slate-200/80 p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 shadow-xs ${
+                className={`flex-1 min-h-0 rounded-2xl tnhac-glass-3d-panel p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 ${
                   isPlayerDragging ? '' : 'transition-[transform,opacity] duration-200 ease-out'
                 }`}
               >
@@ -3042,13 +3362,16 @@ export default function App() {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
-                      onClick={handleJumpToPlayingInList}
+                      onClick={() => {
+                        playUiSound('tap');
+                        handleJumpToPlayingInList();
+                      }}
                       aria-label="Cuộn về danh sách phát"
                       title="Cuộn về danh sách phát"
-                      className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-all active:scale-95 shrink-0 ${
+                      className={`tnhac-btn-press inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 ${
                         playerDragY >= 58
-                          ? 'border-sky-500 bg-sky-50 text-sky-700'
-                          : 'border-slate-200 bg-white/90 text-slate-600 hover:border-sky-300 hover:bg-white hover:text-sky-700'
+                          ? 'border border-sky-500 bg-sky-50 text-sky-700'
+                          : 'tnhac-glass-3d-sub text-slate-600 hover:text-sky-700'
                       }`}
                     >
                       <ChevronDown className="w-4 h-4 stroke-[2.25]" />
@@ -3060,13 +3383,16 @@ export default function App() {
                         aria-haspopup="listbox"
                         aria-expanded={openToolbarMenu === 'visualizer'}
                         aria-label="Chọn kiểu sóng nhạc"
-                        onClick={() =>
-                          setOpenToolbarMenu((prev) => (prev === 'visualizer' ? null : 'visualizer'))
-                        }
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        onClick={() => {
+                          playUiSound('tap');
+                          setOpenToolbarMenu((prev) =>
+                            prev === 'visualizer' ? null : 'visualizer'
+                          );
+                        }}
+                        className={`tnhac-btn-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
                           openToolbarMenu === 'visualizer'
-                            ? 'border-sky-600 bg-sky-50 text-sky-700'
-                            : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
+                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
+                            : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
                         }`}
                       >
                         <VisualizerModeIcon
@@ -3088,7 +3414,7 @@ export default function App() {
                       <div
                         role="listbox"
                         aria-label="Kiểu sóng nhạc"
-                        className="absolute left-0 top-full mt-1.5 z-30 min-w-[144px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                        className="absolute left-0 top-full mt-1.5 z-30 min-w-[144px] rounded-xl tnhac-glass-3d-modal p-1"
                       >
                         {VISUALIZER_OPTIONS.map((opt) => {
                           const active = visualizerMode === opt.id;
@@ -3099,6 +3425,7 @@ export default function App() {
                               role="option"
                               aria-selected={active}
                               onClick={() => {
+                                playUiSound('select');
                                 setVisualizerMode(opt.id);
                                 setOpenToolbarMenu(null);
                               }}
@@ -3135,11 +3462,14 @@ export default function App() {
                         aria-haspopup="listbox"
                         aria-expanded={openToolbarMenu === 'eq'}
                         aria-label="Chọn chế độ âm thanh Equalizer"
-                        onClick={() => setOpenToolbarMenu((prev) => (prev === 'eq' ? null : 'eq'))}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        onClick={() => {
+                          playUiSound('tap');
+                          setOpenToolbarMenu((prev) => (prev === 'eq' ? null : 'eq'));
+                        }}
+                        className={`tnhac-btn-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
                           openToolbarMenu === 'eq'
-                            ? 'border-sky-600 bg-sky-50 text-sky-700'
-                            : 'border-slate-200 bg-white/90 text-slate-700 hover:border-sky-300 hover:bg-white'
+                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
+                            : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
                         }`}
                       >
                         <EqPresetIcon
@@ -3160,7 +3490,7 @@ export default function App() {
                         <div
                           role="listbox"
                           aria-label="Chế độ Equalizer"
-                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] rounded-xl tnhac-glass-3d-modal p-1"
                         >
                           {(
                             Object.entries(EQ_PRESETS) as Array<
@@ -3175,6 +3505,7 @@ export default function App() {
                                 role="option"
                                 aria-selected={active}
                                 onClick={() => {
+                                  playUiSound('select');
                                   setEqPreset(id);
                                   setOpenToolbarMenu(null);
                                 }}
@@ -3209,15 +3540,16 @@ export default function App() {
                         aria-expanded={openToolbarMenu === 'trackMore'}
                         aria-label="Tùy chọn bài hát"
                         title="Edit tag & Ảnh cover bài hát"
-                        onClick={() =>
+                        onClick={() => {
+                          playUiSound('tap');
                           setOpenToolbarMenu((prev) =>
                             prev === 'trackMore' ? null : 'trackMore'
-                          )
-                        }
-                        className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors disabled:opacity-40 ${
+                          );
+                        }}
+                        className={`tnhac-btn-press inline-flex items-center justify-center w-8 h-8 rounded-lg disabled:opacity-40 ${
                           openToolbarMenu === 'trackMore'
-                            ? 'border-sky-600 bg-sky-50 text-sky-700'
-                            : 'border-slate-200 bg-white/90 text-slate-600 hover:border-sky-300 hover:bg-white hover:text-slate-900'
+                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
+                            : 'tnhac-glass-3d-sub text-slate-600 hover:text-slate-900'
                         }`}
                       >
                         <MoreVertical className="w-4 h-4" />
@@ -3227,12 +3559,13 @@ export default function App() {
                         <div
                           role="menu"
                           aria-label="Tùy chọn thông tin bài hát"
-                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[184px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[184px] rounded-xl tnhac-glass-3d-modal p-1"
                         >
                           <button
                             type="button"
                             role="menuitem"
                             onClick={() => {
+                              playUiSound('tap');
                               setOpenToolbarMenu(null);
                               setTrackEditMode('tag');
                             }}
@@ -3245,6 +3578,7 @@ export default function App() {
                             type="button"
                             role="menuitem"
                             onClick={() => {
+                              playUiSound('tap');
                               setOpenToolbarMenu(null);
                               setTrackEditMode('cover');
                             }}
@@ -3260,12 +3594,14 @@ export default function App() {
                 </div>
 
                 {/* Real-time TTPod Spectrum / Waveform / Karaoke Lyrics Stage */}
-                <div className="flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl border border-slate-100 bg-slate-50/40 overflow-hidden">
+                <div className="flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
                   <TTPodVisualizer
                     analyser={analyserState}
                     isPlaying={isPlaying && activeTab === 'player'}
                     mode={visualizerMode}
                     track={currentTrack}
+                    prevTrack={prevTrack}
+                    nextTrack={nextTrack}
                     appearance={appearance}
                     trackTitle={currentTrack?.title || 'TNhac'}
                     audioBadge={currentAudioBadge}
@@ -3278,7 +3614,7 @@ export default function App() {
                     onSearchLyricsOnline={handleSearchLyricsOnline}
                     onUpdateLyrics={handleUpdateTrackLyrics}
                     onDeleteLyrics={handleDeleteTrackLyrics}
-                    onSwipePrev={handlePrev}
+                    onSwipePrev={handleSwipePrev}
                     onSwipeNext={handleNext}
                   />
                 </div>
@@ -3294,7 +3630,10 @@ export default function App() {
                       <div ref={volumePopoverRef} className="relative shrink-0">
                         <button
                           type="button"
-                          onClick={() => setShowVolumePopover((v) => !v)}
+                          onClick={() => {
+                            playUiSound('tap');
+                            setShowVolumePopover((v) => !v);
+                          }}
                           aria-label={
                             muted
                               ? 'Bật âm thanh'
@@ -3309,7 +3648,7 @@ export default function App() {
                                 ? 'Âm lượng thiết bị'
                                 : 'Âm lượng'
                           }
-                          className={`relative w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+                          className={`tnhac-btn-press relative w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                             showVolumePopover || muted
                               ? 'text-sky-700 bg-sky-50'
                               : systemVolumeInfo?.isBluetooth
@@ -3327,7 +3666,7 @@ export default function App() {
                         </button>
 
                         {showVolumePopover && (
-                          <div className="absolute bottom-full left-0 mb-2 z-30 flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-md min-w-[180px]">
+                          <div className="absolute bottom-full left-0 mb-2 z-30 flex flex-col gap-1.5 rounded-xl tnhac-glass-3d-modal px-3 py-2.5 min-w-[180px]">
                             {isCapacitorNative() && (
                               <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
                                 <span className="inline-flex items-center gap-1 font-medium truncate max-w-[125px]">
@@ -3350,7 +3689,10 @@ export default function App() {
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={handleToggleMute}
+                                onClick={() => {
+                                  playUiSound('toggle');
+                                  handleToggleMute();
+                                }}
                                 aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
                                 className="text-slate-500 hover:text-sky-700 shrink-0"
                               >
@@ -3479,11 +3821,14 @@ export default function App() {
                   <div className="relative flex items-center justify-center gap-1 sm:gap-2.5 pt-0.5">
                     <button
                       type="button"
-                      onClick={() => setShuffle((v) => !v)}
+                      onClick={() => {
+                        playUiSound('toggle');
+                        setShuffle((v) => !v);
+                      }}
                       aria-label="Phát ngẫu nhiên"
-                      className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+                      className={`tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                         shuffle
-                          ? 'text-sky-700 bg-sky-50'
+                          ? 'text-sky-700 bg-sky-50 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
                       }`}
                     >
@@ -3492,11 +3837,14 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={cycleRepeatMode}
+                      onClick={() => {
+                        playUiSound('toggle');
+                        cycleRepeatMode();
+                      }}
                       aria-label="Chế độ lặp lại"
-                      className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+                      className={`tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                         repeatMode !== 'off'
-                          ? 'text-sky-700 bg-sky-50'
+                          ? 'text-sky-700 bg-sky-50 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
                       }`}
                       title={
@@ -3516,19 +3864,25 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={handlePrev}
+                      onClick={() => {
+                        playUiSound('prev');
+                        handlePrev();
+                      }}
                       aria-label="Bài trước"
-                      className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors"
+                      className="tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
                     >
                       <SkipBack className="w-5 h-5" />
                     </button>
 
                     <button
                       type="button"
-                      onClick={togglePlayPause}
+                      onClick={() => {
+                        playUiSound(isPlaying ? 'pause' : 'play');
+                        togglePlayPause();
+                      }}
                       aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
                       disabled={!currentTrack}
-                      className="w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm transition-transform active:scale-95 mx-0.5 sm:mx-1"
+                      className="tnhac-btn-play-press w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1"
                     >
                       {isPlaying ? (
                         <Pause className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -3539,9 +3893,12 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={handleNext}
+                      onClick={() => {
+                        playUiSound('next');
+                        handleNext();
+                      }}
                       aria-label="Bài tiếp theo"
-                      className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors"
+                      className="tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
                     >
                       <SkipForward className="w-5 h-5" />
                     </button>
@@ -3550,23 +3907,28 @@ export default function App() {
                       type="button"
                       disabled={!currentTrack}
                       onClick={() => {
-                        if (currentTrack) toggleFavorite(currentTrack.id);
+                        if (currentTrack) {
+                          const wasFav = favorites.includes(currentTrack.id);
+                          playUiSound(wasFav ? 'tap' : 'favorite');
+                          toggleFavorite(currentTrack.id);
+                        }
                       }}
                       aria-label={
                         currentTrack && favorites.includes(currentTrack.id)
                           ? 'Bỏ yêu thích'
                           : 'Thêm vào yêu thích'
                       }
-                      className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors disabled:opacity-40 ${
+                      className={`tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center disabled:opacity-40 ${
                         currentTrack && favorites.includes(currentTrack.id)
-                          ? 'text-rose-600 bg-rose-50'
+                          ? 'text-rose-600 bg-rose-50 shadow-2xs'
                           : 'text-slate-500 hover:text-rose-600 hover:bg-slate-100'
                       }`}
                     >
                       <Heart
+                        key={currentTrack && favorites.includes(currentTrack.id) ? 'fav-on' : 'fav-off'}
                         className={`w-4 h-4 ${
                           currentTrack && favorites.includes(currentTrack.id)
-                            ? 'fill-rose-500'
+                            ? 'fill-rose-500 animate-tnhac-heart-pop'
                             : ''
                         }`}
                       />
@@ -3574,10 +3936,13 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={handleJumpToPlayingInList}
+                      onClick={() => {
+                        playUiSound('tap');
+                        handleJumpToPlayingInList();
+                      }}
                       aria-label="Danh sách đang phát"
                       title="Mở bài đang phát trong Danh sách"
-                      className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50 transition-colors"
+                      className="tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50"
                     >
                       <ListMusic className="w-4 h-4" />
                     </button>
@@ -3632,7 +3997,7 @@ export default function App() {
                 searchQuery={searchQuery}
                 onSearchQueryChange={setSearchQuery}
                 formatFilter={formatFilter}
-                onFormatFilterChange={setFormatFilter}
+                onFormatFilterChange={handleOfflineFormatFilterChange}
                 offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
                 sortBy={offlineSortBy}
                 onSortChange={setOfflineSortBy}
@@ -3676,6 +4041,7 @@ export default function App() {
               currentTime={currentTime}
               duration={duration}
               arrivalSeq={miniArrivalSeq}
+              dockedInline={activeTab === 'offline'}
               onTogglePlay={togglePlayPause}
               onPrev={handlePrev}
               onNext={handleNext}
@@ -3684,19 +4050,24 @@ export default function App() {
           ) : (
             <div
               style={barSurfaceStyle}
-              className={`sticky bottom-14 sm:bottom-0 z-30 border-t border-slate-200/70 ${
+              className={`shrink-0 w-full ${
+                activeTab === 'offline' ? 'relative' : 'sticky bottom-14 sm:bottom-0'
+              } z-30 tnhac-glass-3d-docked-bar ${
                 fallbackSpringActive ? 'animate-tnhac-mini-spring' : ''
               }`}
             >
-              <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+              <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('player')}
-                  className="flex items-center gap-3 min-w-0 text-left"
+                  onClick={() => {
+                    playUiSound('tap');
+                    setActiveTab('player');
+                  }}
+                  className="tnhac-btn-press flex items-center gap-3 min-w-0 text-left rounded-xl"
                 >
                   <div
                     data-mini-player-cover="true"
-                    className="relative w-10 h-10 rounded-lg border border-slate-200 shrink-0 bg-white overflow-visible"
+                    className="relative w-10 h-10 rounded-lg border border-white/75 shrink-0 bg-white/60 overflow-visible"
                   >
                     <TrackCoverImage
                       track={currentTrack}
@@ -3733,22 +4104,28 @@ export default function App() {
                 </button>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="hidden sm:inline text-xs font-mono text-slate-400 mr-2">
+                  <span className="hidden sm:inline text-xs font-mono text-slate-500 mr-2">
                     {formatTime(currentTime)} / {formatTime(duration)}
                   </span>
                   <button
                     type="button"
-                    onClick={handlePrev}
+                    onClick={() => {
+                      playUiSound('prev');
+                      handlePrev();
+                    }}
                     aria-label="Bài trước"
-                    className="p-2 text-slate-600 hover:text-slate-900"
+                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
                   >
                     <SkipBack className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={togglePlayPause}
+                    onClick={() => {
+                      playUiSound(isPlaying ? 'pause' : 'play');
+                      togglePlayPause();
+                    }}
                     aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                    className="w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center"
+                    className="tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shadow-sm"
                   >
                     {isPlaying ? (
                       <Pause className="w-4 h-4" />
@@ -3758,9 +4135,12 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleNext}
+                    onClick={() => {
+                      playUiSound('next');
+                      handleNext();
+                    }}
                     aria-label="Bài tiếp theo"
-                    className="p-2 text-slate-600 hover:text-slate-900"
+                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
                   >
                     <SkipForward className="w-4 h-4" />
                   </button>
@@ -3773,15 +4153,18 @@ export default function App() {
         <nav
           style={barSurfaceStyle}
           aria-label="Thanh tab ứng dụng"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-slate-200/70 grid grid-cols-4"
+          className={`sm:hidden ${
+            activeTab === 'offline' ? 'shrink-0' : 'fixed bottom-0 inset-x-0'
+          } z-40 h-14 tnhac-glass-3d-bar border-t border-white/70 grid grid-cols-4`}
         >
           <button
             type="button"
             onClick={() => {
+              playUiSound('tap');
               setSettingsOpen(false);
               setActiveTab('player');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               activeTab === 'player' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
@@ -3793,10 +4176,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              playUiSound('tap');
               setSettingsOpen(false);
               setActiveTab('library');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               activeTab === 'library' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
@@ -3806,10 +4190,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              playUiSound('tap');
               setSettingsOpen(false);
               setActiveTab('offline');
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               activeTab === 'offline' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
@@ -3818,8 +4203,11 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setSettingsOpen((prev) => !prev)}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            onClick={() => {
+              playUiSound('tap');
+              setSettingsOpen((prev) => !prev);
+            }}
+            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               settingsOpen || activeTab === 'admin' ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >

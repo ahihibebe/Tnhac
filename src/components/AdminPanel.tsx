@@ -468,7 +468,7 @@ export const AdminPanel = memo(function AdminPanel({
       <div className="max-w-md mx-auto py-8 space-y-5">
         <div
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-7 shadow-sm space-y-6"
+          className="rounded-2xl tnhac-glass-3d-panel p-7 space-y-6"
         >
           <div className="space-y-1.5">
             <h2 className="text-xl font-bold text-slate-900">Đăng nhập quản trị nhạc</h2>
@@ -522,7 +522,7 @@ export const AdminPanel = memo(function AdminPanel({
         {/* Optional Server URL & auto-update from .txt */}
         <div
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3"
+          className="rounded-2xl tnhac-glass-3d-panel p-5 space-y-3"
         >
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
             <Server className="w-3.5 h-3.5 text-sky-600" />
@@ -576,7 +576,7 @@ export const AdminPanel = memo(function AdminPanel({
       {/* Admin Top Header Strip */}
       <div
         style={surfaceStyle}
-        className="rounded-2xl border border-slate-200/80 px-6 py-4 flex flex-wrap items-center justify-between gap-4"
+        className="rounded-2xl tnhac-glass-3d-panel px-6 py-4 flex flex-wrap items-center justify-between gap-4"
       >
         <div className="space-y-0.5">
           <h2 className="text-lg font-bold text-slate-900">
@@ -661,7 +661,7 @@ export const AdminPanel = memo(function AdminPanel({
         <form
           onSubmit={handleChangePassword}
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-5 flex flex-wrap items-end gap-3"
+          className="rounded-2xl tnhac-glass-3d-panel p-5 flex flex-wrap items-end gap-3"
         >
           <div className="flex-1 min-w-[220px]">
             <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -692,7 +692,7 @@ export const AdminPanel = memo(function AdminPanel({
         <form
           onSubmit={handleSaveB2Config}
           style={surfaceStyle}
-          className="rounded-2xl border border-slate-200/80 p-6 space-y-4"
+          className="rounded-2xl tnhac-glass-3d-panel p-6 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -791,7 +791,7 @@ export const AdminPanel = memo(function AdminPanel({
         <form
           onSubmit={handleUploadTrack}
           style={surfaceStyle}
-          className="lg:col-span-4 rounded-2xl border border-slate-200/80 p-6 space-y-4"
+          className="lg:col-span-4 rounded-2xl tnhac-glass-3d-panel p-6 space-y-4"
         >
           <div>
             <h3 className="text-base font-semibold text-slate-900">Tải nhạc lên</h3>
@@ -898,7 +898,7 @@ export const AdminPanel = memo(function AdminPanel({
         {/* Track Management Table */}
         <div
           style={surfaceStyle}
-          className="lg:col-span-8 rounded-2xl border border-slate-200/80 overflow-hidden"
+          className="lg:col-span-8 rounded-2xl tnhac-glass-3d-panel overflow-hidden"
         >
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
             <h3 className="text-base font-semibold text-slate-900">
@@ -1002,7 +1002,7 @@ export const AdminPanel = memo(function AdminPanel({
           <form
             onSubmit={handleSaveEdit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl p-6 space-y-4"
+            className="w-full max-w-lg rounded-2xl tnhac-glass-3d-modal p-6 space-y-4"
           >
             <div>
               <h3 className="text-base font-bold text-slate-900">Chỉnh sửa thông tin bài hát</h3>

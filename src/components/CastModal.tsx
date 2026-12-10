@@ -159,13 +159,13 @@ export function CastModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
+        className="w-full max-w-lg rounded-2xl tnhac-glass-3d-modal overflow-hidden flex flex-col max-h-[90vh]"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Chromecast và Đồng bộ nhiều thiết bị"
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-white/50 flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-slate-900">Phát Chromecast & Nhiều máy</h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -175,7 +175,7 @@ export function CastModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/50 transition-colors"
             aria-label="Đóng"
           >
             <X className="w-4 h-4" />
@@ -184,7 +184,7 @@ export function CastModal({
 
         {/* Mode Switcher */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"
               onClick={() => setTab('chromecast')}

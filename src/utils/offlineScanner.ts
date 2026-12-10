@@ -63,6 +63,7 @@ interface NativeTrackRaw {
   title: string;
   artist: string;
   album: string;
+  folderName?: string;
   duration: number;
   format: string;
   fileName: string;
@@ -143,6 +144,8 @@ interface NativeOfflineMusicPlugin {
     current: string;
     next: string;
     next2?: string;
+    activeStart?: number;
+    activeEnd?: number;
   }): Promise<{ ok: boolean }>;
   getSystemVolume?(): Promise<SystemVolumeInfo>;
   setSystemVolume?(opts: { volume: number; showUi?: boolean }): Promise<SystemVolumeInfo>;
@@ -1000,7 +1003,8 @@ export async function getOfflineTrackBlob(track: Track): Promise<Blob | null> {
 export async function filesToOfflineTracks(
   files: File[],
   folderLabel = 'Thư mục trên máy',
-  onProgress?: (progress: OfflineScanProgress) => void
+  onProgress?: (progress: OfflineScanProgress) => void,
+  folderByFile?: WeakMap<File, string>
 ): Promise<Track[]> {
   const audioFiles = files.filter((f) => isAudioFile(f.name));
   const total = audioFiles.length;
@@ -1056,7 +1060,15 @@ export async function filesToOfflineTracks(
 
     const title = fixMojibakeText(meta.title) || parsed.title;
     const artist = fixMojibakeText(meta.artist) || parsed.artist;
-    const album = fixMojibakeText(meta.album) || fixMojibakeText(folderLabel);
+    const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+    const relParts = relPath.split('/').filter(Boolean);
+    const relParentFolder = relParts.length >= 2 ? relParts[relParts.length - 2] : '';
+    const scannedFolderName =
+      fixMojibakeText(folderByFile?.get(file)) ||
+      fixMojibakeText(relParentFolder) ||
+      fixMojibakeText(folderLabel) ||
+      'Thư mục trên máy';
+    const album = fixMojibakeText(meta.album) || scannedFolderName;
 
     let bitrateKbps = meta.bitrateKbps;
     if (!bitrateKbps && duration > 0 && file.size > 0) {
@@ -1071,6 +1083,7 @@ export async function filesToOfflineTracks(
       title,
       artist,
       album,
+      folderName: scannedFolderName,
       duration,
       format: ext,
       fileName: fixMojibakeText(file.name) || file.name,
@@ -1218,6 +1231,7 @@ function mapNativeItemsToTracks(
     title: string;
     artist: string;
     album: string;
+    folderName?: string;
     duration: number;
     format: string;
     fileName: string;
@@ -1235,12 +1249,16 @@ function mapNativeItemsToTracks(
   lanBaseUrl: string
 ): Track[] {
   const now = new Date().toISOString();
-  return items.map((item) => ({
-    id: item.id,
-    title: fixMojibakeText(item.title) || item.fileName,
-    artist: fixMojibakeText(item.artist) || 'Nghệ sĩ chưa xác định',
-    album: fixMojibakeText(item.album) || 'Thiết bị Android',
-    duration: Number(item.duration) || 0,
+  return items.map((item) => {
+    const folderName =
+      fixMojibakeText(item.folderName) || fixMojibakeText(item.album) || 'Bộ nhớ điện thoại';
+    return {
+      id: item.id,
+      title: fixMojibakeText(item.title) || item.fileName,
+      artist: fixMojibakeText(item.artist) || 'Nghệ sĩ chưa xác định',
+      album: fixMojibakeText(item.album) || folderName,
+      folderName,
+      duration: Number(item.duration) || 0,
     format: item.format || 'AUDIO',
     fileName: item.fileName,
     fileSize: Number(item.fileSize) || 0,
@@ -1256,7 +1274,8 @@ function mapNativeItemsToTracks(
     lyrics: item.lyrics || undefined,
     createdAt: now,
     updatedAt: now,
-  }));
+  };
+  });
 }
 
 export async function scanNativeOfflineLibrary(
@@ -1424,12 +1443,15 @@ async function collectFromDirectoryHandle(
 ): Promise<{ tracks: Track[]; folderName: string }> {
   const folderLabel = rootHandle.name || 'Thư mục nhạc';
   const collectedFiles: File[] = [];
+  const folderByFile = new WeakMap<File, string>();
 
-  const walk = async (dir: DirectoryHandleLike, depth = 0) => {
+  const walk = async (dir: DirectoryHandleLike, depth = 0, currentFolder = folderLabel) => {
     if (depth > 4 || !dir.values) return;
+    const activeFolder = dir.name || currentFolder || folderLabel;
     for await (const entry of dir.values()) {
       if (entry.kind === 'file' && entry.getFile && isAudioFile(entry.name)) {
         const file = await entry.getFile();
+        folderByFile.set(file, activeFolder);
         collectedFiles.push(file);
         if (collectedFiles.length % 15 === 0) {
           onProgress?.({
@@ -1442,7 +1464,7 @@ async function collectFromDirectoryHandle(
           });
         }
       } else if (entry.kind === 'directory') {
-        await walk(entry, depth + 1);
+        await walk(entry, depth + 1, entry.name || activeFolder);
       }
     }
   };
@@ -1454,8 +1476,13 @@ async function collectFromDirectoryHandle(
     total: 0,
     addedTracks: [],
   });
-  await walk(rootHandle);
-  const tracks = await filesToOfflineTracks(collectedFiles, folderLabel, onProgress);
+  await walk(rootHandle, 0, folderLabel);
+  const tracks = await filesToOfflineTracks(
+    collectedFiles,
+    folderLabel,
+    onProgress,
+    folderByFile
+  );
   return { tracks, folderName: folderLabel };
 }
 
@@ -1758,6 +1785,8 @@ export async function updateNativeWidgetLyrics(opts: {
   current: string;
   next: string;
   next2?: string;
+  activeStart?: number;
+  activeEnd?: number;
 }): Promise<void> {
   const plugin = getNativeOfflinePlugin();
   if (!plugin?.updateWidgetLyrics) return;

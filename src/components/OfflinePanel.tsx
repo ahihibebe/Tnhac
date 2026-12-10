@@ -11,6 +11,10 @@ import {
 import {
   ArrowUpDown,
   BarChart3,
+  Check,
+  ChevronDown,
+  Folder,
+  FolderOpen,
   FolderSearch,
   ListMusic,
   RefreshCw,
@@ -23,7 +27,14 @@ import type {
   OfflineSortBy,
   Track,
 } from '../types/music';
-import { formatBitAndKhz, formatTime, isHiFiTrack, isHiResAudio } from '../utils/format';
+import {
+  formatBitAndKhz,
+  formatTime,
+  isHiFiTrack,
+  isHiResAudio,
+  resolveTrackFolderName,
+} from '../utils/format';
+import { playUiSound } from '../utils/uiSounds';
 import { MarqueeText } from './MarqueeText';
 import { TrackCoverImage } from './TrackCoverImage';
 
@@ -39,6 +50,9 @@ interface OfflineScanStatsLite {
   total: number;
   currentFileName?: string;
 }
+
+type OfflineSubTab = 'list' | 'stats' | 'folder';
+const SUB_TAB_ORDER: OfflineSubTab[] = ['list', 'stats', 'folder'];
 
 interface OfflinePanelProps {
   surfaceStyle: CSSProperties;
@@ -62,7 +76,8 @@ interface OfflinePanelProps {
   onSelectTrackToPlay: (
     track: Track,
     sourceCoverRect?: DOMRect | null,
-    coverSrc?: string
+    coverSrc?: string,
+    folderName?: string
   ) => void;
 }
 
@@ -88,10 +103,38 @@ export const OfflinePanel = memo(function OfflinePanel({
   onSelectTrackToPlay,
 }: OfflinePanelProps) {
   const isDesktop = useIsDesktop();
-  const [offlineSubTab, setOfflineSubTab] = useState<'list' | 'stats'>('list');
+  const [offlineSubTab, setOfflineSubTab] = useState<OfflineSubTab>('list');
+  const [selectedFolder, setSelectedFolder] = useState<string>('');
+  const [folderCoverSeed, setFolderCoverSeed] = useState(0);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [justTappedTrackId, setJustTappedTrackId] = useState<string | null>(null);
+  const tappedTrackTimerRef = useRef<number | null>(null);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
+  const swipeAreaRef = useRef<HTMLDivElement | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const railRef = useRef<HTMLDivElement | null>(null);
+
+  const [tabSwipeOffsetX, setTabSwipeOffsetX] = useState(0);
+  const [isTabSwipingX, setIsTabSwipingX] = useState(false);
+  const tabSuppressClickUntilRef = useRef(0);
+  const tabSwipeRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    lastX: number;
+    startTime: number;
+    locked: 'none' | 'x' | 'y';
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    startTime: 0,
+    locked: 'none',
+  });
 
   const [scrollMetrics, setScrollMetrics] = useState({
     scrollTop: 0,
@@ -107,6 +150,60 @@ export const OfflinePanel = memo(function OfflinePanel({
     pointerId: number | null;
     grabOffsetPx: number;
   }>({ active: false, pointerId: null, grabOffsetPx: 14 });
+
+  const activeFormatOption = useMemo(
+    () => offlineFormatOptions.find((f) => f.id === formatFilter) || null,
+    [offlineFormatOptions, formatFilter]
+  );
+  const listTabLabel =
+    formatFilter === 'all' || !activeFormatOption ? 'Tất cả' : activeFormatOption.label;
+
+  useEffect(() => {
+    if (offlineSubTab === 'folder') {
+      setFolderCoverSeed((prev) => prev + 1);
+    }
+  }, [offlineSubTab]);
+
+  const folderGroups = useMemo(() => {
+    void folderCoverSeed;
+    const map = new Map<string, Track[]>();
+    for (const track of filteredOfflineTracks) {
+      const folderName = resolveTrackFolderName(track);
+      const bucket = map.get(folderName);
+      if (bucket) {
+        bucket.push(track);
+      } else {
+        map.set(folderName, [track]);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([name, tracks]) => {
+        const withCover = tracks.filter((t) => Boolean(t.coverUrl?.trim()));
+        const pool = withCover.length > 0 ? withCover : tracks;
+        const coverTrack = pool[Math.floor(Math.random() * pool.length)] || tracks[0];
+        return {
+          name,
+          tracks,
+          coverTrack,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi', { sensitivity: 'base' }));
+  }, [filteredOfflineTracks, folderCoverSeed]);
+
+  useEffect(() => {
+    if (folderGroups.length === 0) {
+      if (selectedFolder !== '') setSelectedFolder('');
+      return;
+    }
+    if (!folderGroups.some((g) => g.name === selectedFolder)) {
+      setSelectedFolder(folderGroups[0].name);
+    }
+  }, [folderGroups, selectedFolder]);
+
+  const activeFolderGroup = useMemo(
+    () => folderGroups.find((g) => g.name === selectedFolder) || folderGroups[0] || null,
+    [folderGroups, selectedFolder]
+  );
 
   const jumpTargetIndex = useMemo(() => {
     if (!jumpToTrack?.trackId) return -1;
@@ -150,14 +247,46 @@ export const OfflinePanel = memo(function OfflinePanel({
     observer.observe(scroller);
     if (railRef.current) observer.observe(railRef.current);
     return () => observer.disconnect();
-  }, [syncScrollMetrics, visibleTracks.length, isDesktop, filteredOfflineTracks.length]);
+  }, [syncScrollMetrics, visibleTracks.length, isDesktop, filteredOfflineTracks.length, offlineSubTab]);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setSortMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSortMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sortMenuOpen]);
 
   useEffect(() => {
     return () => {
       if (swingResetTimerRef.current !== null) {
         window.clearTimeout(swingResetTimerRef.current);
       }
+      if (tappedTrackTimerRef.current !== null) {
+        window.clearTimeout(tappedTrackTimerRef.current);
+      }
     };
+  }, []);
+
+  const triggerRowTapFeedback = useCallback((trackId: string) => {
+    playUiSound('select');
+    setJustTappedTrackId(trackId);
+    if (tappedTrackTimerRef.current !== null) {
+      window.clearTimeout(tappedTrackTimerRef.current);
+    }
+    tappedTrackTimerRef.current = window.setTimeout(() => {
+      setJustTappedTrackId((prev) => (prev === trackId ? null : prev));
+    }, 440);
   }, []);
 
   const handleListScroll = () => {
@@ -183,7 +312,104 @@ export const OfflinePanel = memo(function OfflinePanel({
     syncScrollMetrics();
   };
 
-  // Scrollbar geometry: Flagpole anchor at top -> cord/pole -> Mario Superman thumb
+  // Horizontal tab swipe across: Tất cả <-> Thống kê <-> Thư mục
+  const resetTabSwipe = () => {
+    tabSwipeRef.current.active = false;
+    tabSwipeRef.current.pointerId = null;
+    tabSwipeRef.current.locked = 'none';
+    setIsTabSwipingX(false);
+    setTabSwipeOffsetX(0);
+  };
+
+  const handleTabAreaPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target) {
+      if (target.closest('input, textarea, select, [data-no-tab-swipe="true"]')) return;
+      const horizTableScroller = target.closest('[data-horiz-table-scroll="true"]') as HTMLElement | null;
+      if (horizTableScroller && horizTableScroller.scrollWidth > horizTableScroller.clientWidth + 4) {
+        return;
+      }
+    }
+    tabSwipeRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      startTime: performance.now(),
+      locked: 'none',
+    };
+    setIsTabSwipingX(false);
+  };
+
+  const handleTabAreaPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const g = tabSwipeRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    g.lastX = e.clientX;
+
+    if (g.locked === 'none') {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+        g.locked = 'x';
+        setIsTabSwipingX(true);
+      } else {
+        g.locked = 'y';
+        setIsTabSwipingX(false);
+        setTabSwipeOffsetX(0);
+        return;
+      }
+    }
+
+    if (g.locked === 'x') {
+      const curIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
+      let dampedDx = dx;
+      if ((curIdx === 0 && dx > 0) || (curIdx === SUB_TAB_ORDER.length - 1 && dx < 0)) {
+        dampedDx = dx * 0.25;
+      }
+      const maxWidth = swipeAreaRef.current?.clientWidth || 320;
+      setTabSwipeOffsetX(Math.max(-maxWidth, Math.min(maxWidth, dampedDx)));
+    }
+  };
+
+  const handleTabAreaPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const g = tabSwipeRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    const dx = g.lastX - g.startX;
+    const elapsed = Math.max(1, performance.now() - g.startTime);
+    const velocityX = Math.abs(dx) / elapsed;
+    const wasLockedX = g.locked === 'x';
+
+    resetTabSwipe();
+
+    if (wasLockedX) {
+      tabSuppressClickUntilRef.current = Date.now() + 240;
+      const curIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
+      const containerW = swipeAreaRef.current?.clientWidth || 320;
+      const triggered =
+        Math.abs(dx) >= Math.min(72, containerW * 0.2) ||
+        (Math.abs(dx) >= 32 && velocityX >= 0.36);
+
+      if (triggered) {
+        if (dx < 0 && curIdx < SUB_TAB_ORDER.length - 1) {
+          setOfflineSubTab(SUB_TAB_ORDER[curIdx + 1]);
+        } else if (dx > 0 && curIdx > 0) {
+          setOfflineSubTab(SUB_TAB_ORDER[curIdx - 1]);
+        }
+      }
+    }
+  };
+
+  const handleTabAreaClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (Date.now() < tabSuppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  // Scrollbar geometry: Flagpole anchor at top -> cord/pole -> Mario climber thumb
   const ROPE_START_Y = 26;
   const MIN_ROPE_LEN = 6;
   const THUMB_HEIGHT = 42;
@@ -275,7 +501,7 @@ export const OfflinePanel = memo(function OfflinePanel({
   useEffect(() => {
     if (!jumpToTrack?.trackId || jumpTargetIndex < 0) return;
     const timer = window.setTimeout(() => {
-      const root = sectionRef.current;
+      const root = listScrollRef.current || sectionRef.current;
       if (!root) return;
       const escapedId =
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
@@ -360,592 +586,226 @@ export const OfflinePanel = memo(function OfflinePanel({
     };
   }, [offlineTracks]);
 
-  return (
-    <section
-      ref={sectionRef}
-      style={surfaceStyle}
-      className="rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs"
-    >
-      <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-100 space-y-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <h1 className="text-xl font-bold text-slate-900 truncate">Danh sách nhạc</h1>
+  const activeSubIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={scanningOffline}
-              onClick={onScanDownloadsFolder}
-              aria-label={scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}
-              title={scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}
-              className="w-9 h-9 inline-flex items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors shrink-0"
-            >
-              <FolderSearch className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              disabled={scanningOffline}
-              onClick={onRefreshOffline}
-              aria-label="Làm mới"
-              title="Làm mới"
-              className="w-9 h-9 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors shrink-0"
-            >
-              <RefreshCw className={`w-4 h-4 ${scanningOffline ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        {/* Sub-tabs: Danh sách & Thống kê */}
-        <div
-          role="tablist"
-          aria-label="Chế độ xem danh sách nhạc"
-          className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100/90 p-1"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={offlineSubTab === 'list'}
-            onClick={() => setOfflineSubTab('list')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-              offlineSubTab === 'list'
-                ? 'bg-white text-sky-700 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ListMusic className="w-3.5 h-3.5 shrink-0" />
-            <span>Danh sách</span>
-            <span className="font-mono text-[11px] opacity-80 tabular-nums">
-              ({filteredOfflineTracks.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={offlineSubTab === 'stats'}
-            onClick={() => setOfflineSubTab('stats')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-              offlineSubTab === 'stats'
-                ? 'bg-white text-sky-700 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-            <span>Thống kê</span>
-            {formatFilter !== 'all' && (
-              <span
-                className="w-1.5 h-1.5 rounded-full bg-sky-600 shrink-0"
-                title="Đang áp dụng bộ lọc định dạng"
-              />
-            )}
-          </button>
-        </div>
-
-        {scanningOffline && (
-          <div className="rounded-xl border border-sky-200/80 bg-sky-50/70 p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-sky-900 truncate">
-                  {offlineScanStats?.phase === 'discovering'
-                    ? `Đang tìm nhạc trong "${offlineScanStats.folderName}" (${offlineScanStats.scanned} tệp)...`
-                    : offlineScanStats?.phase === 'saving'
-                      ? `Đang lưu bộ nhớ đệm ${offlineScanStats.total} bài hát...`
-                      : `Đang quét nhanh "${offlineScanStats?.folderName || 'Download'}": ${
-                          offlineScanStats?.scanned || 0
-                        } / ${Math.max(
-                          offlineScanStats?.total || 0,
-                          offlineScanStats?.scanned || 0
-                        )} bài`}
-                </p>
-                {offlineScanStats?.currentFileName && (
-                  <p className="text-[11px] font-mono text-sky-700/90 truncate mt-0.5">
-                    {offlineScanStats.currentFileName}
-                  </p>
-                )}
-              </div>
-              <span className="text-xs font-mono font-bold text-sky-800 tabular-nums shrink-0">
-                {offlineScanStats && offlineScanStats.total > 0
-                  ? `${Math.min(
-                      100,
-                      Math.round((offlineScanStats.scanned / offlineScanStats.total) * 100)
-                    )}%`
-                  : '...'}
-              </span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
-              <div
-                className="h-full bg-sky-600 transition-all duration-150"
-                style={{
-                  width: `${
-                    offlineScanStats && offlineScanStats.total > 0
-                      ? Math.min(
-                          100,
-                          Math.round((offlineScanStats.scanned / offlineScanStats.total) * 100)
-                        )
-                      : 35
-                  }%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {offlineSubTab === 'list' ? (
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => onSearchQueryChange(e.target.value)}
-                placeholder="Tìm bài hát theo tên, ca sĩ..."
-                className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
-              />
-            </div>
-
-            <div className="inline-flex items-center gap-1.5 shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 focus-within:border-sky-600">
-              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <label
-                htmlFor="offline-sort-select"
-                className="text-slate-500 font-medium hidden sm:inline whitespace-nowrap"
-              >
-                Sắp xếp:
-              </label>
-              <select
-                id="offline-sort-select"
-                aria-label="Sắp xếp"
-                value={sortBy}
-                onChange={(e) => onSortChange(e.target.value as OfflineSortBy)}
-                className="bg-transparent font-semibold text-slate-800 focus:outline-none cursor-pointer pr-0.5"
-              >
-                <option value="recent">Gần đây</option>
-                <option value="folder">Thư mục</option>
-                <option value="name">Theo tên</option>
-              </select>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-sky-200/80 bg-sky-50/70 p-3.5 space-y-2.5">
-              <div className="space-y-1.5">
-                <div className="h-2.5 w-full rounded-full bg-slate-200/80 overflow-hidden flex">
-                  {offlineTracks.length > 0 && (
-                    <>
-                      {losslessPct > 0 && (
-                        <div
-                          className="h-full bg-sky-500 transition-all duration-200"
-                          style={{ width: `${losslessPct}%` }}
-                          title={`Nhạc Lossless: ${losslessPct}%`}
-                        />
-                      )}
-                      {hiResPct > 0 && (
-                        <div
-                          className="h-full bg-blue-700 transition-all duration-200"
-                          style={{ width: `${hiResPct}%` }}
-                          title={`Nhạc Hi-Res Audio: ${hiResPct}%`}
-                        />
-                      )}
-                      {k320Pct > 0 && (
-                        <div
-                          className="h-full bg-emerald-500 transition-all duration-200"
-                          style={{ width: `${k320Pct}%` }}
-                          title={`Nhạc 320k: ${k320Pct}%`}
-                        />
-                      )}
-                      {otherPct > 0 && (
-                        <div
-                          className="h-full bg-slate-300 transition-all duration-200"
-                          style={{ width: `${otherPct}%` }}
-                          title={`Định dạng khác: ${otherPct}%`}
-                        />
-                      )}
-                    </>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-medium text-slate-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-xs bg-sky-500 shrink-0" />
-                    <span>
-                      Lossless{' '}
-                      <span className="font-mono font-bold text-sky-800 tabular-nums">
-                        {losslessPct}%
-                      </span>
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-xs bg-blue-700 shrink-0" />
-                    <span>
-                      Hi-Res Audio{' '}
-                      <span className="font-mono font-bold text-blue-900 tabular-nums">
-                        {hiResPct}%
-                      </span>
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-xs bg-emerald-500 shrink-0" />
-                    <span>
-                      320k{' '}
-                      <span className="font-mono font-bold text-emerald-800 tabular-nums">
-                        {k320Pct}%
-                      </span>
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-xs bg-slate-300 shrink-0" />
-                    <span>
-                      Còn lại{' '}
-                      <span className="font-mono font-bold text-slate-700 tabular-nums">
-                        {otherPct}%
-                      </span>
-                    </span>
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div
-                  className="rounded-lg bg-white/85 border border-sky-100 px-2 py-2 flex items-center justify-center gap-1.5"
-                  title="Tổng bài"
-                  aria-label={`Tổng bài: ${offlineTracks.length}`}
-                >
-                  <ListMusic className="w-4 h-4 text-slate-600 shrink-0" />
-                  <span className="text-xs font-bold font-mono text-slate-900 tabular-nums">
-                    {offlineTracks.length}
-                  </span>
-                </div>
-                <div
-                  className="rounded-lg bg-white/85 border border-sky-100 px-2 py-2 flex items-center justify-center gap-1.5"
-                  title="Hi-Res Audio"
-                  aria-label={`Hi-Res Audio: ${hiResCount}`}
-                >
-                  <svg viewBox="0 0 32 22" className="w-7 h-5 shrink-0" aria-hidden="true">
-                    <rect
-                      x="0.75"
-                      y="0.75"
-                      width="30.5"
-                      height="20.5"
-                      rx="4"
-                      fill="#0f172a"
-                      stroke="#f59e0b"
-                      strokeWidth="1.5"
-                    />
-                    <text
-                      x="16"
-                      y="9.5"
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize="7.5"
-                      fontWeight="800"
-                      fontFamily="system-ui, -apple-system, sans-serif"
-                      letterSpacing="0.4"
-                    >
-                      Hi
-                    </text>
-                    <text
-                      x="16"
-                      y="18"
-                      textAnchor="middle"
-                      fill="#fbbf24"
-                      fontSize="7.5"
-                      fontWeight="900"
-                      fontFamily="system-ui, -apple-system, sans-serif"
-                      letterSpacing="0.5"
-                    >
-                      RES
-                    </text>
-                  </svg>
-                  <span className="text-xs font-bold font-mono text-blue-900 tabular-nums">
-                    {hiResCount}
-                  </span>
-                </div>
-                <div
-                  className="rounded-lg bg-white/85 border border-sky-100 px-2 py-2 flex items-center justify-center gap-1.5"
-                  title="Lossless"
-                  aria-label={`Lossless: ${hiFiCount}`}
-                >
-                  <svg viewBox="0 0 44 22" className="w-10 h-5 shrink-0" aria-hidden="true">
-                    <rect
-                      x="0.75"
-                      y="0.75"
-                      width="42.5"
-                      height="20.5"
-                      rx="4"
-                      fill="#0284c7"
-                      stroke="#0369a1"
-                      strokeWidth="1.5"
-                    />
-                    <path
-                      d="M11 7C13 4 15 4 17 7C19.5 10.5 24.5 10.5 27 7C29 4 31 4 33 7"
-                      fill="none"
-                      stroke="#bae6fd"
-                      strokeWidth="1.4"
-                      strokeLinecap="round"
-                    />
-                    <path
-                      d="M11 7C13 10 15 10 17 7C19.5 3.5 24.5 3.5 27 7C29 10 31 10 33 7"
-                      fill="none"
-                      stroke="#ffffff"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                    <text
-                      x="22"
-                      y="18.2"
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize="7.4"
-                      fontWeight="800"
-                      fontFamily="system-ui, -apple-system, sans-serif"
-                      letterSpacing="0.1"
-                    >
-                      Lossless
-                    </text>
-                  </svg>
-                  <span className="text-xs font-bold font-mono text-sky-800 tabular-nums">
-                    {hiFiCount}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-800">Bộ lọc định dạng tệp</span>
-                <span className="font-mono text-slate-500 tabular-nums">
-                  {filteredOfflineTracks.length} / {offlineTracks.length} bài
-                </span>
-              </div>
-              <div className="space-y-1.5 max-w-lg">
-                {[
-                  offlineFormatOptions.slice(0, Math.ceil(offlineFormatOptions.length / 2)),
-                  offlineFormatOptions.slice(Math.ceil(offlineFormatOptions.length / 2)),
-                ].map((row, rowIdx) => (
-                  <div key={rowIdx} className="flex items-center gap-1.5">
-                    {row.map((fmt) => (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={() => onFormatFilterChange(fmt.id)}
-                        className={`flex-1 min-w-0 px-1.5 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border text-center transition-colors whitespace-nowrap truncate ${
-                          formatFilter === fmt.id
-                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        {fmt.label}
-                      </button>
-                    ))}
-                  </div>
-                ))}
-              </div>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => setOfflineSubTab('list')}
-                  className="w-full py-2 px-3 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 transition-colors"
-                >
-                  Xem danh sách ({filteredOfflineTracks.length} bài)
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {offlineSubTab === 'stats' ? null : filteredOfflineTracks.length === 0 ? (
-        <div className="p-12 text-center space-y-3">
+  const renderTrackTableOrRows = (
+    items: Track[],
+    opts: { withMarioRail: boolean; includeShowMore?: boolean; folderName?: string }
+  ) => {
+    if (items.length === 0) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
           <ListMusic className="w-8 h-8 text-slate-300 mx-auto" />
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-slate-600">
             {offlineTracks.length === 0
               ? 'Danh sách chưa có bài hát nào. Bấm biểu tượng Quét nhạc ở góc trên phải để thêm nhạc trên máy.'
               : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
           </p>
         </div>
-      ) : (
-        <div className="relative">
-          {!isDesktop ? (
-            <div
-              ref={listScrollRef}
-              onScroll={handleListScroll}
-              className="tnhac-hide-scrollbar max-h-[454px] overflow-y-auto divide-y divide-slate-100 pr-8"
-            >
-              {visibleTracks.map((track, idx) => {
-                const isActive = currentTrackId === track.id;
-                const bitKhz = formatBitAndKhz(track);
-                return (
-                  <button
-                    key={track.id}
-                    data-track-id={track.id}
-                    type="button"
-                    onClick={(e) => {
-                      const coverEl =
-                        e.currentTarget.querySelector<HTMLElement>('[data-offline-cover="true"]');
-                      const rect = coverEl?.getBoundingClientRect() ?? null;
-                      const imgEl = coverEl?.querySelector('img');
-                      const coverSrc = imgEl?.currentSrc || imgEl?.src || undefined;
-                      onSelectTrackToPlay(track, rect, coverSrc);
-                    }}
-                    className={`tnhac-list-row w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left transition-colors ${
-                      isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
+      );
+    }
+
+    return (
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {!isDesktop ? (
+          <div
+            ref={opts.withMarioRail ? listScrollRef : undefined}
+            onScroll={opts.withMarioRail ? handleListScroll : undefined}
+            className={`tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto divide-y divide-white/45 ${
+              opts.withMarioRail ? 'pr-8' : 'pr-1'
+            }`}
+          >
+            {items.map((track, idx) => {
+              const isActive = currentTrackId === track.id;
+              const isJustTapped = justTappedTrackId === track.id;
+              const bitKhz = formatBitAndKhz(track);
+              return (
+                <button
+                  key={track.id}
+                  data-track-id={track.id}
+                  type="button"
+                  onClick={(e) => {
+                    triggerRowTapFeedback(track.id);
+                    const coverEl =
+                      e.currentTarget.querySelector<HTMLElement>('[data-offline-cover="true"]');
+                    const rect = coverEl?.getBoundingClientRect() ?? null;
+                    const imgEl = coverEl?.querySelector('img');
+                    const coverSrc = imgEl?.currentSrc || imgEl?.src || undefined;
+                    onSelectTrackToPlay(track, rect, coverSrc, opts.folderName);
+                  }}
+                  className={`tnhac-list-row tnhac-row-press w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left ${
+                    isJustTapped ? 'tnhac-row-tap-flash' : ''
+                  } ${
+                    isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
+                  }`}
+                >
+                  <span className="min-w-[18px] text-[11px] font-mono text-slate-500 text-center tabular-nums shrink-0">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <div
+                    data-offline-cover="true"
+                    className={`relative w-10 h-10 rounded-lg overflow-hidden border border-white/75 shrink-0 bg-white/70 shadow-2xs transition-transform duration-200 ${
+                      isJustTapped ? 'scale-105 ring-2 ring-sky-400/70' : ''
                     }`}
                   >
-                    <span className="min-w-[18px] text-[11px] font-mono text-slate-400 text-center tabular-nums shrink-0">
-                      {String(idx + 1).padStart(2, '0')}
+                    <TrackCoverImage
+                      track={track}
+                      appearance={appearance}
+                      alt={track.title}
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
+                      {track.format}
                     </span>
-                    <div
-                      data-offline-cover="true"
-                      className="relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white"
-                    >
-                      <TrackCoverImage
-                        track={track}
-                        appearance={appearance}
-                        alt={track.title}
-                        className="w-full h-full object-cover"
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    {isActive ? (
+                      <MarqueeText
+                        text={track.title}
+                        className="text-sm text-sky-700 font-semibold"
                       />
-                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
-                        {track.format}
-                      </span>
+                    ) : (
+                      <p className="text-sm text-slate-900 font-medium truncate">{track.title}</p>
+                    )}
+                    <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-600">
+                      <span className="min-w-0 truncate">{track.artist}</span>
+                      {bitKhz ? (
+                        <span className="font-mono text-[11px] text-sky-700 shrink-0">
+                          {bitKhz}
+                        </span>
+                      ) : null}
                     </div>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      {isActive ? (
-                        <MarqueeText
-                          text={track.title}
-                          className="text-sm text-sky-700 font-semibold"
-                        />
-                      ) : (
-                        <p className="text-sm text-slate-900 font-medium truncate">{track.title}</p>
-                      )}
-                      <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-500">
-                        <span className="min-w-0 truncate">{track.artist}</span>
-                        {bitKhz ? (
-                          <span className="font-mono text-[11px] text-sky-700 shrink-0">
-                            {bitKhz}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <span className="text-xs font-mono text-slate-400 shrink-0 tabular-nums">
-                      {track.duration > 0 ? formatTime(track.duration) : '—'}
-                    </span>
-                  </button>
-                );
-              })}
-              {hasMore && (
-                <div ref={sentinelRef} className="p-4 text-center">
-                  <button
-                    type="button"
-                    onClick={showMore}
-                    className="text-xs font-semibold text-sky-700 hover:underline"
-                  >
-                    Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div
-              ref={listScrollRef}
-              onScroll={handleListScroll}
-              className="tnhac-hide-scrollbar max-h-[495px] overflow-y-auto overflow-x-auto pr-8"
-            >
-              <table className="w-full text-left border-collapse">
-                <thead className="sticky top-0 z-10 bg-white/95 backdrop-blur-xs shadow-[0_1px_0_0_rgba(241,245,249,1)]">
-                  <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
-                    <th className="py-3 pl-2.5 pr-1.5 w-8">#</th>
-                    <th className="py-3 pl-1.5 pr-3">Bài hát</th>
-                    <th className="py-3 px-3">Ca sĩ</th>
-                    <th className="py-3 px-3 hidden md:table-cell">Thư mục</th>
-                    <th className="py-3 px-3 text-right">Định dạng</th>
-                    <th className="py-3 pl-3 pr-2 text-right">Thời gian</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {visibleTracks.map((track, idx) => {
-                    const isActive = currentTrackId === track.id;
-                    const bitKhz = formatBitAndKhz(track);
-                    return (
-                      <tr
-                        key={track.id}
-                        data-track-id={track.id}
-                        onClick={(e) => {
-                          const coverEl =
-                            e.currentTarget.querySelector<HTMLElement>('[data-offline-cover="true"]');
-                          const rect = coverEl?.getBoundingClientRect() ?? null;
-                          const imgEl = coverEl?.querySelector('img');
-                          const coverSrc = imgEl?.currentSrc || imgEl?.src || undefined;
-                          onSelectTrackToPlay(track, rect, coverSrc);
-                        }}
-                        className={`tnhac-list-row h-[64px] cursor-pointer transition-colors ${
-                          isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
-                        }`}
-                      >
-                        <td className="py-2 pl-2.5 pr-1.5 font-mono text-xs text-slate-400 tabular-nums">
-                          {String(idx + 1).padStart(2, '0')}
-                        </td>
-                        <td className="py-2 pl-1.5 pr-3 font-medium text-slate-900">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              data-offline-cover="true"
-                              className="relative w-10 h-10 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white"
-                            >
-                              <TrackCoverImage
-                                track={track}
-                                appearance={appearance}
-                                alt={track.title}
-                                className="w-full h-full object-cover"
-                              />
-                              <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
-                                {track.format}
-                              </span>
-                            </div>
-                            {isActive ? (
-                              <MarqueeText
-                                text={track.title}
-                                className="max-w-[240px] lg:max-w-[320px] text-sky-700 font-semibold"
-                              />
-                            ) : (
-                              <span className="max-w-[240px] lg:max-w-[320px] truncate">
-                                {track.title}
-                              </span>
-                            )}
+                  </div>
+                  <span className="text-xs font-mono text-slate-500 shrink-0 tabular-nums">
+                    {track.duration > 0 ? formatTime(track.duration) : '—'}
+                  </span>
+                </button>
+              );
+            })}
+            {opts.includeShowMore && hasMore && (
+              <div ref={sentinelRef} className="p-4 text-center">
+                <button
+                  type="button"
+                  onClick={showMore}
+                  className="text-xs font-semibold text-sky-700 hover:underline"
+                >
+                  Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            ref={opts.withMarioRail ? listScrollRef : undefined}
+            onScroll={opts.withMarioRail ? handleListScroll : undefined}
+            data-horiz-table-scroll="true"
+            className={`tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-auto ${
+              opts.withMarioRail ? 'pr-8' : 'pr-1'
+            }`}
+          >
+            <table className="w-full text-left border-collapse">
+              <thead className="sticky top-0 z-10 tnhac-glass-3d-sub">
+                <tr className="border-b border-white/50 text-xs font-semibold text-slate-600">
+                  <th className="py-2.5 pl-2.5 pr-1.5 w-8">#</th>
+                  <th className="py-2.5 pl-1.5 pr-3">Bài hát</th>
+                  <th className="py-2.5 px-3">Ca sĩ</th>
+                  <th className="py-2.5 px-3 hidden md:table-cell">Thư mục</th>
+                  <th className="py-2.5 px-3 text-right">Chất lượng</th>
+                  <th className="py-2.5 pl-3 pr-2 text-right">Thời gian</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/40 text-sm">
+                {items.map((track, idx) => {
+                  const isActive = currentTrackId === track.id;
+                  const isJustTapped = justTappedTrackId === track.id;
+                  const bitKhz = formatBitAndKhz(track);
+                  return (
+                    <tr
+                      key={track.id}
+                      data-track-id={track.id}
+                      onClick={(e) => {
+                        triggerRowTapFeedback(track.id);
+                        const coverEl =
+                          e.currentTarget.querySelector<HTMLElement>('[data-offline-cover="true"]');
+                        const rect = coverEl?.getBoundingClientRect() ?? null;
+                        const imgEl = coverEl?.querySelector('img');
+                        const coverSrc = imgEl?.currentSrc || imgEl?.src || undefined;
+                        onSelectTrackToPlay(track, rect, coverSrc, opts.folderName);
+                      }}
+                      className={`tnhac-list-row tnhac-row-press h-[64px] cursor-pointer ${
+                        isJustTapped ? 'tnhac-row-tap-flash' : ''
+                      } ${
+                        isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
+                      }`}
+                    >
+                      <td className="py-2 pl-2.5 pr-1.5 font-mono text-xs text-slate-500 tabular-nums">
+                        {String(idx + 1).padStart(2, '0')}
+                      </td>
+                      <td className="py-2 pl-1.5 pr-3 font-medium text-slate-900">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            data-offline-cover="true"
+                            className={`relative w-10 h-10 rounded-lg overflow-hidden border border-white/75 shrink-0 bg-white/70 transition-transform duration-200 ${
+                              isJustTapped ? 'scale-105 ring-2 ring-sky-400/70' : ''
+                            }`}
+                          >
+                            <TrackCoverImage
+                              track={track}
+                              appearance={appearance}
+                              alt={track.title}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
+                              {track.format}
+                            </span>
                           </div>
-                        </td>
-                        <td className="py-2 px-3 text-slate-600 max-w-[160px] lg:max-w-[220px] truncate">
-                          {track.artist}
-                        </td>
-                        <td className="py-2 px-3 text-slate-500 hidden md:table-cell">
-                          {track.album}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-xs text-slate-500">
-                          {track.format}
-                          {bitKhz ? ` · ${bitKhz}` : ''}
-                        </td>
-                        <td className="py-2 pl-3 pr-2 text-right font-mono text-xs text-slate-500 tabular-nums">
-                          {track.duration > 0 ? formatTime(track.duration) : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {hasMore && (
-                <div ref={sentinelRef} className="p-4 text-center border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={showMore}
-                    className="text-xs font-semibold text-sky-700 hover:underline"
-                  >
-                    Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+                          {isActive ? (
+                            <MarqueeText
+                              text={track.title}
+                              className="max-w-[240px] lg:max-w-[320px] text-sky-700 font-semibold"
+                            />
+                          ) : (
+                            <span className="max-w-[240px] lg:max-w-[320px] truncate">
+                              {track.title}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 text-slate-600 max-w-[160px] lg:max-w-[220px] truncate">
+                        {track.artist}
+                      </td>
+                      <td className="py-2 px-3 text-slate-500 hidden md:table-cell">
+                        {resolveTrackFolderName(track)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-xs text-sky-700 whitespace-nowrap">
+                        {bitKhz || track.format}
+                      </td>
+                      <td className="py-2 pl-3 pr-2 text-right font-mono text-xs text-slate-500 tabular-nums">
+                        {track.duration > 0 ? formatTime(track.duration) : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {opts.includeShowMore && hasMore && (
+              <div ref={sentinelRef} className="p-4 text-center border-t border-white/40">
+                <button
+                  type="button"
+                  onClick={showMore}
+                  className="text-xs font-semibold text-sky-700 hover:underline"
+                >
+                  Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
-          {/* Custom Flush-Right Flagpole & Mario Climber Scrollbar */}
+        {opts.withMarioRail && (
           <div
             ref={railRef}
+            data-no-tab-swipe="true"
             role="scrollbar"
             aria-label="Thanh cuộn danh sách nhạc Mario đu cột cờ"
             aria-orientation="vertical"
@@ -981,7 +841,6 @@ export const OfflinePanel = memo(function OfflinePanel({
               fill="none"
               className="pointer-events-none absolute top-0.5 right-0 drop-shadow-[0_1px_1px_rgba(15,23,42,0.18)]"
             >
-              {/* Pole top segment */}
               <rect
                 x="20"
                 y="7.5"
@@ -992,7 +851,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                 stroke="#64748B"
                 strokeWidth="0.6"
               />
-              {/* Green Mario Goal Flag fluttering to the left */}
               <path
                 d={
                   isDraggingSuperman
@@ -1004,9 +862,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 strokeWidth="1"
                 strokeLinejoin="round"
               />
-              {/* Flag inner emblem dot */}
               <circle cx="14.5" cy="13.6" r="1.8" fill="#FEF08A" />
-              {/* Golden Flagpole Finial Ball */}
               <circle
                 cx="21.5"
                 cy="5"
@@ -1160,7 +1016,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                     }}
                     className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(15,23,42,0.24)]"
                   >
-                    {/* Raised Upper Arm Reaching & Gripping Flagpole */}
                     <path
                       d="M16.5 16.5L21 6.5"
                       stroke={pal.shirt}
@@ -1174,7 +1029,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       strokeWidth="3.2"
                       strokeLinecap="round"
                     />
-                    {/* Top White Mario Glove on Pole */}
                     <circle
                       cx="21.2"
                       cy="5.8"
@@ -1183,8 +1037,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#475569"
                       strokeWidth="0.85"
                     />
-
-                    {/* Back Climbing Leg (tucked knee against pole) & Boot */}
                     <path
                       d="M16 25.5L20 28.5L17.6 33"
                       stroke={pal.overallsDark}
@@ -1202,8 +1054,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#0F172A"
                       strokeWidth="0.65"
                     />
-
-                    {/* Front Extended Leg & Mario Boot */}
                     <path
                       d="M12.6 25.5L11.5 31.8L12.6 36"
                       stroke={pal.overalls}
@@ -1221,8 +1071,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#0F172A"
                       strokeWidth="0.65"
                     />
-
-                    {/* Shirt Torso */}
                     <rect
                       x="10.2"
                       y="15.2"
@@ -1233,8 +1081,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#0F172A"
                       strokeWidth="0.7"
                     />
-
-                    {/* Classic Mario Overalls + Straps + Gold Buttons */}
                     <rect
                       x="10.6"
                       y="17.2"
@@ -1249,8 +1095,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                     <rect x="15.6" y="15.3" width="1.6" height="3" fill={pal.overalls} />
                     <circle cx="12.4" cy="19.2" r="0.9" fill={pal.button} />
                     <circle cx="16.4" cy="19.2" r="0.9" fill={pal.button} />
-
-                    {/* Lower Arm Hugging Flagpole + White Mario Glove */}
                     <path
                       d="M15.4 18.6L20.4 20.5"
                       stroke={pal.shirt}
@@ -1265,8 +1109,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#475569"
                       strokeWidth="0.8"
                     />
-
-                    {/* Mario Head Facing Right Toward the Flagpole */}
                     <rect
                       x="9.8"
                       y="10.2"
@@ -1277,9 +1119,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#0F172A"
                       strokeWidth="0.7"
                     />
-                    {/* Sideburn / Brown Hair */}
                     <rect x="9.1" y="10.3" width="2.2" height="3.2" rx="0.8" fill="#78350F" />
-                    {/* Iconic Round Nose */}
                     <rect
                       x="17.8"
                       y="11.8"
@@ -1290,12 +1130,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#0F172A"
                       strokeWidth="0.6"
                     />
-                    {/* Eye */}
                     <rect x="15.7" y="10.9" width="1.35" height="2" rx="0.65" fill="#0F172A" />
-                    {/* Mustache */}
                     <rect x="14.5" y="13.6" width="4.4" height="1.35" rx="0.65" fill="#451A03" />
-
-                    {/* Classic Cap + Visor Pointing Right */}
                     <path
                       d="M8.8 9.8C8.8 6.4 11.4 4.6 14.6 4.6C17.8 4.6 19.8 6.5 19.8 9.8H8.8Z"
                       fill={pal.cap}
@@ -1312,7 +1148,6 @@ export const OfflinePanel = memo(function OfflinePanel({
                       stroke="#0F172A"
                       strokeWidth="0.65"
                     />
-                    {/* Cap White Circle & M / L */}
                     <circle
                       cx="14.7"
                       cy="7"
@@ -1343,8 +1178,635 @@ export const OfflinePanel = memo(function OfflinePanel({
               })()}
             </div>
           </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <section
+      ref={sectionRef}
+      style={surfaceStyle}
+      className="flex-1 min-h-0 flex flex-col rounded-2xl tnhac-glass-3d-panel overflow-hidden"
+    >
+      {/* Fixed Top Header: Title + Actions + Single-Row Tabs */}
+      <div className="shrink-0 px-3.5 sm:px-6 pt-3 pb-2.5 sm:py-4 border-b border-white/50 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">Danh sách nhạc</h1>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={scanningOffline}
+              onClick={() => {
+                playUiSound('tap');
+                onScanDownloadsFolder();
+              }}
+              aria-label={scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}
+              title={scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}
+              className="tnhac-btn-press w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 shrink-0 shadow-xs"
+            >
+              <FolderSearch className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              disabled={scanningOffline}
+              onClick={() => {
+                playUiSound('tap');
+                onRefreshOffline();
+              }}
+              aria-label="Làm mới"
+              title="Làm mới"
+              className="tnhac-btn-press w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-xl tnhac-glass-3d-sub text-slate-700 hover:text-sky-700 disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${scanningOffline ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
-      )}
+
+        {/* Single-Row Sub-Tabs: Tất cả | Thống kê | Thư mục */}
+        <div
+          role="tablist"
+          aria-label="Chế độ xem danh sách nhạc"
+          className="grid grid-cols-3 gap-1 rounded-xl tnhac-glass-3d-sub p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={offlineSubTab === 'list'}
+            onClick={() => {
+              playUiSound('tap');
+              setOfflineSubTab('list');
+            }}
+            className={`tnhac-btn-press inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap min-w-0 ${
+              offlineSubTab === 'list'
+                ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ListMusic className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{listTabLabel}</span>
+            <span className="font-mono text-[10px] sm:text-[11px] opacity-80 tabular-nums shrink-0">
+              ({filteredOfflineTracks.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={offlineSubTab === 'stats'}
+            onClick={() => {
+              playUiSound('tap');
+              setOfflineSubTab('stats');
+            }}
+            className={`tnhac-btn-press inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap min-w-0 ${
+              offlineSubTab === 'stats'
+                ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Thống kê</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={offlineSubTab === 'folder'}
+            onClick={() => {
+              playUiSound('tap');
+              setOfflineSubTab('folder');
+            }}
+            className={`tnhac-btn-press inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap min-w-0 ${
+              offlineSubTab === 'folder'
+                ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Thư mục</span>
+            <span className="font-mono text-[10px] sm:text-[11px] opacity-80 tabular-nums shrink-0">
+              ({folderGroups.length})
+            </span>
+          </button>
+        </div>
+
+        {scanningOffline && (
+          <div className="rounded-xl tnhac-glass-3d-sub p-2.5 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-sky-900 truncate">
+                  {offlineScanStats?.phase === 'discovering'
+                    ? `Đang tìm nhạc trong "${offlineScanStats.folderName}" (${offlineScanStats.scanned} tệp)...`
+                    : offlineScanStats?.phase === 'saving'
+                      ? `Đang lưu bộ nhớ đệm ${offlineScanStats.total} bài hát...`
+                      : `Đang quét nhanh "${offlineScanStats?.folderName || 'Download'}": ${
+                          offlineScanStats?.scanned || 0
+                        } / ${Math.max(
+                          offlineScanStats?.total || 0,
+                          offlineScanStats?.scanned || 0
+                        )} bài`}
+                </p>
+                {offlineScanStats?.currentFileName && (
+                  <p className="text-[11px] font-mono text-sky-700/90 truncate mt-0.5">
+                    {offlineScanStats.currentFileName}
+                  </p>
+                )}
+              </div>
+              <span className="text-xs font-mono font-bold text-sky-800 tabular-nums shrink-0">
+                {offlineScanStats && offlineScanStats.total > 0
+                  ? `${Math.min(
+                      100,
+                      Math.round((offlineScanStats.scanned / offlineScanStats.total) * 100)
+                    )}%`
+                  : '...'}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
+              <div
+                className="h-full bg-sky-600 transition-all duration-150"
+                style={{
+                  width: `${
+                    offlineScanStats && offlineScanStats.total > 0
+                      ? Math.min(
+                          100,
+                          Math.round((offlineScanStats.scanned / offlineScanStats.total) * 100)
+                        )
+                      : 35
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Horizontal Swipeable Viewport for Tất cả <-> Thống kê <-> Thư mục */}
+      <div
+        ref={swipeAreaRef}
+        onPointerDown={handleTabAreaPointerDown}
+        onPointerMove={handleTabAreaPointerMove}
+        onPointerUp={handleTabAreaPointerEnd}
+        onPointerCancel={resetTabSwipe}
+        onClickCapture={handleTabAreaClickCapture}
+        style={{ touchAction: 'pan-y' }}
+        className="relative flex-1 min-h-0 overflow-hidden"
+      >
+        <div
+          className="flex h-full w-full will-change-transform"
+          style={{
+            transform: `translate3d(calc(-${activeSubIdx * 100}% + ${tabSwipeOffsetX}px), 0, 0)`,
+            transition: isTabSwipingX ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          {/* Tab 1: Tất cả / Selected Format */}
+          <div className="w-full shrink-0 h-full min-h-0 flex flex-col">
+            <div className="relative z-30 shrink-0 px-3.5 sm:px-6 py-2.5 border-b border-white/45 flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => onSearchQueryChange(e.target.value)}
+                  placeholder="Tìm bài hát theo tên, ca sĩ..."
+                  className="w-full pl-9 pr-3 py-1.5 sm:py-2 text-sm rounded-xl tnhac-glass-3d-sub text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600"
+                />
+              </div>
+
+              <div ref={sortMenuRef} data-no-tab-swipe="true" className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={sortMenuOpen}
+                  aria-label="Sắp xếp danh sách"
+                  onClick={() => {
+                    playUiSound('tap');
+                    setSortMenuOpen((prev) => !prev);
+                  }}
+                  className="tnhac-btn-press inline-flex items-center gap-1 rounded-xl tnhac-glass-3d-sub px-2.5 py-1.5 sm:py-2 text-xs font-semibold text-slate-800 hover:text-sky-700 whitespace-nowrap"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                  <span>
+                    {sortBy === 'recent'
+                      ? 'Gần đây'
+                      : sortBy === 'mostPlayed'
+                        ? 'Nghe nhiều'
+                        : 'Tên'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-150 ${
+                      sortMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {sortMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Tùy chọn sắp xếp"
+                    className="absolute right-0 top-full mt-1.5 z-40 w-40 rounded-xl tnhac-glass-3d-panel p-1 shadow-lg border border-white/80"
+                  >
+                    {(
+                      [
+                        { id: 'recent', label: 'Thêm gần đây' },
+                        { id: 'mostPlayed', label: 'Nghe nhiều' },
+                        { id: 'name', label: 'Theo tên' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = sortBy === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => {
+                            playUiSound('select');
+                            onSortChange(opt.id);
+                            setSortMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-left transition-colors ${
+                            active
+                              ? 'bg-sky-50/95 text-sky-700 font-semibold'
+                              : 'text-slate-700 hover:bg-white/60 hover:text-slate-950'
+                          }`}
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {renderTrackTableOrRows(visibleTracks, {
+              withMarioRail: true,
+              includeShowMore: true,
+            })}
+          </div>
+
+          {/* Tab 2: Thống kê */}
+          <div className="w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-4">
+            <div className="rounded-xl tnhac-glass-3d-sub p-3.5 space-y-2.5">
+              <div className="space-y-1.5">
+                <div className="h-2.5 w-full rounded-full bg-slate-200/80 overflow-hidden flex">
+                  {offlineTracks.length > 0 && (
+                    <>
+                      {losslessPct > 0 && (
+                        <div
+                          className="h-full bg-sky-500 transition-all duration-200"
+                          style={{ width: `${losslessPct}%` }}
+                          title={`Nhạc Lossless: ${losslessPct}%`}
+                        />
+                      )}
+                      {hiResPct > 0 && (
+                        <div
+                          className="h-full bg-blue-700 transition-all duration-200"
+                          style={{ width: `${hiResPct}%` }}
+                          title={`Nhạc Hi-Res Audio: ${hiResPct}%`}
+                        />
+                      )}
+                      {k320Pct > 0 && (
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-200"
+                          style={{ width: `${k320Pct}%` }}
+                          title={`Nhạc 320k: ${k320Pct}%`}
+                        />
+                      )}
+                      {otherPct > 0 && (
+                        <div
+                          className="h-full bg-slate-300 transition-all duration-200"
+                          style={{ width: `${otherPct}%` }}
+                          title={`Định dạng khác: ${otherPct}%`}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-medium text-slate-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-sky-500 shrink-0" />
+                    <span>
+                      Lossless{' '}
+                      <span className="font-mono font-bold text-sky-800 tabular-nums">
+                        {losslessPct}%
+                      </span>
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-blue-700 shrink-0" />
+                    <span>
+                      Hi-Res Audio{' '}
+                      <span className="font-mono font-bold text-blue-900 tabular-nums">
+                        {hiResPct}%
+                      </span>
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-emerald-500 shrink-0" />
+                    <span>
+                      320k{' '}
+                      <span className="font-mono font-bold text-emerald-800 tabular-nums">
+                        {k320Pct}%
+                      </span>
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-xs bg-slate-300 shrink-0" />
+                    <span>
+                      Còn lại{' '}
+                      <span className="font-mono font-bold text-slate-700 tabular-nums">
+                        {otherPct}%
+                      </span>
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div
+                  className="rounded-lg bg-white/65 border border-white/80 px-2 py-2 flex items-center justify-center gap-1.5"
+                  title="Tổng bài"
+                  aria-label={`Tổng bài: ${offlineTracks.length}`}
+                >
+                  <ListMusic className="w-4 h-4 text-slate-600 shrink-0" />
+                  <span className="text-xs font-bold font-mono text-slate-900 tabular-nums">
+                    {offlineTracks.length}
+                  </span>
+                </div>
+                <div
+                  className="rounded-lg bg-white/65 border border-white/80 px-2 py-2 flex items-center justify-center gap-1.5"
+                  title="Hi-Res Audio"
+                  aria-label={`Hi-Res Audio: ${hiResCount}`}
+                >
+                  <svg viewBox="0 0 32 22" className="w-7 h-5 shrink-0" aria-hidden="true">
+                    <rect
+                      x="0.75"
+                      y="0.75"
+                      width="30.5"
+                      height="20.5"
+                      rx="4"
+                      fill="#0f172a"
+                      stroke="#f59e0b"
+                      strokeWidth="1.5"
+                    />
+                    <text
+                      x="16"
+                      y="9.5"
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontSize="7.5"
+                      fontWeight="800"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                      letterSpacing="0.4"
+                    >
+                      Hi
+                    </text>
+                    <text
+                      x="16"
+                      y="18"
+                      textAnchor="middle"
+                      fill="#fbbf24"
+                      fontSize="7.5"
+                      fontWeight="900"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                      letterSpacing="0.5"
+                    >
+                      RES
+                    </text>
+                  </svg>
+                  <span className="text-xs font-bold font-mono text-blue-900 tabular-nums">
+                    {hiResCount}
+                  </span>
+                </div>
+                <div
+                  className="rounded-lg bg-white/65 border border-white/80 px-2 py-2 flex items-center justify-center gap-1.5"
+                  title="Lossless"
+                  aria-label={`Lossless: ${hiFiCount}`}
+                >
+                  <svg viewBox="0 0 44 22" className="w-10 h-5 shrink-0" aria-hidden="true">
+                    <rect
+                      x="0.75"
+                      y="0.75"
+                      width="42.5"
+                      height="20.5"
+                      rx="4"
+                      fill="#0284c7"
+                      stroke="#0369a1"
+                      strokeWidth="1.5"
+                    />
+                    <path
+                      d="M11 7C13 4 15 4 17 7C19.5 10.5 24.5 10.5 27 7C29 4 31 4 33 7"
+                      fill="none"
+                      stroke="#bae6fd"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M11 7C13 10 15 10 17 7C19.5 3.5 24.5 3.5 27 7C29 10 31 10 33 7"
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                    <text
+                      x="22"
+                      y="18.2"
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontSize="7.4"
+                      fontWeight="800"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                      letterSpacing="0.1"
+                    >
+                      Lossless
+                    </text>
+                  </svg>
+                  <span className="text-xs font-bold font-mono text-sky-800 tabular-nums">
+                    {hiFiCount}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-800">Bộ lọc định dạng tệp</span>
+                <span className="font-mono text-slate-600 tabular-nums">
+                  {filteredOfflineTracks.length} / {offlineTracks.length} bài
+                </span>
+              </div>
+              <div className="space-y-1.5 max-w-lg">
+                {[
+                  offlineFormatOptions.slice(0, Math.ceil(offlineFormatOptions.length / 2)),
+                  offlineFormatOptions.slice(Math.ceil(offlineFormatOptions.length / 2)),
+                ].map((row, rowIdx) => (
+                  <div key={rowIdx} className="flex items-center gap-1.5">
+                    {row.map((fmt) => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tap');
+                          onFormatFilterChange(fmt.id);
+                        }}
+                        className={`tnhac-btn-press flex-1 min-w-0 px-1.5 py-2 text-[11px] sm:text-xs font-medium rounded-lg text-center whitespace-nowrap truncate ${
+                          formatFilter === fmt.id
+                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700 font-semibold shadow-2xs'
+                            : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
+                        }`}
+                      >
+                        {fmt.label}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap');
+                    setOfflineSubTab('list');
+                  }}
+                  className="tnhac-btn-press w-full py-2.5 px-3 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 shadow-xs"
+                >
+                  Xem {listTabLabel} ({filteredOfflineTracks.length} bài)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Tab 3: Thư mục (Horizontal Folder Cover Strip + Track List Underneath) */}
+          <div className="w-full shrink-0 h-full min-h-0 flex flex-col">
+            {folderGroups.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+                <FolderOpen className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-sm text-slate-600">
+                  {offlineTracks.length === 0
+                    ? 'Chưa có thư mục nhạc nào. Hãy quét nhạc trên máy trước.'
+                    : 'Không có thư mục nào khớp với bộ lọc hiện tại.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div
+                  data-no-tab-swipe="true"
+                  className="shrink-0 border-b border-white/45 px-3 sm:px-5 py-2.5"
+                >
+                  <div className="tnhac-hide-scrollbar flex items-stretch gap-2.5 overflow-x-auto pb-0.5">
+                    {folderGroups.map((group) => {
+                      const isSelected = activeFolderGroup?.name === group.name;
+                      return (
+                        <button
+                          key={group.name}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tap');
+                            setSelectedFolder(group.name);
+                          }}
+                          title={group.name}
+                          className={`tnhac-btn-press shrink-0 w-[112px] sm:w-[126px] rounded-xl p-1.5 text-left flex flex-col gap-1.5 ${
+                            isSelected
+                              ? 'border border-sky-500 bg-sky-50/85 shadow-sm ring-1 ring-sky-300/60'
+                              : 'tnhac-glass-3d-sub hover:border-sky-300'
+                          }`}
+                        >
+                          <div className="w-full flex flex-col">
+                            <div
+                              className={`h-2.5 w-[44%] rounded-t-[6px] border-x-2 border-t-2 transition-colors ${
+                                isSelected
+                                  ? 'bg-sky-500 border-sky-500'
+                                  : 'bg-amber-400/90 border-amber-400/90'
+                              }`}
+                            />
+                            <div
+                              className={`relative w-full aspect-[10/9] rounded-b-lg rounded-tr-lg rounded-tl-none overflow-hidden border-2 bg-white/75 shadow-2xs transition-colors ${
+                                isSelected ? 'border-sky-500' : 'border-amber-400/90'
+                              }`}
+                            >
+                              <TrackCoverImage
+                                track={group.coverTrack}
+                                appearance={appearance}
+                                alt={group.name}
+                                className="w-full h-full object-cover"
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/20 via-transparent to-slate-900/35"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className={`pointer-events-none absolute bottom-1 right-1 inline-flex items-center justify-center rounded-md p-1 backdrop-blur-[2px] shadow-xs ${
+                                  isSelected
+                                    ? 'bg-sky-600/85 text-white'
+                                    : 'bg-amber-500/85 text-white'
+                                }`}
+                              >
+                                {isSelected ? (
+                                  <FolderOpen className="w-3 h-3" />
+                                ) : (
+                                  <Folder className="w-3 h-3" />
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="min-w-0 px-0.5 space-y-0.5">
+                            <p
+                              className={`text-[11px] font-semibold truncate ${
+                                isSelected ? 'text-sky-800' : 'text-slate-900'
+                              }`}
+                            >
+                              {group.name}
+                            </p>
+                            <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                              {group.tracks.length} bài
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {activeFolderGroup && (
+                  <div className="shrink-0 px-3.5 sm:px-6 py-2 border-b border-white/45 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <div className="w-8 shrink-0 flex flex-col">
+                        <div className="h-1.5 w-[46%] rounded-t-[3px] bg-sky-500" />
+                        <div className="relative w-8 h-7 rounded-b-md rounded-tr-md rounded-tl-none overflow-hidden border-[1.5px] border-sky-500 bg-white/75">
+                          <TrackCoverImage
+                            track={activeFolderGroup.coverTrack}
+                            appearance={appearance}
+                            alt={activeFolderGroup.name}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      </div>
+                      <span className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                        {activeFolderGroup.name}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
+                      {activeFolderGroup.tracks.length} bài
+                    </span>
+                  </div>
+                )}
+
+                {renderTrackTableOrRows(activeFolderGroup?.tracks || [], {
+                  withMarioRail: false,
+                  includeShowMore: false,
+                  folderName: activeFolderGroup?.name,
+                })}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
     </section>
   );
 });

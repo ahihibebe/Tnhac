@@ -3,6 +3,7 @@ import { Cloud, FolderSearch, HardDrive, Music2, Search, Trash2 } from 'lucide-r
 import { useIsDesktop, useProgressiveSlice } from '../hooks/useViewport';
 import type { AppearanceSettings, B2ConfigStatus, FormatFilter, Track } from '../types/music';
 import { formatBitAndKhz, formatFileSize, formatGb, formatMbAndGb } from '../utils/format';
+import { playUiSound } from '../utils/uiSounds';
 import { TrackCoverImage } from './TrackCoverImage';
 
 export type LibrarySourceTab = 'all' | 'online' | 'offline';
@@ -88,9 +89,9 @@ export const LibraryPanel = memo(function LibraryPanel({
   return (
     <section
       style={surfaceStyle}
-      className="rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs"
+      className="rounded-2xl tnhac-glass-3d-panel overflow-hidden"
     >
-      <div className="px-6 py-5 border-b border-slate-100 space-y-4">
+      <div className="px-6 py-5 border-b border-white/50 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold text-slate-900">Kho nhạc cá nhân</h1>
@@ -105,13 +106,13 @@ export const LibraryPanel = memo(function LibraryPanel({
           </div>
 
           {/* Online / Offline Tabs */}
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/60">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"
               onClick={() => onLibrarySourceTabChange('all')}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 librarySourceTab === 'all'
-                  ? 'bg-white text-sky-700 shadow-xs'
+                  ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -122,7 +123,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               onClick={() => onLibrarySourceTabChange('online')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 librarySourceTab === 'online'
-                  ? 'bg-white text-sky-700 shadow-xs'
+                  ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -134,7 +135,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               onClick={() => onLibrarySourceTabChange('offline')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 librarySourceTab === 'offline'
-                  ? 'bg-white text-sky-700 shadow-xs'
+                  ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -153,21 +154,21 @@ export const LibraryPanel = memo(function LibraryPanel({
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
               placeholder="Tìm kiếm bài hát, ca sĩ, album..."
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-xl tnhac-glass-3d-sub text-slate-900 focus:outline-none focus:border-sky-600"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-slate-400 mr-1">Định dạng:</span>
+            <span className="text-xs text-slate-500 mr-1">Định dạng:</span>
             {(librarySourceTab === 'offline' ? offlineFormatOptions : formatOptions).map((fmt) => (
               <button
                 key={fmt.id}
                 type="button"
                 onClick={() => onFormatFilterChange(fmt.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   formatFilter === fmt.id
-                    ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                    ? 'border border-sky-500 bg-sky-50/90 text-sky-700 font-semibold'
+                    : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
                 }`}
               >
                 {fmt.label}
@@ -178,7 +179,7 @@ export const LibraryPanel = memo(function LibraryPanel({
 
         {/* Offline Scanner Bar */}
         {(librarySourceTab === 'offline' || offlineTracksCount > 0) && (
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-3">
+          <div className="rounded-xl tnhac-glass-3d-sub p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <p className="text-sm font-semibold text-slate-900">
@@ -268,8 +269,11 @@ export const LibraryPanel = memo(function LibraryPanel({
               <button
                 key={track.id}
                 type="button"
-                onClick={() => onSelectTrackToPlay(track)}
-                className={`tnhac-list-row w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left transition-colors ${
+                onClick={() => {
+                  playUiSound('select');
+                  onSelectTrackToPlay(track);
+                }}
+                className={`tnhac-list-row tnhac-row-press w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left ${
                   isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                 }`}
               >
@@ -351,8 +355,11 @@ export const LibraryPanel = memo(function LibraryPanel({
                 return (
                   <tr
                     key={track.id}
-                    onClick={() => onSelectTrackToPlay(track)}
-                    className={`tnhac-list-row cursor-pointer transition-colors ${
+                    onClick={() => {
+                      playUiSound('select');
+                      onSelectTrackToPlay(track);
+                    }}
+                    className={`tnhac-list-row tnhac-row-press cursor-pointer ${
                       isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                     }`}
                   >

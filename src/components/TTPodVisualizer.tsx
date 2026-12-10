@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMou
 import { Check, Copy, Loader2, Pencil, Save, Search, SkipBack, SkipForward, Trash2, X } from 'lucide-react';
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
 import { cleanTitleAndArtistForSearch } from '../utils/lyricsOnline';
-import { parseLyrics, type LyricLine } from '../utils/format';
+import { buildLineKaraokeTokens, parseLyrics } from '../utils/format';
 import { TrackCoverImage } from './TrackCoverImage';
 
 export interface VisualizerAudioBadge {
@@ -23,6 +23,8 @@ interface TTPodVisualizerProps {
   isPlaying: boolean;
   mode: VisualizerMode;
   track?: Track | null;
+  prevTrack?: Track | null;
+  nextTrack?: Track | null;
   coverUrl?: string;
   appearance?: AppearanceSettings;
   trackTitle: string;
@@ -70,85 +72,13 @@ function hexToRgb(hex?: string): { r: number; g: number; b: number } {
   return { r: 14, g: 165, b: 233 };
 }
 
-interface KaraokeWordToken {
-  word: string;
-  startTime: number;
-  endTime: number;
-}
-
-function buildLineKaraokeTokens(
-  line: LyricLine,
-  idx: number,
-  lines: LyricLine[],
-  durationSec: number
-): KaraokeWordToken[] {
-  const lineStart = line.time;
-  if (lineStart === null) return [];
-
-  let nextLineTime = durationSec > lineStart + 0.5 ? durationSec : lineStart + 4.5;
-  for (let j = idx + 1; j < lines.length; j += 1) {
-    if (lines[j].time !== null) {
-      nextLineTime = Math.max(lineStart + 0.4, lines[j].time as number);
-      break;
-    }
-  }
-
-  // Enhanced word-level LRC (<mm:ss.xx>) timing when available
-  if (line.words && line.words.length > 0) {
-    const out: KaraokeWordToken[] = [];
-    for (let wIdx = 0; wIdx < line.words.length; wIdx += 1) {
-      const seg = line.words[wIdx];
-      const segStart = seg.time ?? lineStart;
-      const nextSeg = line.words[wIdx + 1];
-      const segEnd = Math.max(
-        segStart + 0.12,
-        nextSeg?.time !== null && nextSeg?.time !== undefined ? nextSeg.time : nextLineTime
-      );
-      const subWords = seg.text.trim().split(/\s+/).filter(Boolean);
-      if (subWords.length === 0) continue;
-      if (subWords.length === 1) {
-        out.push({ word: subWords[0], startTime: segStart, endTime: segEnd });
-      } else {
-        const totalChars = subWords.reduce((s, w) => s + Math.max(1, w.length), 0);
-        let acc = 0;
-        for (const sw of subWords) {
-          const weight = Math.max(1, sw.length);
-          const sTime = segStart + (acc / totalChars) * (segEnd - segStart);
-          acc += weight;
-          const eTime = segStart + (acc / totalChars) * (segEnd - segStart);
-          out.push({ word: sw, startTime: sTime, endTime: eTime });
-        }
-      }
-    }
-    if (out.length > 0) return out;
-  }
-
-  const words = line.text.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [];
-
-  const weights = words.map((w) => Math.max(1, w.length) + 0.6);
-  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
-  const rawSpan = Math.max(0.6, nextLineTime - lineStart);
-  const singSpan =
-    rawSpan <= 7
-      ? rawSpan * 0.94
-      : Math.min(rawSpan * 0.92, Math.max(2.4, totalWeight * 0.14));
-
-  let cumWeight = 0;
-  return words.map((word, wIdx) => {
-    const weight = weights[wIdx];
-    const startTime = lineStart + (cumWeight / totalWeight) * singSpan;
-    cumWeight += weight;
-    const endTime = lineStart + (cumWeight / totalWeight) * singSpan;
-    return { word, startTime, endTime };
-  });
-}
-
 export const TTPodVisualizer = memo(function TTPodVisualizer({
   analyser,
   isPlaying,
   mode,
   track,
+  prevTrack,
+  nextTrack,
   coverUrl,
   appearance,
   trackTitle,
@@ -165,9 +95,14 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   onSwipePrev,
   onSwipeNext,
 }: TTPodVisualizerProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [swipeOffsetX, setSwipeOffsetX] = useState(0);
   const [isSwipingX, setIsSwipingX] = useState(false);
+  const [commitDir, setCommitDir] = useState<'next' | 'prev' | null>(null);
+  const [suppressTransition, setSuppressTransition] = useState(false);
+  const [stageRatio, setStageRatio] = useState(1);
+  const commitTimerRef = useRef<number | null>(null);
   const swipeGestureRef = useRef<{
     active: boolean;
     pointerId: number | null;
@@ -221,6 +156,22 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   barOpacityRef.current = barOpacity;
 
   const wakeLoopRef = useRef<((idleFrames?: number) => void) | null>(null);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const syncRatio = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageRatio(rect.width / rect.height);
+      }
+    };
+    syncRatio();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncRatio);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // Canvas Visualizer loop (automatically paused when mode === 'cover' or 'lyrics')
   useEffect(() => {
@@ -667,6 +618,14 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     userScrollPausedUntilRef.current = Date.now() + 2600;
   };
 
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+      }
+    };
+  }, []);
+
   const resetSwipeGesture = () => {
     swipeGestureRef.current.active = false;
     swipeGestureRef.current.pointerId = null;
@@ -676,7 +635,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   };
 
   const handleVisualizerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (editingLyrics || (!onSwipePrev && !onSwipeNext)) return;
+    if (editingLyrics || commitDir || (!onSwipePrev && !onSwipeNext)) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target) {
@@ -716,7 +675,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     }
 
     if (g.locked === 'x') {
-      const clamped = Math.max(-110, Math.min(110, dx));
+      const stageWidth = stageRef.current?.clientWidth || 320;
+      const clamped = Math.max(-stageWidth, Math.min(stageWidth, dx));
       setSwipeOffsetX(clamped);
     }
   };
@@ -729,19 +689,52 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     const velocityX = Math.abs(dx) / elapsed;
     const wasLockedX = g.locked === 'x';
 
-    resetSwipeGesture();
+    swipeGestureRef.current.active = false;
+    swipeGestureRef.current.pointerId = null;
+    swipeGestureRef.current.locked = 'none';
+    setIsSwipingX(false);
 
     if (wasLockedX) {
       suppressClickUntilRef.current = Date.now() + 260;
       const triggered = Math.abs(dx) >= 48 || (Math.abs(dx) >= 26 && velocityX >= 0.38);
       if (triggered) {
-        if (dx < 0) {
+        const dir: 'next' | 'prev' = dx < 0 ? 'next' : 'prev';
+        const hasAdjacent = dir === 'next' ? Boolean(nextTrack && onSwipeNext) : Boolean(prevTrack && onSwipePrev);
+        const stageWidth = stageRef.current?.clientWidth || 320;
+
+        if (hasAdjacent && mode !== 'lyrics') {
+          if (commitTimerRef.current !== null) {
+            window.clearTimeout(commitTimerRef.current);
+          }
+          setCommitDir(dir);
+          setSwipeOffsetX(dir === 'next' ? -stageWidth : stageWidth);
+          commitTimerRef.current = window.setTimeout(() => {
+            commitTimerRef.current = null;
+            setSuppressTransition(true);
+            setCommitDir(null);
+            setSwipeOffsetX(0);
+            if (dir === 'next') {
+              onSwipeNext?.();
+            } else {
+              onSwipePrev?.();
+            }
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => setSuppressTransition(false));
+            });
+          }, 220);
+          return;
+        }
+
+        setSwipeOffsetX(0);
+        if (dir === 'next') {
           onSwipeNext?.();
         } else {
           onSwipePrev?.();
         }
+        return;
       }
     }
+    setSwipeOffsetX(0);
   };
 
   const handleVisualizerClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
@@ -751,11 +744,61 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     }
   };
 
-  const swipeDir = swipeOffsetX <= -16 ? 'next' : swipeOffsetX >= 16 ? 'prev' : null;
-  const swipeReady = Math.abs(swipeOffsetX) >= 48;
+  const swipeDir =
+    commitDir ?? (swipeOffsetX <= -16 ? 'next' : swipeOffsetX >= 16 ? 'prev' : null);
+  const swipeReady = Boolean(commitDir) || Math.abs(swipeOffsetX) >= 48;
+  const showAdjacentCovers = mode !== 'lyrics' && (isSwipingX || swipeOffsetX !== 0 || commitDir !== null);
+
+  const isNearSquareStage = stageRatio >= 0.72 && stageRatio <= 1.38;
+  const isWideStage = stageRatio > 1.38;
+
+  const renderCoverSlide = (
+    slideTrack: Track | null | undefined,
+    slideCoverUrl: string | undefined,
+    slideAlt: string
+  ) => (
+    <div className="relative w-full h-full overflow-hidden flex items-center justify-center">
+      <TrackCoverImage
+        track={slideTrack}
+        coverUrl={slideCoverUrl}
+        appearance={appearance}
+        alt=""
+        defaultStyleEnabled={false}
+        className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55"
+      />
+      {isNearSquareStage ? (
+        <TrackCoverImage
+          track={slideTrack}
+          coverUrl={slideCoverUrl}
+          appearance={appearance}
+          alt={slideAlt}
+          fit="cover"
+          className="relative w-full h-full object-cover object-center"
+        />
+      ) : (
+        <div className="relative w-full h-full p-2.5 sm:p-3.5 flex items-center justify-center">
+          <div
+            className={`relative aspect-square rounded-2xl overflow-hidden border border-white/80 shadow-lg bg-white/50 ${
+              isWideStage ? 'h-full w-auto max-w-full' : 'w-full h-auto max-h-full'
+            }`}
+          >
+            <TrackCoverImage
+              track={slideTrack}
+              coverUrl={slideCoverUrl}
+              appearance={appearance}
+              alt={slideAlt}
+              fit="cover"
+              className="w-full h-full object-cover object-center"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div
+      ref={stageRef}
       data-visualizer-stage="true"
       onPointerDown={handleVisualizerPointerDown}
       onPointerMove={handleVisualizerPointerMove}
@@ -816,27 +859,41 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         </div>
       )}
 
-      {/* Full-bleed background cover with uncropped full artwork & ambient backdrop */}
+      {/* Full-bleed background cover with smooth 3-panel swipe slide between adjacent tracks */}
       <div
         className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl transition-opacity duration-150 bg-slate-950/5"
         style={{ opacity: mode === 'lyrics' ? Math.max(0.35, coverOpacity) : coverOpacity }}
       >
-        <TrackCoverImage
-          track={track}
-          coverUrl={coverUrl}
-          appearance={appearance}
-          alt=""
-          defaultStyleEnabled={false}
-          className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55"
-        />
-        <TrackCoverImage
-          track={track}
-          coverUrl={coverUrl}
-          appearance={appearance}
-          alt={trackTitle}
-          fit="contain"
-          className="relative w-full h-full object-contain"
-        />
+        <div
+          className="relative w-full h-full will-change-transform"
+          style={{
+            transform: `translate3d(${swipeOffsetX}px, 0, 0)`,
+            transition:
+              isSwipingX || suppressTransition
+                ? 'none'
+                : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          {showAdjacentCovers && prevTrack && (
+            <div
+              className="absolute inset-0 overflow-hidden"
+              style={{ transform: 'translate3d(-100%, 0, 0)' }}
+            >
+              {renderCoverSlide(prevTrack, prevTrack.coverUrl, prevTrack.title)}
+            </div>
+          )}
+
+          {renderCoverSlide(track, coverUrl, trackTitle)}
+
+          {showAdjacentCovers && nextTrack && (
+            <div
+              className="absolute inset-0 overflow-hidden"
+              style={{ transform: 'translate3d(100%, 0, 0)' }}
+            >
+              {renderCoverSlide(nextTrack, nextTrack.coverUrl, nextTrack.title)}
+            </div>
+          )}
+        </div>
         {mode === 'bars' && (
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/45 via-slate-900/10 to-transparent" />
         )}
@@ -1196,22 +1253,16 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           }`}
         >
           <div
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md backdrop-blur-md transition-all ${
+            className={`inline-flex items-center justify-center rounded-full border w-9 h-9 shadow-md backdrop-blur-md transition-all ${
               swipeReady
-                ? 'border-sky-400 bg-sky-600/95 text-white scale-105'
+                ? 'border-sky-400 bg-sky-600/95 text-white scale-110'
                 : 'border-white/75 bg-white/85 text-slate-700'
             }`}
           >
             {swipeDir === 'prev' ? (
-              <>
-                <SkipBack className="w-3.5 h-3.5" />
-                <span>Lùi bài</span>
-              </>
+              <SkipBack className="w-4 h-4" />
             ) : (
-              <>
-                <span>Chuyển bài</span>
-                <SkipForward className="w-3.5 h-3.5" />
-              </>
+              <SkipForward className="w-4 h-4" />
             )}
           </div>
         </div>

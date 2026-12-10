@@ -238,10 +238,10 @@ export function TrackEditModal({
         role="dialog"
         aria-modal="true"
         aria-label={mode === 'tag' ? 'Edit tag bài hát' : 'Ảnh cover bài hát'}
-        className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden"
+        className="w-full max-w-md rounded-2xl tnhac-glass-3d-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/50">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-900 truncate">
               {mode === 'tag' ? 'Edit tag bài hát' : 'Ảnh cover bài hát'}
@@ -252,14 +252,14 @@ export function TrackEditModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors shrink-0"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/50 transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="px-5 pt-3">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"
               onClick={() => onModeChange('tag')}
