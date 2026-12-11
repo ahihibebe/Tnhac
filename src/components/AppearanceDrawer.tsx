@@ -641,7 +641,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
         onClick={(e) => e.stopPropagation()}
         aria-label="Cài đặt TNhac"
       >
-        <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 border-b border-white/50">
+        <div className="shrink-0 flex items-center justify-between px-4 sm:px-5 py-2.5 border-b border-white/50">
           <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
             Cài đặt TNhac
           </h2>

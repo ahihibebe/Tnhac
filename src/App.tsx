@@ -4,6 +4,7 @@ import {
   Cast,
   Check,
   ChevronDown,
+  Clock3,
   Disc3,
   Guitar,
   Heart,
@@ -11,9 +12,11 @@ import {
   ListMusic,
   ListOrdered,
   Mic,
+  Moon,
   MoreVertical,
   Pause,
   Play,
+  Power,
   Repeat,
   Repeat1,
   Settings,
@@ -28,12 +31,14 @@ import {
   Volume2,
   VolumeX,
   Waves,
+  X,
 } from 'lucide-react';
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -114,6 +119,7 @@ import {
   addNativeVolumeChangeListener,
   clearOfflineIdb,
   consumeNativePendingWidgetAction,
+  exitNativeApp,
   filesToOfflineTracks,
   getNativeSystemVolume,
   getOfflineTrackBlob,
@@ -169,6 +175,59 @@ const PLAYBACK_SCOPE_STORAGE_KEY = 'tnhac_playback_scope_v1';
 const PLAYBACK_FOLDER_STORAGE_KEY = 'tnhac_playback_folder_v1';
 
 type PlaybackScope = 'all' | 'library' | 'offline' | 'folder';
+
+type SleepTimerState =
+  | { mode: 'tracks'; remainingTracks: number }
+  | { mode: 'clock'; targetTimestampMs: number; label: string; isTomorrow: boolean };
+
+function formatTimeInputFromMs(ms: number): string {
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function computeNextClockTarget(timeStr: string, nowMs = Date.now()): {
+  targetTimestampMs: number;
+  label: string;
+  isTomorrow: boolean;
+} {
+  const match = /^(\d{1,2}):(\d{2})$/.exec((timeStr || '').trim());
+  const now = new Date(nowMs);
+  if (!match) {
+    const fallbackMs = nowMs + 30 * 60 * 1000;
+    return {
+      targetTimestampMs: fallbackMs,
+      label: formatTimeInputFromMs(fallbackMs),
+      isTomorrow: new Date(fallbackMs).getDate() !== now.getDate(),
+    };
+  }
+  const hours = Math.min(23, Math.max(0, Number(match[1])));
+  const minutes = Math.min(59, Math.max(0, Number(match[2])));
+  const candidate = new Date(now);
+  candidate.setHours(hours, minutes, 0, 0);
+  let isTomorrow = false;
+  if (candidate.getTime() <= nowMs + 5000) {
+    candidate.setDate(candidate.getDate() + 1);
+    isTomorrow = true;
+  }
+  return {
+    targetTimestampMs: candidate.getTime(),
+    label: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+    isTomorrow,
+  };
+}
+
+function formatSleepCountdownMs(diffMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(diffMs / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 const VALID_FORMAT_FILTERS: ReadonlySet<string> = new Set([
   'all',
@@ -582,13 +641,24 @@ export default function App() {
   eqPresetRef.current = eqPreset;
   const [openToolbarMenu, setOpenToolbarMenu] = useState<'visualizer' | 'eq' | 'trackMore' | null>(null);
   const [trackEditMode, setTrackEditMode] = useState<'tag' | 'cover' | null>(null);
+  const [sleepTimer, setSleepTimer] = useState<SleepTimerState | null>(null);
+  const sleepTimerRef = useRef<SleepTimerState | null>(null);
+  sleepTimerRef.current = sleepTimer;
+  const [sleepModalOpen, setSleepModalOpen] = useState(false);
+  const [sleepModalTab, setSleepModalTab] = useState<'tracks' | 'clock'>('tracks');
+  const [sleepTrackDraft, setSleepTrackDraft] = useState<number>(3);
+  const [sleepTimeDraft, setSleepTimeDraft] = useState<string>(() =>
+    formatTimeInputFromMs(Date.now() + 30 * 60 * 1000)
+  );
+  const [sleepClockNow, setSleepClockNow] = useState<number>(() => Date.now());
+  const [appExitedBanner, setAppExitedBanner] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [lyricsSearchState, setLyricsSearchState] = useState<VisualizerLyricsSearchState>({
     searching: false,
   });
 
   useEffect(() => {
-    if (!openToolbarMenu && !showVolumePopover) return;
+    if (!openToolbarMenu && !showVolumePopover && !sleepModalOpen) return;
     const handlePointerDown = (ev: PointerEvent) => {
       if (
         openToolbarMenu &&
@@ -609,6 +679,7 @@ export default function App() {
       if (ev.key === 'Escape') {
         setOpenToolbarMenu(null);
         setShowVolumePopover(false);
+        setSleepModalOpen(false);
       }
     };
     window.addEventListener('pointerdown', handlePointerDown);
@@ -617,7 +688,7 @@ export default function App() {
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [openToolbarMenu, showVolumePopover]);
+  }, [openToolbarMenu, showVolumePopover, sleepModalOpen]);
 
   // Search, Filters & Favorites
   const [searchQuery, setSearchQuery] = useState('');
@@ -653,6 +724,82 @@ export default function App() {
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [castModalOpen, setCastModalOpen] = useState(false);
+
+  const activeBottomTabIdx =
+    settingsOpen || activeTab === 'admin'
+      ? 3
+      : activeTab === 'offline'
+        ? 2
+        : activeTab === 'library'
+          ? 1
+          : 0;
+  const bottomNavRef = useRef<HTMLElement | null>(null);
+  const prevBottomTabIdxRef = useRef(activeBottomTabIdx);
+
+  useLayoutEffect(() => {
+    const prevIdx = prevBottomTabIdxRef.current;
+    if (prevIdx === activeBottomTabIdx) return;
+    const dir = activeBottomTabIdx > prevIdx ? 1 : -1;
+    prevBottomTabIdxRef.current = activeBottomTabIdx;
+    if (typeof window === 'undefined') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const navEl = bottomNavRef.current;
+    if (!navEl) return;
+
+    const labelEl = navEl.querySelector(
+      `[data-bottom-tab-idx="${activeBottomTabIdx}"] [data-bottom-tab-label="true"]`
+    ) as HTMLElement | null;
+    if (labelEl && typeof labelEl.animate === 'function') {
+      try {
+        labelEl.getAnimations?.().forEach((a) => a.cancel());
+        labelEl.animate(
+          [
+            {
+              transform: `translate3d(${-dir * 20}px, 0, 0) scale(0.76)`,
+              opacity: 0.35,
+            },
+            {
+              offset: 0.56,
+              transform: `translate3d(${dir * 3}px, 0, 0) scale(1.18)`,
+              opacity: 1,
+            },
+            {
+              transform: 'translate3d(0px, 0, 0) scale(1.06)',
+              opacity: 1,
+            },
+          ],
+          {
+            duration: 330,
+            easing: 'cubic-bezier(0.22, 1.4, 0.36, 1)',
+          }
+        );
+      } catch {
+        // Ignore animation errors
+      }
+    }
+
+    const iconEl = navEl.querySelector(
+      `[data-bottom-tab-idx="${activeBottomTabIdx}"] [data-bottom-tab-icon="true"]`
+    ) as HTMLElement | null;
+    if (iconEl && typeof iconEl.animate === 'function') {
+      try {
+        iconEl.getAnimations?.().forEach((a) => a.cancel());
+        iconEl.animate(
+          [
+            { transform: `translate3d(${-dir * 10}px, 0, 0) scale(0.84)` },
+            { offset: 0.56, transform: `translate3d(${dir * 1.5}px, 0, 0) scale(1.16)` },
+            { transform: 'translate3d(0px, 0, 0) scale(1.05)' },
+          ],
+          {
+            duration: 310,
+            easing: 'cubic-bezier(0.22, 1.4, 0.36, 1)',
+          }
+        );
+      } catch {
+        // Ignore animation errors
+      }
+    }
+  }, [activeBottomTabIdx]);
 
   // Admin auth token held strictly in React memory (never localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -2417,8 +2564,164 @@ export default function App() {
     void playTrack(playbackQueue[prevIdx]);
   }, [playbackQueue, currentQueueIndex, playTrack, prevTrack]);
 
+  const stopPlaybackForSleepTimer = useCallback(() => {
+    setSleepTimer(null);
+    if (chromecast.activeDevice) {
+      void chromecast.controlPlayback('pause');
+      setIsPlaying(false);
+      return;
+    }
+    const activeEl = getActiveAudioEl();
+    if (activeEl) {
+      const pauseAt = Number.isFinite(activeEl.currentTime)
+        ? activeEl.currentTime
+        : currentTimeRef.current;
+      if (currentTrack?.id) {
+        pausedResumeSeekRef.current = { trackId: currentTrack.id, timeSec: pauseAt };
+      }
+      activeEl.pause();
+      activeEl.preload = 'metadata';
+    }
+    setIsPlaying(false);
+    if (sync.connected && !suppressingSyncBroadcastRef.current) {
+      sync.broadcastCommand('pause', {
+        track: currentTrack,
+        currentTime: currentTimeRef.current,
+        isPlaying: false,
+      });
+    }
+  }, [chromecast, currentTrack, getActiveAudioEl, sync]);
+
+  useEffect(() => {
+    if (!sleepTimer || sleepTimer.mode !== 'clock') return;
+    const checkClockTimer = () => {
+      const now = Date.now();
+      setSleepClockNow(now);
+      if (now >= sleepTimer.targetTimestampMs) {
+        stopPlaybackForSleepTimer();
+      }
+    };
+    checkClockTimer();
+    const intervalId = window.setInterval(checkClockTimer, 1000);
+    const handleVisibility = () => {
+      if (!document.hidden) checkClockTimer();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [sleepTimer, stopPlaybackForSleepTimer]);
+
+  const handleOpenSleepModal = useCallback(() => {
+    setOpenToolbarMenu(null);
+    if (sleepTimer?.mode === 'tracks') {
+      setSleepModalTab('tracks');
+      setSleepTrackDraft(Math.max(1, sleepTimer.remainingTracks));
+    } else if (sleepTimer?.mode === 'clock') {
+      setSleepModalTab('clock');
+      setSleepTimeDraft(formatTimeInputFromMs(sleepTimer.targetTimestampMs));
+    } else {
+      setSleepTimeDraft(formatTimeInputFromMs(Date.now() + 30 * 60 * 1000));
+    }
+    setSleepClockNow(Date.now());
+    setSleepModalOpen(true);
+  }, [sleepTimer]);
+
+  const handleStartTrackSleepTimer = useCallback((count: number) => {
+    const safeCount = Math.max(1, Math.min(99, Math.round(count)));
+    setSleepTrackDraft(safeCount);
+    setSleepTimer({ mode: 'tracks', remainingTracks: safeCount });
+    setSleepModalOpen(false);
+  }, []);
+
+  const handleStartClockSleepTimer = useCallback((timeStr: string) => {
+    const now = Date.now();
+    const target = computeNextClockTarget(timeStr, now);
+    setSleepClockNow(now);
+    setSleepTimer({
+      mode: 'clock',
+      targetTimestampMs: target.targetTimestampMs,
+      label: target.label,
+      isTomorrow: target.isTomorrow,
+    });
+    setSleepModalOpen(false);
+  }, []);
+
+  const handleStartMinutesSleepTimer = useCallback((minutes: number) => {
+    const now = Date.now();
+    const targetMs = now + Math.max(1, minutes) * 60 * 1000;
+    const label = formatTimeInputFromMs(targetMs);
+    const isTomorrow = new Date(targetMs).getDate() !== new Date(now).getDate();
+    setSleepTimeDraft(label);
+    setSleepClockNow(now);
+    setSleepTimer({
+      mode: 'clock',
+      targetTimestampMs: targetMs,
+      label,
+      isTomorrow,
+    });
+    setSleepModalOpen(false);
+  }, []);
+
+  const handleCancelSleepTimer = useCallback(() => {
+    setSleepTimer(null);
+    setSleepModalOpen(false);
+  }, []);
+
+  const handleCloseApp = useCallback(async () => {
+    setOpenToolbarMenu(null);
+    setSleepModalOpen(false);
+    setSleepTimer(null);
+    setShowVolumePopover(false);
+    setSettingsOpen(false);
+    setCastModalOpen(false);
+    setTrackEditMode(null);
+    setIsPlaying(false);
+
+    releaseAudioElement(audioRef.current);
+    releaseAudioElement(plainAudioRef.current);
+
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      audioCtxRef.current.suspend().catch(() => {});
+    }
+    if (chromecast.activeDevice) {
+      chromecast.disconnect().catch(() => {});
+    }
+    if (sync.connected) {
+      sync.leaveRoom();
+    }
+
+    if (isCapacitorNative()) {
+      const exited = await exitNativeApp();
+      if (exited) return;
+    }
+
+    try {
+      window.close();
+    } catch {
+      // Ignore browser window.close restrictions
+    }
+    window.setTimeout(() => {
+      setAppExitedBanner(true);
+    }, 180);
+  }, [chromecast, releaseAudioElement, sync]);
+
   const handleCastTrackEnded = useCallback(() => {
     if (!chromecast.activeDevice || playbackQueue.length === 0) return;
+    const activeSleep = sleepTimerRef.current;
+    if (activeSleep?.mode === 'tracks') {
+      if (activeSleep.remainingTracks <= 1) {
+        setSleepTimer(null);
+        setTrackEnded(true);
+        setIsPlaying(false);
+        return;
+      }
+      setSleepTimer({
+        mode: 'tracks',
+        remainingTracks: activeSleep.remainingTracks - 1,
+      });
+    }
     if (repeatMode === 'one' && currentTrack) {
       void chromecast.castTrack(chromecast.activeDevice, currentTrack, 0);
       return;
@@ -2473,6 +2776,25 @@ export default function App() {
     const attemptKey = playAttemptIdRef.current;
     if (endedHandledAttemptRef.current === attemptKey) return;
     endedHandledAttemptRef.current = attemptKey;
+
+    const activeSleep = sleepTimerRef.current;
+    if (activeSleep?.mode === 'tracks') {
+      if (activeSleep.remainingTracks <= 1) {
+        setSleepTimer(null);
+        setTrackEnded(true);
+        setIsPlaying(false);
+        const activeEl = getActiveAudioEl();
+        if (activeEl) {
+          activeEl.pause();
+          activeEl.preload = 'metadata';
+        }
+        return;
+      }
+      setSleepTimer({
+        mode: 'tracks',
+        remainingTracks: activeSleep.remainingTracks - 1,
+      });
+    }
 
     const activeEl = getActiveAudioEl();
     if (repeatMode === 'one' && activeEl) {
@@ -3105,7 +3427,8 @@ export default function App() {
     showVolumePopover ||
     settingsOpen ||
     castModalOpen ||
-    trackEditMode !== null;
+    trackEditMode !== null ||
+    sleepModalOpen;
 
   useEffect(() => {
     const el = playerSectionRef.current;
@@ -3586,7 +3909,7 @@ export default function App() {
           style={barSurfaceStyle}
           className="shrink-0 z-30 tnhac-glass-3d-bar border-b border-white/60"
         >
-          <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
+          <div className="tnhac-landscape-header-inner max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_auto_auto] lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-3">
             {/* Brand: Cute Knitted Yarn Icon BEFORE "Trình Phát TNhạc" + Scrolling Ticker */}
             <div className="min-w-0 w-full flex items-center gap-2 sm:gap-2.5 justify-self-stretch">
               <button
@@ -3722,14 +4045,14 @@ export default function App() {
         <main
           className={`flex-1 min-h-0 max-w-[1320px] w-full mx-auto ${
             activeTab === 'player'
-              ? 'px-2.5 sm:px-6 pt-2 pb-2 sm:py-3 flex flex-col overflow-y-auto'
+              ? 'tnhac-landscape-main-player px-2.5 sm:px-6 pt-2 pb-2 sm:py-3 flex flex-col overflow-y-auto'
               : activeTab === 'offline'
                 ? 'px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 flex flex-col overflow-hidden'
                 : 'px-4 sm:px-6 pt-4 pb-6 sm:py-6 overflow-y-auto'
           }`}
         >
           {/* Keep player mounted (hidden off-tab) for instant 0ms switch-back */}
-          <div className={activeTab === 'player' ? 'max-w-3xl mx-auto w-full flex-1 flex flex-col min-h-0' : 'hidden'}>
+          <div className={activeTab === 'player' ? 'tnhac-landscape-player-wrap max-w-3xl mx-auto w-full flex-1 flex flex-col min-h-0' : 'hidden'}>
               {/* Focal Stage: TTPod Spectrum & Player Controls */}
               <section
                 ref={playerSectionRef}
@@ -3738,12 +4061,12 @@ export default function App() {
                   transform: playerDragY > 0 ? `translate3d(0, ${playerDragY}px, 0)` : undefined,
                   opacity: playerDragY > 0 ? Math.max(0.62, 1 - playerDragY / 260) : undefined,
                 }}
-                className={`flex-1 min-h-0 rounded-2xl tnhac-glass-3d-panel p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 ${
+                className={`tnhac-landscape-player-section flex-1 min-h-0 rounded-2xl tnhac-glass-3d-panel p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 ${
                   isPlayerDragging ? '' : 'transition-[transform,opacity] duration-200 ease-out'
                 }`}
               >
                 {/* Top Compact Visualizer & EQ Single-Row Toolbar */}
-                <div ref={toolbarRef} className="flex items-center justify-between gap-2">
+                <div ref={toolbarRef} className="tnhac-landscape-player-toolbar flex items-center justify-between gap-2">
                   {/* Left Group: Collapse-to-playlist Chevron + Compact Visualizer Mode Selector */}
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
@@ -3800,7 +4123,7 @@ export default function App() {
                       <div
                         role="listbox"
                         aria-label="Kiểu sóng nhạc"
-                        className="absolute left-0 top-full mt-1.5 z-30 min-w-[144px] rounded-xl tnhac-glass-3d-modal p-1"
+                        className="absolute left-0 top-full mt-1.5 z-30 min-w-[144px] max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-xl tnhac-glass-3d-modal p-1"
                       >
                         {VISUALIZER_OPTIONS.map((opt) => {
                           const active = visualizerMode === opt.id;
@@ -3839,8 +4162,28 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Right Toolbar Group: Compact 5-Band EQ Selector + 3-dot Track Menu */}
+                  {/* Right Toolbar Group: Active Sleep Badge + Compact 5-Band EQ Selector + 3-dot Menu */}
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {sleepTimer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tap');
+                          handleOpenSleepModal();
+                        }}
+                        aria-label="Đang hẹn giờ ngủ"
+                        title="Mở cài đặt hẹn giờ ngủ"
+                        className="tnhac-btn-press inline-flex items-center gap-1 rounded-lg border border-indigo-300/80 bg-indigo-50/90 px-2 py-1 text-[11px] font-semibold text-indigo-700 whitespace-nowrap"
+                      >
+                        <Moon className="w-3 h-3 text-indigo-600 shrink-0" />
+                        <span className="font-mono tabular-nums">
+                          {sleepTimer.mode === 'tracks'
+                            ? `${sleepTimer.remainingTracks} bài`
+                            : formatSleepCountdownMs(sleepTimer.targetTimestampMs - sleepClockNow)}
+                        </span>
+                      </button>
+                    )}
+
                     {/* Compact 5-Band EQ Selector */}
                     <div className="relative">
                       <button
@@ -3876,7 +4219,7 @@ export default function App() {
                         <div
                           role="listbox"
                           aria-label="Chế độ Equalizer"
-                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] rounded-xl tnhac-glass-3d-modal p-1"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[148px] max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-xl tnhac-glass-3d-modal p-1"
                         >
                           {(
                             Object.entries(EQ_PRESETS) as Array<
@@ -3921,41 +4264,48 @@ export default function App() {
                     <div className="relative">
                       <button
                         type="button"
-                        disabled={!currentTrack}
                         aria-haspopup="menu"
                         aria-expanded={openToolbarMenu === 'trackMore'}
-                        aria-label="Tùy chọn bài hát"
-                        title="Edit tag & Ảnh cover bài hát"
+                        aria-label="Tùy chọn trình phát"
+                        title="Tùy chọn bài hát, hẹn giờ ngủ & đóng ứng dụng"
                         onClick={() => {
                           playUiSound('tap');
                           setOpenToolbarMenu((prev) =>
                             prev === 'trackMore' ? null : 'trackMore'
                           );
                         }}
-                        className={`tnhac-btn-press inline-flex items-center justify-center w-8 h-8 rounded-lg disabled:opacity-40 ${
+                        className={`tnhac-btn-press relative inline-flex items-center justify-center w-8 h-8 rounded-lg ${
                           openToolbarMenu === 'trackMore'
                             ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
                             : 'tnhac-glass-3d-sub text-slate-600 hover:text-slate-900'
                         }`}
                       >
                         <MoreVertical className="w-4 h-4" />
+                        {sleepTimer && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-indigo-600"
+                          />
+                        )}
                       </button>
 
-                      {openToolbarMenu === 'trackMore' && currentTrack && (
+                      {openToolbarMenu === 'trackMore' && (
                         <div
                           role="menu"
-                          aria-label="Tùy chọn thông tin bài hát"
-                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[184px] rounded-xl tnhac-glass-3d-modal p-1"
+                          aria-label="Tùy chọn trình phát"
+                          className="absolute right-0 top-full mt-1.5 z-30 min-w-[208px] max-h-[calc(100dvh-7rem)] overflow-y-auto rounded-xl tnhac-glass-3d-modal p-1"
                         >
                           <button
                             type="button"
                             role="menuitem"
+                            disabled={!currentTrack}
                             onClick={() => {
+                              if (!currentTrack) return;
                               playUiSound('tap');
                               setOpenToolbarMenu(null);
                               setTrackEditMode('tag');
                             }}
-                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 transition-colors text-left"
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 disabled:opacity-40 disabled:pointer-events-none transition-colors text-left"
                           >
                             <Tag className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                             <span>Edit tag</span>
@@ -3963,15 +4313,58 @@ export default function App() {
                           <button
                             type="button"
                             role="menuitem"
+                            disabled={!currentTrack}
                             onClick={() => {
+                              if (!currentTrack) return;
                               playUiSound('tap');
                               setOpenToolbarMenu(null);
                               setTrackEditMode('cover');
                             }}
-                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 transition-colors text-left"
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 disabled:opacity-40 disabled:pointer-events-none transition-colors text-left"
                           >
                             <Image className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                             <span>Ảnh cover bài hát</span>
+                          </button>
+
+                          <div className="my-1 border-t border-slate-200/70" />
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              playUiSound('tap');
+                              handleOpenSleepModal();
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors text-left ${
+                              sleepTimer
+                                ? 'bg-indigo-50/85 text-indigo-700 font-semibold'
+                                : 'text-slate-700 hover:bg-sky-50 hover:text-sky-700'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <Moon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                              <span>Hẹn giờ ngủ</span>
+                            </span>
+                            {sleepTimer && (
+                              <span className="text-[11px] font-mono tabular-nums text-indigo-600 shrink-0">
+                                {sleepTimer.mode === 'tracks'
+                                  ? `${sleepTimer.remainingTracks} bài`
+                                  : sleepTimer.label}
+                              </span>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              playUiSound('tap');
+                              void handleCloseApp();
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors text-left"
+                          >
+                            <Power className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span>Đóng ứng dụng</span>
                           </button>
                         </div>
                       )}
@@ -3980,7 +4373,7 @@ export default function App() {
                 </div>
 
                 {/* Real-time TTPod Spectrum / Waveform / Karaoke Lyrics Stage */}
-                <div className="flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
+                <div className="tnhac-landscape-player-stage flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
                   <TTPodVisualizer
                     analyser={analyserState}
                     active={activeTab === 'player' && !isAppHidden}
@@ -4006,10 +4399,9 @@ export default function App() {
                   />
                 </div>
 
-                {audioError && <p className="text-xs text-red-600 font-medium">{audioError}</p>}
-
                 {/* Centered Track Info + Single-Row 7 Transport Controls + Bottom Seekbar */}
-                <div className="space-y-2 sm:space-y-2.5 pt-1.5 border-t border-slate-100">
+                <div className="tnhac-landscape-player-controls space-y-2 sm:space-y-2.5 pt-1.5 border-t border-slate-100">
+                  {audioError && <p className="text-xs text-red-600 font-medium text-center">{audioError}</p>}
 
                   {/* Track Info Row: Volume on Left + Centered Title/Artist/Size */}
                   <div className="grid grid-cols-[36px_1fr_36px] sm:grid-cols-[44px_1fr_44px] items-center gap-1.5 sm:gap-2 px-1">
@@ -4132,7 +4524,7 @@ export default function App() {
                         <MarqueeText
                           text={currentTrack.title}
                           center
-                          className="text-lg sm:text-2xl font-bold text-slate-900 leading-tight"
+                          className="tnhac-landscape-track-title text-lg sm:text-2xl font-bold text-slate-900 leading-tight"
                         />
                         {(() => {
                           const sourceLabel =
@@ -4269,7 +4661,7 @@ export default function App() {
                       }}
                       aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
                       disabled={!currentTrack}
-                      className="tnhac-btn-play-press w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1"
+                      className="tnhac-btn-play-press tnhac-landscape-play-btn w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1"
                     >
                       {isPlaying ? (
                         <Pause className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -4445,7 +4837,7 @@ export default function App() {
               style={barSurfaceStyle}
               className="shrink-0 w-full relative z-30 tnhac-glass-3d-docked-bar"
             >
-              <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
+              <div className="tnhac-landscape-mini-bar-inner max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -4457,7 +4849,7 @@ export default function App() {
                 >
                   <div
                     data-mini-player-cover="true"
-                    className="relative w-10 h-10 rounded-lg border border-white/75 shrink-0 bg-white/60 overflow-hidden"
+                    className="tnhac-landscape-mini-cover relative w-10 h-10 rounded-lg border border-white/75 shrink-0 bg-white/60 overflow-hidden"
                   >
                     <TrackCoverImage
                       track={currentTrack}
@@ -4551,12 +4943,21 @@ export default function App() {
 
         {/* TApp-style Bottom Tab Bar on Mobile */}
         <nav
+          ref={bottomNavRef}
           style={barSurfaceStyle}
           aria-label="Thanh tab ứng dụng"
-          className="sm:hidden shrink-0 z-40 h-14 tnhac-glass-3d-bar border-t border-white/70 grid grid-cols-4"
+          className="tnhac-landscape-bottom-nav sm:hidden relative shrink-0 z-40 h-14 tnhac-glass-3d-bar border-t border-white/70 grid grid-cols-4 overflow-hidden"
         >
+          <span
+            aria-hidden="true"
+            style={{ transform: `translate3d(${activeBottomTabIdx * 100}%, 0, 0)` }}
+            className="pointer-events-none absolute top-0 left-0 w-1/4 flex justify-center transition-transform duration-300 ease-[cubic-bezier(0.34,1.35,0.64,1)]"
+          >
+            <span className="h-[2.5px] w-10 rounded-b-full bg-sky-600/90" />
+          </span>
           <button
             type="button"
+            data-bottom-tab-idx="0"
             onClick={() => {
               playUiSound('tap');
               setSettingsOpen(false);
@@ -4566,13 +4967,28 @@ export default function App() {
               activeTab === 'player' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
-            <Disc3
-              className={`w-4 h-4 ${isPlaying ? 'motion-safe:animate-[spin_5s_linear_infinite]' : ''}`}
-            />
-            <span>Đang phát</span>
+            <span
+              data-bottom-tab-icon="true"
+              className={`inline-flex transition-transform duration-200 ${
+                activeTab === 'player' && !settingsOpen ? 'scale-105' : 'scale-100'
+              }`}
+            >
+              <Disc3
+                className={`w-4 h-4 ${isPlaying ? 'motion-safe:animate-[spin_5s_linear_infinite]' : ''}`}
+              />
+            </span>
+            <span
+              data-bottom-tab-label="true"
+              className={`inline-block transition-transform duration-200 ${
+                activeTab === 'player' && !settingsOpen ? 'scale-[1.06]' : 'scale-95'
+              }`}
+            >
+              Đang phát
+            </span>
           </button>
           <button
             type="button"
+            data-bottom-tab-idx="1"
             onClick={() => {
               playUiSound('tap');
               setSettingsOpen(false);
@@ -4582,11 +4998,26 @@ export default function App() {
               activeTab === 'library' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
-            <ListMusic className="w-4 h-4" />
-            <span>Nhạc Online</span>
+            <span
+              data-bottom-tab-icon="true"
+              className={`inline-flex transition-transform duration-200 ${
+                activeTab === 'library' && !settingsOpen ? 'scale-105' : 'scale-100'
+              }`}
+            >
+              <ListMusic className="w-4 h-4" />
+            </span>
+            <span
+              data-bottom-tab-label="true"
+              className={`inline-block transition-transform duration-200 ${
+                activeTab === 'library' && !settingsOpen ? 'scale-[1.06]' : 'scale-95'
+              }`}
+            >
+              Nhạc Online
+            </span>
           </button>
           <button
             type="button"
+            data-bottom-tab-idx="2"
             onClick={() => {
               playUiSound('tap');
               setSettingsOpen(false);
@@ -4596,11 +5027,26 @@ export default function App() {
               activeTab === 'offline' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
-            <ListOrdered className="w-4 h-4" />
-            <span>Danh sách</span>
+            <span
+              data-bottom-tab-icon="true"
+              className={`inline-flex transition-transform duration-200 ${
+                activeTab === 'offline' && !settingsOpen ? 'scale-105' : 'scale-100'
+              }`}
+            >
+              <ListOrdered className="w-4 h-4" />
+            </span>
+            <span
+              data-bottom-tab-label="true"
+              className={`inline-block transition-transform duration-200 ${
+                activeTab === 'offline' && !settingsOpen ? 'scale-[1.06]' : 'scale-95'
+              }`}
+            >
+              Danh sách
+            </span>
           </button>
           <button
             type="button"
+            data-bottom-tab-idx="3"
             onClick={() => {
               playUiSound('tap');
               setSettingsOpen((prev) => !prev);
@@ -4609,8 +5055,22 @@ export default function App() {
               settingsOpen || activeTab === 'admin' ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
-            <Settings className="w-4 h-4" />
-            <span>Cài đặt</span>
+            <span
+              data-bottom-tab-icon="true"
+              className={`inline-flex transition-transform duration-200 ${
+                settingsOpen || activeTab === 'admin' ? 'scale-105' : 'scale-100'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+            </span>
+            <span
+              data-bottom-tab-label="true"
+              className={`inline-block transition-transform duration-200 ${
+                settingsOpen || activeTab === 'admin' ? 'scale-[1.06]' : 'scale-95'
+              }`}
+            >
+              Cài đặt
+            </span>
           </button>
         </nav>
       </div>
@@ -4708,6 +5168,232 @@ export default function App() {
             p2pMessage={p2p.p2pMessage}
           />
         </Suspense>
+      )}
+
+      {/* Sleep Timer Modal */}
+      {sleepModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/35 backdrop-blur-[2px] overflow-y-auto"
+          onClick={() => setSleepModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Hẹn giờ ngủ"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl tnhac-glass-3d-modal overflow-hidden flex flex-col max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh]"
+          >
+            <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-white/50">
+              <div className="flex items-center gap-2 min-w-0">
+                <Moon className="w-4 h-4 text-indigo-600 shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-slate-900">Hẹn giờ ngủ</h2>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {sleepTimer
+                      ? sleepTimer.mode === 'tracks'
+                        ? `Đang bật: dừng sau ${sleepTimer.remainingTracks} bài hát`
+                        : `Đang bật: dừng lúc ${sleepTimer.label}${sleepTimer.isTomorrow ? ' (ngày mai)' : ''}`
+                      : 'Tự động tạm dừng phát nhạc'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSleepModalOpen(false)}
+                aria-label="Đóng"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/60 transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="shrink-0 px-4 pt-3">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap');
+                    setSleepModalTab('tracks');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-lg transition-colors ${
+                    sleepModalTab === 'tracks'
+                      ? 'bg-white text-sky-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ListMusic className="w-3.5 h-3.5 shrink-0" />
+                  <span>Theo số bài</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap');
+                    setSleepModalTab('clock');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded-lg transition-colors ${
+                    sleepModalTab === 'clock'
+                      ? 'bg-white text-sky-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Clock3 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Đến giờ</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3">
+              {sleepModalTab === 'tracks' ? (
+                <>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[1, 2, 3, 5, 10].map((count) => {
+                      const active = sleepTrackDraft === count;
+                      return (
+                        <button
+                          key={count}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('select');
+                            handleStartTrackSleepTimer(count);
+                          }}
+                          className={`tnhac-btn-press py-2 px-1 rounded-xl text-xs font-semibold border transition-colors ${
+                            active
+                              ? 'border-sky-500 bg-sky-50 text-sky-700'
+                              : 'border-slate-200/80 bg-white/75 text-slate-700 hover:border-sky-300'
+                          }`}
+                        >
+                          {count === 1 ? '1 bài' : `${count} bài`}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-xl tnhac-glass-3d-sub px-3 py-2">
+                    <span className="text-xs font-medium text-slate-700">Tùy chỉnh số bài</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSleepTrackDraft((v) => Math.max(1, v - 1))}
+                        aria-label="Giảm số bài"
+                        className="w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold hover:bg-slate-50"
+                      >
+                        -
+                      </button>
+                      <span className="w-10 text-center font-mono text-sm font-bold text-slate-900 tabular-nums">
+                        {sleepTrackDraft}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSleepTrackDraft((v) => Math.min(99, v + 1))}
+                        aria-label="Tăng số bài"
+                        className="w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold hover:bg-slate-50"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('select');
+                      handleStartTrackSleepTimer(sleepTrackDraft);
+                    }}
+                    className="tnhac-btn-press w-full py-2.5 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 transition-colors"
+                  >
+                    Dừng sau {sleepTrackDraft} bài hát
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[15, 30, 45, 60].map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('select');
+                          handleStartMinutesSleepTimer(mins);
+                        }}
+                        className="tnhac-btn-press py-2 px-1 rounded-xl text-xs font-semibold border border-slate-200/80 bg-white/75 text-slate-700 hover:border-sky-300 hover:text-sky-700 transition-colors"
+                      >
+                        +{mins} phút
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl tnhac-glass-3d-sub px-3 py-2.5">
+                    <label htmlFor="sleep-target-time" className="text-xs font-medium text-slate-700">
+                      Chọn giờ dừng
+                    </label>
+                    <input
+                      id="sleep-target-time"
+                      type="time"
+                      value={sleepTimeDraft}
+                      onChange={(e) => setSleepTimeDraft(e.target.value)}
+                      className="px-2.5 py-1.5 text-sm font-mono font-semibold rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('select');
+                      handleStartClockSleepTimer(sleepTimeDraft);
+                    }}
+                    className="tnhac-btn-press w-full py-2.5 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 transition-colors"
+                  >
+                    Hẹn dừng lúc {sleepTimeDraft || '--:--'}
+                  </button>
+                </>
+              )}
+
+              {sleepTimer && (
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+                  <span className="text-[11px] font-medium text-indigo-700 font-mono tabular-nums">
+                    {sleepTimer.mode === 'tracks'
+                      ? `Còn lại: ${sleepTimer.remainingTracks} bài`
+                      : `Còn lại: ${formatSleepCountdownMs(sleepTimer.targetTimestampMs - sleepClockNow)}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('tap');
+                      handleCancelSleepTimer();
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors"
+                  >
+                    Tắt hẹn giờ
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Web Fallback Closed Overlay */}
+      {appExitedBanner && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
+          <div className="w-full max-w-xs rounded-2xl tnhac-glass-3d-modal p-5 text-center space-y-3">
+            <div className="w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <Power className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-slate-900">Đã đóng trình phát nhạc</h3>
+              <p className="text-xs text-slate-500">
+                Âm thanh và hẹn giờ đã dừng hoàn toàn. Bạn có thể đóng thẻ trình duyệt này.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAppExitedBanner(false)}
+              className="w-full py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 transition-colors"
+            >
+              Mở lại trình phát
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

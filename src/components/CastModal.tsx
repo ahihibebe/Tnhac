@@ -155,17 +155,17 @@ export function CastModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/30 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/30 backdrop-blur-[2px] overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl tnhac-glass-3d-modal overflow-hidden flex flex-col max-h-[90vh]"
+        className="w-full max-w-lg rounded-2xl tnhac-glass-3d-modal overflow-hidden flex flex-col max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh]"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-label="Chromecast và Đồng bộ nhiều thiết bị"
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-white/50 flex items-center justify-between">
+        <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 border-b border-white/50 flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-slate-900">Phát Chromecast & Nhiều máy</h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -183,7 +183,7 @@ export function CastModal({
         </div>
 
         {/* Mode Switcher */}
-        <div className="px-6 pt-4">
+        <div className="shrink-0 px-4 sm:px-6 pt-3 sm:pt-4">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"

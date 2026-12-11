@@ -271,19 +271,19 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
             style={{ width: `${progressPct}%` }}
           />
         </div>
-        <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5">
+        <div className="tnhac-landscape-mini-bar-inner max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5">
           <button
             type="button"
-            onClick={(e) => {
+            onClick={() => {
               playUiSound('tap');
-              triggerSpringGlowTap(e.currentTarget, 'bar');
               onOpenPlayer?.();
             }}
+            onPointerDown={(e) => triggerSpringGlowTap(e.currentTarget, 'bar')}
             className="tnhac-mini-info-press flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl px-1.5 py-1 -ml-1.5"
           >
             <div
               data-mini-player-cover="true"
-              className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl p-0.5 bg-white/40 border border-white/80 shrink-0 overflow-hidden shadow-xs"
+              className="tnhac-landscape-mini-cover relative w-10 h-10 sm:w-11 sm:h-11 rounded-2xl p-0.5 bg-white/40 border border-white/80 shrink-0 overflow-hidden shadow-xs"
             >
               <WidgetArtwork
                 track={track}

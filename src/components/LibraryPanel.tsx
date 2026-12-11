@@ -94,7 +94,7 @@ export const LibraryPanel = memo(function LibraryPanel({
       style={surfaceStyle}
       className="rounded-2xl tnhac-glass-3d-panel overflow-hidden"
     >
-      <div className="px-6 py-5 border-b border-white/50 space-y-4">
+      <div className="px-4 sm:px-6 py-3.5 sm:py-5 border-b border-white/50 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold text-slate-900">Kho nhạc cá nhân</h1>

@@ -860,7 +860,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       style={{
         touchAction: editingLyrics ? 'auto' : mode === 'lyrics' ? 'pan-y' : 'none',
       }}
-      className="relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-2xl"
+      className="tnhac-landscape-visualizer-root relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-2xl"
     >
       {audioBadge && mode !== 'lyrics' && (
         <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-1">
@@ -972,7 +972,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
 
       {mode === 'disc' && (
         <div
-          className={`pointer-events-none absolute z-10 w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border border-slate-200 shadow-sm bg-white ${
+          className={`tnhac-landscape-disc-center pointer-events-none absolute z-10 w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border border-slate-200 shadow-sm bg-white ${
             isPlaying ? 'animate-vinyl-spin' : ''
           }`}
         >
@@ -1038,7 +1038,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                 data-lyrics-scroll="true"
                 onWheel={markManualScroll}
                 onTouchStart={markManualScroll}
-                className="relative flex-1 overflow-y-auto px-4 sm:px-8 pt-6 pb-11 text-center space-y-2 scroll-smooth touch-pan-y"
+                className="tnhac-landscape-lyrics-scroll relative flex-1 overflow-y-auto px-4 sm:px-8 pt-6 pb-11 text-center space-y-2 scroll-smooth touch-pan-y"
               >
                 {parsedLyrics.map((line, i) => {
                   const isCurrent = i === activeLyricIndex;

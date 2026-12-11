@@ -997,13 +997,13 @@ export const AdminPanel = memo(function AdminPanel({
       {/* Edit Track Modal */}
       {editingTrack && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/25 backdrop-blur-[2px] overflow-y-auto"
           onClick={() => setEditingTrack(null)}
         >
           <form
             onSubmit={handleSaveEdit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl tnhac-glass-3d-modal p-6 space-y-4"
+            className="w-full max-w-lg max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] overflow-y-auto rounded-2xl tnhac-glass-3d-modal p-4 sm:p-6 space-y-4"
           >
             <div>
               <h3 className="text-base font-bold text-slate-900">Chỉnh sửa thông tin bài hát</h3>

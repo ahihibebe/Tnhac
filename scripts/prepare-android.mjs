@@ -939,6 +939,37 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void exitApp(PluginCall call) {
+        try {
+            Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
+            TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, "Trình Phát TNhạc", "Đã dừng", false);
+            TnhacLyricsWidgetProvider.saveAndUpdatePlayState(ctx, "Trình Phát TNhạc", "Đã dừng", false);
+            if (MusicPlaybackService.isRunning()) {
+                Intent exitIntent = new Intent(ctx, MusicPlaybackService.class);
+                exitIntent.setAction(MusicPlaybackService.ACTION_EXIT);
+                try {
+                    ctx.startService(exitIntent);
+                } catch (Exception ignored) {
+                    try {
+                        ctx.stopService(new Intent(ctx, MusicPlaybackService.class));
+                    } catch (Exception ignored2) {}
+                }
+            } else {
+                try {
+                    android.app.NotificationManager nm = (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) {
+                        nm.cancel(MusicPlaybackService.NOTIFICATION_ID);
+                    }
+                } catch (Exception ignored) {}
+            }
+            shutdownAndExitApp(ctx);
+        } catch (Exception ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void setBackgroundPlaybackState(PluginCall call) {
         boolean playing = Boolean.TRUE.equals(call.getBoolean("playing", false));
         boolean keepServerAlive = Boolean.TRUE.equals(call.getBoolean("keepServerAlive", false));

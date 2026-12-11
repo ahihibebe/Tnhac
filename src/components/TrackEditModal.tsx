@@ -231,17 +231,17 @@ export function TrackEditModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/35 backdrop-blur-[2px] overflow-y-auto"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={mode === 'tag' ? 'Edit tag bài hát' : 'Ảnh cover bài hát'}
-        className="w-full max-w-md rounded-2xl tnhac-glass-3d-modal overflow-hidden"
+        className="w-full max-w-md rounded-2xl tnhac-glass-3d-modal overflow-hidden flex flex-col max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/50">
+        <div className="shrink-0 flex items-center justify-between px-4 sm:px-5 py-3 sm:py-4 border-b border-white/50">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-900 truncate">
               {mode === 'tag' ? 'Edit tag bài hát' : 'Ảnh cover bài hát'}
@@ -258,7 +258,7 @@ export function TrackEditModal({
           </button>
         </div>
 
-        <div className="px-5 pt-3">
+        <div className="shrink-0 px-4 sm:px-5 pt-2.5 sm:pt-3">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"
@@ -287,7 +287,7 @@ export function TrackEditModal({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="px-5 py-4 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3.5 sm:py-4 space-y-3.5 sm:space-y-4">
           {mode === 'tag' ? (
             <div className="space-y-3">
               <div className="space-y-1">
@@ -344,7 +344,7 @@ export function TrackEditModal({
           ) : (
             <div className="space-y-3.5">
               <div className="flex flex-col items-center gap-2.5">
-                <div className="w-36 h-36 rounded-2xl overflow-hidden border border-slate-200 bg-slate-50 shadow-xs">
+                <div className="w-24 h-24 sm:w-36 sm:h-36 rounded-2xl overflow-hidden border border-slate-200 bg-slate-50 shadow-xs">
                   {coverCleared ? (
                     <TrackCoverImage
                       track={null}

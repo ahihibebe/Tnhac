@@ -150,6 +150,7 @@ interface NativeOfflineMusicPlugin {
   getSystemVolume?(): Promise<SystemVolumeInfo>;
   setSystemVolume?(opts: { volume: number; showUi?: boolean }): Promise<SystemVolumeInfo>;
   consumePendingWidgetAction?(): Promise<{ action?: string; ts?: number }>;
+  exitApp?(): Promise<{ ok: boolean }>;
   scanOfflineMusic(): Promise<{
     tracks: NativeTrackRaw[];
     folderName: string;
@@ -2094,6 +2095,17 @@ export async function deleteNativeLrcFile(opts: {
   if (!plugin?.deleteLrcFile) return false;
   try {
     const res = await plugin.deleteLrcFile(opts);
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function exitNativeApp(): Promise<boolean> {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.exitApp) return false;
+  try {
+    const res = await plugin.exitApp();
     return Boolean(res?.ok);
   } catch {
     return false;

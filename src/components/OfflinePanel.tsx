@@ -1295,7 +1295,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       className="flex-1 min-h-0 flex flex-col rounded-2xl tnhac-glass-3d-panel overflow-hidden"
     >
       {/* Fixed Top Header: Title + Actions + Single-Row Tabs */}
-      <div className="shrink-0 px-3.5 sm:px-6 pt-3 pb-2.5 sm:py-4 border-b border-white/50 space-y-2.5">
+      <div className="tnhac-landscape-offline-header shrink-0 px-3.5 sm:px-6 pt-3 pb-2.5 sm:py-4 border-b border-white/50 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">Danh sách nhạc</h1>
 
@@ -1469,7 +1469,7 @@ export const OfflinePanel = memo(function OfflinePanel({
         >
           {/* Tab 1: Tất cả / Selected Format */}
           <div className="w-full shrink-0 h-full min-h-0 flex flex-col">
-            <div className="relative z-30 shrink-0 px-3.5 sm:px-6 py-2.5 border-b border-white/45 flex items-center gap-2">
+            <div className="tnhac-landscape-offline-search relative z-30 shrink-0 px-3.5 sm:px-6 py-2.5 border-b border-white/45 flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1807,7 +1807,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               <>
                 <div
                   data-no-tab-swipe="true"
-                  className="shrink-0 border-b border-white/45 px-3 sm:px-5 py-2.5"
+                  className="tnhac-landscape-folder-strip shrink-0 border-b border-white/45 px-3 sm:px-5 py-2.5"
                 >
                   <div className="tnhac-hide-scrollbar flex items-stretch gap-2.5 overflow-x-auto pb-0.5">
                     {folderGroups.map((group) => {
@@ -1821,13 +1821,13 @@ export const OfflinePanel = memo(function OfflinePanel({
                             setSelectedFolder(group.name);
                           }}
                           title={group.name}
-                          className={`tnhac-btn-press shrink-0 w-[112px] sm:w-[126px] rounded-xl p-1.5 text-left flex flex-col gap-1.5 ${
+                          className={`tnhac-btn-press tnhac-landscape-folder-card shrink-0 w-[112px] sm:w-[126px] rounded-xl p-1.5 text-left flex flex-col gap-1.5 ${
                             isSelected
                               ? 'border border-sky-500 bg-sky-50/85 shadow-sm ring-1 ring-sky-300/60'
                               : 'tnhac-glass-3d-sub hover:border-sky-300'
                           }`}
                         >
-                          <div className="w-full flex flex-col">
+                          <div className="tnhac-landscape-folder-thumb w-full flex flex-col">
                             <div
                               className={`h-2.5 w-[44%] rounded-t-[6px] border-x-2 border-t-2 transition-colors ${
                                 isSelected
@@ -1887,7 +1887,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 </div>
 
                 {activeFolderGroup && (
-                  <div className="shrink-0 px-3.5 sm:px-6 py-2 border-b border-white/45 flex items-center justify-between gap-2">
+                  <div className="tnhac-landscape-folder-header shrink-0 px-3.5 sm:px-6 py-2 border-b border-white/45 flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-2.5">
                       <div className="w-8 shrink-0 flex flex-col">
                         <div className="h-1.5 w-[46%] rounded-t-[3px] bg-sky-500" />
