@@ -424,6 +424,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   const [commitDir, setCommitDir] = useState<'next' | 'prev' | null>(null);
   const [suppressTransition, setSuppressTransition] = useState(false);
   const [stageRatio, setStageRatio] = useState(1);
+  const [stageWidth, setStageWidth] = useState(340);
   const commitTimerRef = useRef<number | null>(null);
   const swipeGestureRef = useRef<{
     active: boolean;
@@ -469,7 +470,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         const next = rect.width / rect.height;
+        const nextWidth = Math.round(rect.width);
         setStageRatio((prev) => (Math.abs(prev - next) >= 0.015 ? next : prev));
+        setStageWidth((prev) => (Math.abs(prev - nextWidth) >= 2 ? nextWidth : prev));
       }
     };
     syncRatio();
@@ -765,7 +768,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             requestAnimationFrame(() => {
               requestAnimationFrame(() => setSuppressTransition(false));
             });
-          }, 220);
+          }, 240);
           return;
         }
 
@@ -792,6 +795,17 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     commitDir ?? (swipeOffsetX <= -16 ? 'next' : swipeOffsetX >= 16 ? 'prev' : null);
   const swipeReady = Boolean(commitDir) || Math.abs(swipeOffsetX) >= 48;
   const showAdjacentCovers = mode !== 'lyrics' && (isSwipingX || swipeOffsetX !== 0 || commitDir !== null);
+  const swipeProgress = Math.min(1, Math.abs(swipeOffsetX) / Math.max(180, stageWidth));
+  const activeSlideScale = 1 - 0.16 * swipeProgress;
+  const activeSlideOpacity = 1 - 0.28 * swipeProgress;
+  const incomingPrevScale = swipeOffsetX > 0 ? 0.84 + 0.16 * swipeProgress : 0.84;
+  const incomingPrevOpacity = swipeOffsetX > 0 ? 0.42 + 0.58 * swipeProgress : 0.42;
+  const incomingNextScale = swipeOffsetX < 0 ? 0.84 + 0.16 * swipeProgress : 0.84;
+  const incomingNextOpacity = swipeOffsetX < 0 ? 0.42 + 0.58 * swipeProgress : 0.42;
+  const slideZoomTransition =
+    isSwipingX || suppressTransition
+      ? 'none'
+      : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease';
 
   const isNearSquareStage = stageRatio >= 0.72 && stageRatio <= 1.38;
   const isWideStage = stageRatio > 1.38;
@@ -911,9 +925,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         </div>
       )}
 
-      {/* Full-bleed background cover with smooth 3-panel swipe slide between adjacent tracks */}
+      {/* Full-bleed background cover with smooth 3-panel zoom + swipe slide between adjacent tracks */}
       <div
-        className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl transition-opacity duration-150 bg-slate-950/5"
+        className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl transition-opacity duration-150 bg-slate-950/10"
         style={{ opacity: mode === 'lyrics' ? Math.max(0.35, coverOpacity) : coverOpacity }}
       >
         <div
@@ -925,7 +939,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             transition:
               isSwipingX || suppressTransition
                 ? 'none'
-                : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
           {showAdjacentCovers && prevTrack && (
@@ -933,18 +947,51 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
               className="absolute inset-0 overflow-hidden"
               style={{ transform: 'translate3d(-100%, 0, 0)' }}
             >
-              {renderCoverSlide(prevTrack, prevTrack.coverUrl, prevTrack.title)}
+              <div
+                className="w-full h-full overflow-hidden rounded-2xl will-change-transform"
+                style={{
+                  transform: `scale(${incomingPrevScale.toFixed(4)})`,
+                  opacity: incomingPrevOpacity,
+                  transition: slideZoomTransition,
+                }}
+              >
+                {renderCoverSlide(prevTrack, prevTrack.coverUrl, prevTrack.title)}
+              </div>
             </div>
           )}
 
-          {renderCoverSlide(track, coverUrl, trackTitle)}
+          <div
+            className={`w-full h-full overflow-hidden ${
+              swipeProgress > 0.005 ? 'rounded-2xl will-change-transform' : ''
+            }`}
+            style={
+              swipeProgress > 0.005 || suppressTransition
+                ? {
+                    transform: `scale(${activeSlideScale.toFixed(4)})`,
+                    opacity: activeSlideOpacity,
+                    transition: slideZoomTransition,
+                  }
+                : undefined
+            }
+          >
+            {renderCoverSlide(track, coverUrl, trackTitle)}
+          </div>
 
           {showAdjacentCovers && nextTrack && (
             <div
               className="absolute inset-0 overflow-hidden"
               style={{ transform: 'translate3d(100%, 0, 0)' }}
             >
-              {renderCoverSlide(nextTrack, nextTrack.coverUrl, nextTrack.title)}
+              <div
+                className="w-full h-full overflow-hidden rounded-2xl will-change-transform"
+                style={{
+                  transform: `scale(${incomingNextScale.toFixed(4)})`,
+                  opacity: incomingNextOpacity,
+                  transition: slideZoomTransition,
+                }}
+              >
+                {renderCoverSlide(nextTrack, nextTrack.coverUrl, nextTrack.title)}
+              </div>
             </div>
           )}
         </div>
@@ -961,17 +1008,39 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
 
       {/* Spectrum/Wave/Disc canvas mounts ONLY when actively used */}
       {showSpectrumCanvas && (
-        <SpectrumCanvasStage
-          analyser={analyser}
-          isPlaying={isPlaying}
-          mode={mode}
-          barColor={barColor}
-          barOpacity={barOpacity}
-        />
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          style={
+            swipeProgress > 0.005 || suppressTransition
+              ? {
+                  transform: `scale(${(1 - 0.08 * swipeProgress).toFixed(4)})`,
+                  opacity: Math.max(0.45, 1 - 0.45 * swipeProgress),
+                  transition: slideZoomTransition,
+                }
+              : undefined
+          }
+        >
+          <SpectrumCanvasStage
+            analyser={analyser}
+            isPlaying={isPlaying}
+            mode={mode}
+            barColor={barColor}
+            barOpacity={barOpacity}
+          />
+        </div>
       )}
 
       {mode === 'disc' && (
         <div
+          style={
+            swipeProgress > 0.005 || suppressTransition
+              ? {
+                  transform: `scale(${(1 - 0.16 * swipeProgress).toFixed(4)})`,
+                  opacity: Math.max(0.35, 1 - 0.6 * swipeProgress),
+                  transition: slideZoomTransition,
+                }
+              : undefined
+          }
           className={`tnhac-landscape-disc-center pointer-events-none absolute z-10 w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden border border-slate-200 shadow-sm bg-white ${
             isPlaying ? 'animate-vinyl-spin' : ''
           }`}

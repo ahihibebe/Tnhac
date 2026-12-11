@@ -20,7 +20,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import { useIsDesktop, useProgressiveSlice } from '../hooks/useViewport';
+import { useIsDesktop, useIsLandscapeScroll, useProgressiveSlice } from '../hooks/useViewport';
 import type {
   AppearanceSettings,
   FormatFilter,
@@ -107,6 +107,8 @@ export const OfflinePanel = memo(function OfflinePanel({
   onSelectTrackToPlay,
 }: OfflinePanelProps) {
   const isDesktop = useIsDesktop();
+  const isLandscapeScroll = useIsLandscapeScroll();
+  const useWholePageScroll = isLandscapeScroll;
   const [offlineSubTab, setOfflineSubTab] = useState<OfflineSubTab>('list');
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [folderCoverSeed, setFolderCoverSeed] = useState(0);
@@ -234,15 +236,16 @@ export const OfflinePanel = memo(function OfflinePanel({
     return filteredOfflineTracks.findIndex((t) => t.id === jumpToTrack.trackId);
   }, [filteredOfflineTracks, jumpToTrack]);
 
+  const usePagedSlice = isDesktop || useWholePageScroll;
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
-    isDesktop ? filteredOfflineTracks.length : 0,
+    usePagedSlice ? filteredOfflineTracks.length : 0,
     `${formatFilter}:${searchQuery}`,
-    18,
-    24,
-    isDesktop && jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0,
-    listScrollRef
+    useWholePageScroll ? 24 : 18,
+    useWholePageScroll ? 32 : 24,
+    usePagedSlice && jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0,
+    useWholePageScroll ? undefined : listScrollRef
   );
-  const visibleTracks = isDesktop
+  const visibleTracks = usePagedSlice
     ? filteredOfflineTracks.slice(0, visibleCount)
     : filteredOfflineTracks;
 
@@ -592,7 +595,7 @@ export const OfflinePanel = memo(function OfflinePanel({
     const timer = window.setTimeout(() => {
       const root = listScrollRef.current || sectionRef.current;
       if (!root) return;
-      if (!isDesktop && listScrollRef.current) {
+      if (!isDesktop && !useWholePageScroll && listScrollRef.current) {
         const scroller = listScrollRef.current;
         const targetTop = Math.max(0, jumpTargetIndex * 64 - scroller.clientHeight / 2 + 32);
         scroller.scrollTop = targetTop;
@@ -607,7 +610,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [jumpToTrack, jumpTargetIndex, isDesktop, applyMarioRailDom]);
+  }, [jumpToTrack, jumpTargetIndex, isDesktop, useWholePageScroll, applyMarioRailDom]);
 
   const {
     hiResCount,
@@ -701,7 +704,8 @@ export const OfflinePanel = memo(function OfflinePanel({
       );
     }
 
-    const useMobileWindow = !isDesktop && opts.withMarioRail && items.length > 28;
+    const showMarioRail = opts.withMarioRail && !useWholePageScroll;
+    const useMobileWindow = !isDesktop && !useWholePageScroll && showMarioRail && items.length > 28;
     const startIdx = useMobileWindow ? Math.min(items.length, mobileWindow.start) : 0;
     const endIdx = useMobileWindow
       ? Math.min(items.length, startIdx + mobileWindow.count)
@@ -711,14 +715,18 @@ export const OfflinePanel = memo(function OfflinePanel({
     const bottomSpacerPx = useMobileWindow ? Math.max(0, (items.length - endIdx) * 64) : 0;
 
     return (
-      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div className={useWholePageScroll ? 'relative flex flex-col' : 'relative flex-1 min-h-0 flex flex-col overflow-hidden'}>
         {!isDesktop ? (
           <div
-            ref={opts.withMarioRail ? listScrollRef : undefined}
-            onScroll={opts.withMarioRail ? handleListScroll : undefined}
-            className={`tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto ${
-              opts.withMarioRail ? 'pr-8' : 'pr-1'
-            }`}
+            ref={showMarioRail ? listScrollRef : undefined}
+            onScroll={showMarioRail ? handleListScroll : undefined}
+            className={
+              useWholePageScroll
+                ? 'px-0.5'
+                : `tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto ${
+                    showMarioRail ? 'pr-8' : 'pr-1'
+                  }`
+            }
           >
             {topSpacerPx > 0 && <div aria-hidden="true" style={{ height: `${topSpacerPx}px` }} />}
             <div className="divide-y divide-white/45">
@@ -792,15 +800,30 @@ export const OfflinePanel = memo(function OfflinePanel({
               })}
             </div>
             {bottomSpacerPx > 0 && <div aria-hidden="true" style={{ height: `${bottomSpacerPx}px` }} />}
+            {useWholePageScroll && opts.includeShowMore && hasMore && (
+              <div ref={sentinelRef} className="p-4 text-center border-t border-white/40">
+                <button
+                  type="button"
+                  onClick={showMore}
+                  className="text-xs font-semibold text-sky-700 hover:underline px-3 py-1.5 rounded-lg"
+                >
+                  Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div
-            ref={opts.withMarioRail ? listScrollRef : undefined}
-            onScroll={opts.withMarioRail ? handleListScroll : undefined}
+            ref={showMarioRail ? listScrollRef : undefined}
+            onScroll={showMarioRail ? handleListScroll : undefined}
             data-horiz-table-scroll="true"
-            className={`tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-auto ${
-              opts.withMarioRail ? 'pr-8' : 'pr-1'
-            }`}
+            className={
+              useWholePageScroll
+                ? 'overflow-x-auto'
+                : `tnhac-hide-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-auto ${
+                    showMarioRail ? 'pr-8' : 'pr-1'
+                  }`
+            }
           >
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 tnhac-glass-3d-sub">
@@ -821,6 +844,13 @@ export const OfflinePanel = memo(function OfflinePanel({
                     <tr
                       key={track.id}
                       data-track-id={track.id}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.currentTarget.click();
+                        }
+                      }}
                       onClick={(e) => {
                         playUiSound('select');
                         const rowEl = e.currentTarget;
@@ -901,7 +931,7 @@ export const OfflinePanel = memo(function OfflinePanel({
           </div>
         )}
 
-        {opts.withMarioRail && (
+        {showMarioRail && (
           <div
             ref={railRef}
             data-no-tab-swipe="true"
@@ -1292,7 +1322,11 @@ export const OfflinePanel = memo(function OfflinePanel({
     <section
       ref={sectionRef}
       style={surfaceStyle}
-      className="flex-1 min-h-0 flex flex-col rounded-2xl tnhac-glass-3d-panel overflow-hidden"
+      className={
+        useWholePageScroll
+          ? 'rounded-2xl tnhac-glass-3d-panel overflow-hidden'
+          : 'flex-1 min-h-0 flex flex-col rounded-2xl tnhac-glass-3d-panel overflow-hidden'
+      }
     >
       {/* Fixed Top Header: Title + Actions + Single-Row Tabs */}
       <div className="tnhac-landscape-offline-header shrink-0 px-3.5 sm:px-6 pt-3 pb-2.5 sm:py-4 border-b border-white/50 space-y-2.5">
@@ -1456,10 +1490,10 @@ export const OfflinePanel = memo(function OfflinePanel({
         onPointerCancel={resetTabSwipe}
         onClickCapture={handleTabAreaClickCapture}
         style={{ touchAction: 'pan-y' }}
-        className="relative flex-1 min-h-0 overflow-hidden"
+        className={useWholePageScroll ? 'relative overflow-hidden' : 'relative flex-1 min-h-0 overflow-hidden'}
       >
         <div
-          className={`flex h-full w-full ${
+          className={`flex w-full ${useWholePageScroll ? 'items-start' : 'h-full'} ${
             isTabSwipingX || tabSwipeOffsetX !== 0 ? 'will-change-transform' : ''
           }`}
           style={{
@@ -1468,7 +1502,15 @@ export const OfflinePanel = memo(function OfflinePanel({
           }}
         >
           {/* Tab 1: Tất cả / Selected Format */}
-          <div className="w-full shrink-0 h-full min-h-0 flex flex-col">
+          <div
+            className={
+              useWholePageScroll
+                ? offlineSubTab === 'list' || isTabSwipingX || tabSwipeOffsetX !== 0
+                  ? 'w-full shrink-0 flex flex-col'
+                  : 'w-full shrink-0 h-0 overflow-hidden pointer-events-none'
+                : 'w-full shrink-0 h-full min-h-0 flex flex-col'
+            }
+          >
             <div className="tnhac-landscape-offline-search relative z-30 shrink-0 px-3.5 sm:px-6 py-2.5 border-b border-white/45 flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1556,7 +1598,15 @@ export const OfflinePanel = memo(function OfflinePanel({
           </div>
 
           {/* Tab 2: Thống kê */}
-          <div className="w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-4">
+          <div
+            className={
+              useWholePageScroll
+                ? offlineSubTab === 'stats' || isTabSwipingX || tabSwipeOffsetX !== 0
+                  ? 'w-full shrink-0 px-3.5 sm:px-6 py-4 space-y-4'
+                  : 'w-full shrink-0 h-0 overflow-hidden pointer-events-none'
+                : 'w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-4'
+            }
+          >
             {showStatsTab && (
               <>
                 <div className="rounded-xl tnhac-glass-3d-sub p-3.5 space-y-2.5">
@@ -1793,7 +1843,15 @@ export const OfflinePanel = memo(function OfflinePanel({
           </div>
 
           {/* Tab 3: Thư mục (Horizontal Folder Cover Strip + Track List Underneath) */}
-          <div className="w-full shrink-0 h-full min-h-0 flex flex-col">
+          <div
+            className={
+              useWholePageScroll
+                ? offlineSubTab === 'folder' || isTabSwipingX || tabSwipeOffsetX !== 0
+                  ? 'w-full shrink-0 flex flex-col'
+                  : 'w-full shrink-0 h-0 overflow-hidden pointer-events-none'
+                : 'w-full shrink-0 h-full min-h-0 flex flex-col'
+            }
+          >
             {!showFolderTab ? null : folderGroups.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
                 <FolderOpen className="w-8 h-8 text-slate-300 mx-auto" />

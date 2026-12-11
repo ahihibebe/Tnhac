@@ -20,6 +20,26 @@ export function useIsDesktop(minWidthPx = 640): boolean {
   return isDesktop;
 }
 
+export function useIsLandscapeScroll(maxHeightPx = 760): boolean {
+  const [isLandscapeScroll, setIsLandscapeScroll] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(`(orientation: landscape) and (max-height: ${maxHeightPx}px)`).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(`(orientation: landscape) and (max-height: ${maxHeightPx}px)`);
+    const update = () => setIsLandscapeScroll(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, [maxHeightPx]);
+
+  return isLandscapeScroll;
+}
+
 export function useProgressiveSlice(
   totalCount: number,
   resetKey: string,

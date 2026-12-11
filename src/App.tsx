@@ -74,6 +74,7 @@ const TrackEditModal = lazy(() =>
   import('./components/TrackEditModal').then((m) => ({ default: m.TrackEditModal }))
 );
 import { useChromecast } from './hooks/useChromecast';
+import { useIsLandscapeScroll } from './hooks/useViewport';
 import { useMultiDeviceSync, type RoomPlaybackState } from './hooks/useMultiDeviceSync';
 import { useWifiP2pAudio } from './hooks/useWifiP2pAudio';
 import type {
@@ -651,6 +652,7 @@ export default function App() {
     formatTimeInputFromMs(Date.now() + 30 * 60 * 1000)
   );
   const [sleepClockNow, setSleepClockNow] = useState<number>(() => Date.now());
+  const isLandscapeScroll = useIsLandscapeScroll();
   const [appExitedBanner, setAppExitedBanner] = useState(false);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [lyricsSearchState, setLyricsSearchState] = useState<VisualizerLyricsSearchState>({
@@ -3420,6 +3422,117 @@ export default function App() {
 
   const handleJumpToPlayingInListRef = useRef(handleJumpToPlayingInList);
   handleJumpToPlayingInListRef.current = handleJumpToPlayingInList;
+  const tvActionsRef = useRef({
+    togglePlayPause,
+    handleNext,
+    handlePrev,
+    isPlaying,
+    currentTrack,
+  });
+  tvActionsRef.current = {
+    togglePlayPause,
+    handleNext,
+    handlePrev,
+    isPlaying,
+    currentTrack,
+  };
+
+  useEffect(() => {
+    let lastKeyboardNavMs = 0;
+
+    const handleGlobalKeyDown = (ev: KeyboardEvent) => {
+      if (
+        ev.key === 'ArrowUp' ||
+        ev.key === 'ArrowDown' ||
+        ev.key === 'ArrowLeft' ||
+        ev.key === 'ArrowRight' ||
+        ev.key === 'Tab' ||
+        ev.key === 'Enter'
+      ) {
+        lastKeyboardNavMs = Date.now();
+      }
+
+      const target = ev.target as HTMLElement | null;
+      const isTextField = Boolean(
+        target?.closest('input, textarea, select, [contenteditable="true"]')
+      );
+
+      if (ev.key === 'Escape' || ev.key === 'GoBack' || ev.key === 'BrowserBack') {
+        if (openToolbarMenu || showVolumePopover || sleepModalOpen || castModalOpen || settingsOpen) {
+          ev.preventDefault();
+          setOpenToolbarMenu(null);
+          setShowVolumePopover(false);
+          setSleepModalOpen(false);
+          setCastModalOpen(false);
+          setSettingsOpen(false);
+        }
+        return;
+      }
+
+      if (isTextField) return;
+
+      const actions = tvActionsRef.current;
+      if (ev.key === 'MediaPlayPause') {
+        if (actions.currentTrack) {
+          ev.preventDefault();
+          void actions.togglePlayPause();
+        }
+        return;
+      }
+      if (ev.key === 'MediaPlay') {
+        if (actions.currentTrack && !actions.isPlaying) {
+          ev.preventDefault();
+          void actions.togglePlayPause();
+        }
+        return;
+      }
+      if (ev.key === 'MediaPause' || ev.key === 'MediaStop') {
+        if (actions.currentTrack && actions.isPlaying) {
+          ev.preventDefault();
+          void actions.togglePlayPause();
+        }
+        return;
+      }
+      if (ev.key === 'MediaTrackNext') {
+        ev.preventDefault();
+        actions.handleNext();
+        return;
+      }
+      if (ev.key === 'MediaTrackPrevious') {
+        ev.preventDefault();
+        actions.handlePrev();
+        return;
+      }
+      if (
+        (ev.key === ' ' || ev.code === 'Space') &&
+        !target?.closest('button, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [tabindex="0"]')
+      ) {
+        if (actions.currentTrack) {
+          ev.preventDefault();
+          void actions.togglePlayPause();
+        }
+      }
+    };
+
+    const handleGlobalFocusIn = (ev: FocusEvent) => {
+      if (Date.now() - lastKeyboardNavMs > 900) return;
+      const target = ev.target as HTMLElement | null;
+      if (!target || typeof target.scrollIntoView !== 'function') return;
+      try {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      } catch {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    document.addEventListener('focusin', handleGlobalFocusIn);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+      document.removeEventListener('focusin', handleGlobalFocusIn);
+    };
+  }, [openToolbarMenu, showVolumePopover, sleepModalOpen, castModalOpen, settingsOpen]);
+
   const playerSwipeBlockedRef = useRef(false);
   playerSwipeBlockedRef.current =
     activeTab !== 'player' ||
@@ -4047,7 +4160,9 @@ export default function App() {
             activeTab === 'player'
               ? 'tnhac-landscape-main-player px-2.5 sm:px-6 pt-2 pb-2 sm:py-3 flex flex-col overflow-y-auto'
               : activeTab === 'offline'
-                ? 'px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 flex flex-col overflow-hidden'
+                ? isLandscapeScroll
+                  ? 'tnhac-landscape-main-offline px-3 sm:px-6 pt-3 pb-6 sm:py-4 overflow-y-auto'
+                  : 'tnhac-landscape-main-offline px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 flex flex-col overflow-hidden'
                 : 'px-4 sm:px-6 pt-4 pb-6 sm:py-6 overflow-y-auto'
           }`}
         >
@@ -4771,7 +4886,15 @@ export default function App() {
             )}
 
             {(visitedTabs.offline || activeTab === 'offline') && (
-              <div className={activeTab === 'offline' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
+              <div
+                className={
+                  activeTab === 'offline'
+                    ? isLandscapeScroll
+                      ? ''
+                      : 'flex-1 min-h-0 flex flex-col'
+                    : 'hidden'
+                }
+              >
                 <OfflinePanel
                   isActive={activeTab === 'offline' && !isAppHidden}
                   surfaceStyle={surfaceStyle}

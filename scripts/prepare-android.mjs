@@ -5411,6 +5411,7 @@ const MAIN_ACTIVITY_JAVA = `package com.tnhac.player;
 
 import android.content.ComponentCallbacks2;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -5432,7 +5433,13 @@ public class MainActivity extends BridgeActivity {
             CastContext.getSharedInstance(getApplicationContext());
         } catch (Throwable ignored) {}
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            WebSettings settings = this.bridge.getWebView().getSettings();
+            WebView webView = this.bridge.getWebView();
+            webView.setFocusable(true);
+            webView.setFocusableInTouchMode(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webView.setDefaultFocusHighlightEnabled(false);
+            }
+            WebSettings settings = webView.getSettings();
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setMediaPlaybackRequiresUserGesture(false);
         }
@@ -5515,6 +5522,29 @@ function patchAndroidManifest(manifestPath) {
     if (nameMatch && !xml.includes(nameMatch[1])) {
       xml = xml.replace('<application', `    ${perm}\n\n    <application`);
     }
+  }
+
+  const requiredFeatures = [
+    '<uses-feature android:name="android.hardware.touchscreen" android:required="false" />',
+    '<uses-feature android:name="android.software.leanback" android:required="false" />',
+  ];
+
+  for (const feat of requiredFeatures) {
+    const nameMatch = feat.match(/android:name="([^"]+)"/);
+    if (nameMatch && !xml.includes(nameMatch[1])) {
+      xml = xml.replace('<application', `    ${feat}\n\n    <application`);
+    }
+  }
+
+  if (!xml.includes('android:banner=')) {
+    xml = xml.replace('<application', '<application\n        android:banner="@mipmap/ic_launcher"');
+  }
+
+  if (!xml.includes('android.intent.category.LEANBACK_LAUNCHER')) {
+    xml = xml.replace(
+      '<category android:name="android.intent.category.LAUNCHER" />',
+      '<category android:name="android.intent.category.LAUNCHER" />\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />'
+    );
   }
 
   if (!xml.includes('android:usesCleartextTraffic')) {

@@ -361,6 +361,13 @@ export const LibraryPanel = memo(function LibraryPanel({
                 return (
                   <tr
                     key={track.id}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.currentTarget.click();
+                      }
+                    }}
                     onClick={(e) => {
                       playUiSound('select');
                       triggerListRowTapGlow(e.currentTarget, e.clientX, e.clientY);
