@@ -941,28 +941,32 @@ public class OfflineMusicPlugin extends Plugin {
     @PluginMethod
     public void exitApp(PluginCall call) {
         try {
-            Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
-            TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, "Trình Phát TNhạc", "Đã dừng", false);
-            TnhacLyricsWidgetProvider.saveAndUpdatePlayState(ctx, "Trình Phát TNhạc", "Đã dừng", false);
-            if (MusicPlaybackService.isRunning()) {
-                Intent exitIntent = new Intent(ctx, MusicPlaybackService.class);
-                exitIntent.setAction(MusicPlaybackService.ACTION_EXIT);
-                try {
-                    ctx.startService(exitIntent);
-                } catch (Exception ignored) {
+            Context ctx = appContext != null
+                    ? appContext
+                    : (getContext() != null ? getContext().getApplicationContext() : null);
+            if (ctx != null) {
+                TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, "Trình Phát TNhạc", "Đã dừng", false);
+                TnhacLyricsWidgetProvider.saveAndUpdatePlayState(ctx, "Trình Phát TNhạc", "Đã dừng", false);
+                if (MusicPlaybackService.isRunning()) {
+                    Intent exitIntent = new Intent(ctx, MusicPlaybackService.class);
+                    exitIntent.setAction(MusicPlaybackService.ACTION_EXIT);
                     try {
-                        ctx.stopService(new Intent(ctx, MusicPlaybackService.class));
-                    } catch (Exception ignored2) {}
-                }
-            } else {
-                try {
-                    android.app.NotificationManager nm = (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-                    if (nm != null) {
-                        nm.cancel(MusicPlaybackService.NOTIFICATION_ID);
+                        ctx.startService(exitIntent);
+                    } catch (Exception ignored) {
+                        try {
+                            ctx.stopService(new Intent(ctx, MusicPlaybackService.class));
+                        } catch (Exception ignored2) {}
                     }
-                } catch (Exception ignored) {}
+                } else {
+                    try {
+                        android.app.NotificationManager nm = (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.cancel(MusicPlaybackService.NOTIFICATION_ID);
+                        }
+                    } catch (Exception ignored) {}
+                }
+                shutdownAndExitApp(ctx);
             }
-            shutdownAndExitApp(ctx);
         } catch (Exception ignored) {}
         JSObject ret = new JSObject();
         ret.put("ok", true);
@@ -3930,7 +3934,7 @@ public class MusicPlaybackService extends Service {
     public static final String ACTION_EXIT = "com.tnhac.player.ACTION_EXIT";
 
     private static final String CHANNEL_ID = "tnhac_playback_channel";
-    private static final int NOTIFICATION_ID = 38470;
+    public static final int NOTIFICATION_ID = 38470;
 
     private MediaSession mediaSession;
     private PowerManager.WakeLock cpuWakeLock;
