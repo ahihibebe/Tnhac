@@ -4,6 +4,7 @@ import { useIsDesktop, useProgressiveSlice } from '../hooks/useViewport';
 import type { AppearanceSettings, B2ConfigStatus, FormatFilter, Track } from '../types/music';
 import { formatBitAndKhz, formatFileSize, formatGb, formatMbAndGb } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
+import { triggerListRowTapGlow } from '../utils/tapEffects';
 import { TrackCoverImage } from './TrackCoverImage';
 
 export type LibrarySourceTab = 'all' | 'online' | 'offline';
@@ -271,11 +272,12 @@ export const LibraryPanel = memo(function LibraryPanel({
               <button
                 key={track.id}
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
                   playUiSound('select');
+                  triggerListRowTapGlow(e.currentTarget, e.clientX, e.clientY);
                   onSelectTrackToPlay(track);
                 }}
-                className={`tnhac-list-row w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left transition-colors ${
+                className={`tnhac-list-row tnhac-row-press w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left ${
                   isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                 }`}
               >
@@ -359,11 +361,12 @@ export const LibraryPanel = memo(function LibraryPanel({
                 return (
                   <tr
                     key={track.id}
-                    onClick={() => {
+                    onClick={(e) => {
                       playUiSound('select');
+                      triggerListRowTapGlow(e.currentTarget, e.clientX, e.clientY);
                       onSelectTrackToPlay(track);
                     }}
-                    className={`tnhac-list-row cursor-pointer transition-colors ${
+                    className={`tnhac-list-row tnhac-row-press cursor-pointer ${
                       isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
                     }`}
                   >

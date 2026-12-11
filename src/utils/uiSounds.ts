@@ -38,7 +38,9 @@ function scheduleIdleClose(): void {
   clearIdleCloseTimer();
   idleCloseTimer = window.setTimeout(() => {
     idleCloseTimer = null;
-    releaseUiAudioContext();
+    if (uiAudioCtx && uiAudioCtx.state === 'running') {
+      uiAudioCtx.suspend().catch(() => {});
+    }
   }, UI_AUDIO_IDLE_MS);
 }
 
@@ -55,6 +57,7 @@ export function isUiSoundsEnabled(): boolean {
 
 function getUiAudioContext(): AudioContext | null {
   if (!uiSoundsEnabled || typeof window === 'undefined') return null;
+  if (typeof document !== 'undefined' && document.hidden) return null;
   if (uiAudioCtx && uiAudioCtx.state === 'closed') {
     uiAudioCtx = null;
   }

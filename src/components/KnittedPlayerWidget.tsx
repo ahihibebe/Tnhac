@@ -5,6 +5,7 @@ import type { AppearanceSettings, Track } from '../types/music';
 import { resolveApiUrl } from '../utils/api';
 import { formatTime } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
+import { triggerSpringGlowTap } from '../utils/tapEffects';
 import { MarqueeText } from './MarqueeText';
 
 export type WidgetSizePreset = 'compact' | 'medium' | 'large';
@@ -77,6 +78,7 @@ export function MiniPlayerWaveform({
 
   return (
     <span
+      data-mini-waveform="true"
       aria-hidden="true"
       className={`inline-flex items-end gap-[2px] h-3.5 shrink-0 ${className}`}
     >
@@ -272,11 +274,12 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
         <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5">
           <button
             type="button"
-            onClick={() => {
+            onClick={(e) => {
               playUiSound('tap');
+              triggerSpringGlowTap(e.currentTarget, 'bar');
               onOpenPlayer?.();
             }}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl"
+            className="tnhac-mini-info-press flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl px-1.5 py-1 -ml-1.5"
           >
             <div
               data-mini-player-cover="true"
@@ -291,14 +294,20 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <img
-                  src={tnhacKnittedIcon}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className={`w-3.5 h-3.5 rounded-full object-cover shrink-0 ${
-                    waveActive ? 'animate-tnhac-yarn-sway' : ''
+                <span
+                  data-mini-disc="true"
+                  aria-hidden="true"
+                  className={`inline-flex items-center justify-center w-4 h-4 rounded-full border border-white/85 bg-white/65 shadow-2xs overflow-hidden shrink-0 ${
+                    waveActive ? 'animate-tnhac-disc-oscillate' : ''
                   }`}
-                />
+                >
+                  <img
+                    src={tnhacKnittedIcon}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </span>
                 <p className="text-sm font-bold text-slate-900 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)]">
                   {titleText}
                 </p>
@@ -319,34 +328,37 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
                 playUiSound('prev');
+                triggerSpringGlowTap(e.currentTarget, 'button');
                 onPrev();
               }}
               aria-label="Bài trước"
-              className="w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 transition-colors shadow-xs flex items-center justify-center"
+              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
             >
               <SkipBack className="w-4 h-4" />
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
                 playUiSound(isPlaying ? 'pause' : 'play');
+                triggerSpringGlowTap(e.currentTarget, 'play');
                 onTogglePlay();
               }}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-              className="w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 transition-colors shadow-xs flex items-center justify-center"
+              className="tnhac-btn-play-press w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
                 playUiSound('next');
+                triggerSpringGlowTap(e.currentTarget, 'button');
                 onNext();
               }}
               aria-label="Bài tiếp theo"
-              className="w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 transition-colors shadow-xs flex items-center justify-center"
+              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
             >
               <SkipForward className="w-4 h-4" />
             </button>

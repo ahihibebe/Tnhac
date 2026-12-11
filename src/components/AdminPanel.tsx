@@ -925,7 +925,7 @@ export const AdminPanel = memo(function AdminPanel({
                     <button
                       type="button"
                       onClick={() => onSelectTrackToPlay(track)}
-                      className="min-w-0 flex-1 flex items-center gap-3 text-left"
+                      className="tnhac-row-press rounded-xl p-1 -m-1 min-w-0 flex-1 flex items-center gap-3 text-left"
                     >
                       <TrackCoverImage
                         track={track}

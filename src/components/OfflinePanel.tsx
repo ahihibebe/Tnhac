@@ -35,6 +35,7 @@ import {
   resolveTrackFolderName,
 } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
+import { triggerListRowTapGlow } from '../utils/tapEffects';
 import { MarqueeText } from './MarqueeText';
 import { TrackCoverImage } from './TrackCoverImage';
 
@@ -78,12 +79,13 @@ interface OfflinePanelProps {
     track: Track,
     sourceCoverRect?: DOMRect | null,
     coverSrc?: string,
-    folderName?: string
+    folderName?: string,
+    sourceCoverImg?: HTMLImageElement | null
   ) => void;
 }
 
 export const OfflinePanel = memo(function OfflinePanel({
-  isActive = true,
+  isActive: isPanelActive = true,
   surfaceStyle,
   offlineTracks,
   filteredOfflineTracks,
@@ -329,7 +331,7 @@ export const OfflinePanel = memo(function OfflinePanel({
   }, [applyMarioRailDom]);
 
   useEffect(() => {
-    if (!isActive || offlineSubTab !== 'list') return;
+    if (!isPanelActive || offlineSubTab !== 'list') return;
     scheduleMarioRailSync();
     const scroller = listScrollRef.current;
     if (!scroller || typeof ResizeObserver === 'undefined') return;
@@ -338,7 +340,7 @@ export const OfflinePanel = memo(function OfflinePanel({
     if (railRef.current) observer.observe(railRef.current);
     return () => observer.disconnect();
   }, [
-    isActive,
+    isPanelActive,
     scheduleMarioRailSync,
     visibleTracks.length,
     isDesktop,
@@ -729,11 +731,19 @@ export const OfflinePanel = memo(function OfflinePanel({
                     key={track.id}
                     data-track-id={track.id}
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
                       playUiSound('select');
-                      onSelectTrackToPlay(track, undefined, undefined, opts.folderName);
+                      const rowEl = e.currentTarget;
+                      triggerListRowTapGlow(rowEl, e.clientX, e.clientY);
+                      const coverBox = rowEl.querySelector(
+                        '[data-offline-cover="true"]'
+                      ) as HTMLElement | null;
+                      const sourceCoverRect = coverBox ? coverBox.getBoundingClientRect() : null;
+                      const coverImg = coverBox?.querySelector('img') as HTMLImageElement | null;
+                      const coverSrc = coverImg?.currentSrc || coverImg?.getAttribute('src') || '';
+                      onSelectTrackToPlay(track, sourceCoverRect, coverSrc, opts.folderName, coverImg);
                     }}
-                    className={`tnhac-list-row w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left transition-colors ${
+                    className={`tnhac-list-row tnhac-row-press w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left ${
                       isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
                     }`}
                   >
@@ -749,7 +759,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                         appearance={appearance}
                         alt={track.title}
                         variant="list"
-                        suspended={!isActive}
+                        suspended={!isPanelActive}
                         className="w-full h-full object-cover"
                       />
                       <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
@@ -811,11 +821,19 @@ export const OfflinePanel = memo(function OfflinePanel({
                     <tr
                       key={track.id}
                       data-track-id={track.id}
-                      onClick={() => {
+                      onClick={(e) => {
                         playUiSound('select');
-                        onSelectTrackToPlay(track, undefined, undefined, opts.folderName);
+                        const rowEl = e.currentTarget;
+                        triggerListRowTapGlow(rowEl, e.clientX, e.clientY);
+                        const coverBox = rowEl.querySelector(
+                          '[data-offline-cover="true"]'
+                        ) as HTMLElement | null;
+                        const sourceCoverRect = coverBox ? coverBox.getBoundingClientRect() : null;
+                        const coverImg = coverBox?.querySelector('img') as HTMLImageElement | null;
+                        const coverSrc = coverImg?.currentSrc || coverImg?.getAttribute('src') || '';
+                        onSelectTrackToPlay(track, sourceCoverRect, coverSrc, opts.folderName, coverImg);
                       }}
-                      className={`tnhac-list-row h-[64px] cursor-pointer transition-colors ${
+                      className={`tnhac-list-row tnhac-row-press h-[64px] cursor-pointer ${
                         isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
                       }`}
                     >
@@ -833,7 +851,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                               appearance={appearance}
                               alt={track.title}
                               variant="list"
-                              suspended={!isActive}
+                              suspended={!isPanelActive}
                               className="w-full h-full object-cover"
                             />
                             <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/40 px-0.5 text-[9px] font-mono font-bold tracking-tight text-white/95 uppercase leading-none">
@@ -1827,7 +1845,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                                 appearance={appearance}
                                 alt={group.name}
                                 variant="list"
-                                suspended={!isActive || !showFolderTab}
+                                suspended={!isPanelActive || !showFolderTab}
                                 className="w-full h-full object-cover"
                               />
                               <div
@@ -1879,7 +1897,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                             appearance={appearance}
                             alt={activeFolderGroup.name}
                             variant="list"
-                            suspended={!isActive || !showFolderTab}
+                            suspended={!isPanelActive || !showFolderTab}
                             className="w-full h-full object-cover"
                           />
                         </div>

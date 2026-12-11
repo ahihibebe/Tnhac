@@ -91,6 +91,7 @@ import fi.iki.elonen.NanoHTTPD;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -326,6 +327,10 @@ public class OfflineMusicPlugin extends Plugin {
                 plugin.discoveredCastRoutes.clear();
             }
         }
+    }
+
+    public static boolean isActivelyPlaying() {
+        return MusicPlaybackService.isActivelyPlaying();
     }
 
     @Override
@@ -3548,7 +3553,7 @@ public class OfflineMusicPlugin extends Plugin {
         long minWindow = bytesPerSec * 15L;
         long maxWindow = bytesPerSec * 30L;
         long targetWindow = Math.max(minWindow, Math.min(maxWindow, bytesPerSec * 22L));
-        return Math.max(512L * 1024L, Math.min(6L * 1024L * 1024L, targetWindow));
+        return Math.max(2048L * 1024L, Math.min(8L * 1024L * 1024L, targetWindow));
     }
 
     private static NanoHTTPD.Response serveLocalAudioNano(NanoHTTPD.Method method, String id, String rangeHeader) throws IOException {
@@ -3585,7 +3590,10 @@ public class OfflineMusicPlugin extends Plugin {
             if (stream == null) {
                 return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
             }
-            return withCors(NanoHTTPD.newChunkedResponse(NanoHTTPD.Response.Status.OK, mime, stream));
+            NanoHTTPD.Response chunked = NanoHTTPD.newChunkedResponse(
+                    NanoHTTPD.Response.Status.OK, mime, new BufferedInputStream(stream, 65536));
+            chunked.addHeader("Connection", "keep-alive");
+            return withCors(chunked);
         }
 
         boolean isRange = rangeHeader != null && rangeHeader.toLowerCase(Locale.ROOT).startsWith("bytes=");
@@ -3616,6 +3624,7 @@ public class OfflineMusicPlugin extends Plugin {
                     new ByteArrayInputStream(new byte[0]),
                     contentLen
             );
+            res.addHeader("Accept-Ranges", "bytes");
             if (isRange) {
                 res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fileSize);
             }
@@ -3626,13 +3635,15 @@ public class OfflineMusicPlugin extends Plugin {
         if (stream == null) {
             return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", ""));
         }
-        InputStream boundedStream = new BoundedInputStream(stream, contentLen);
+        InputStream boundedStream = new BoundedInputStream(new BufferedInputStream(stream, 65536), contentLen);
         NanoHTTPD.Response res = NanoHTTPD.newFixedLengthResponse(
                 isRange ? NanoHTTPD.Response.Status.PARTIAL_CONTENT : NanoHTTPD.Response.Status.OK,
                 mime,
                 boundedStream,
                 contentLen
         );
+        res.addHeader("Accept-Ranges", "bytes");
+        res.addHeader("Connection", "keep-alive");
         if (isRange) {
             res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fileSize);
         }
@@ -3896,6 +3907,7 @@ public class MusicPlaybackService extends Service {
 
     private static volatile boolean serviceRunning = false;
     private static volatile boolean keepAliveFlag = false;
+    private static volatile boolean currentPlayingStatic = false;
     private boolean isForeground = false;
     private boolean currentPlaying = false;
     private boolean currentKeepServerAlive = false;
@@ -3908,6 +3920,10 @@ public class MusicPlaybackService extends Service {
 
     public static boolean isRunning() {
         return serviceRunning;
+    }
+
+    public static boolean isActivelyPlaying() {
+        return serviceRunning && currentPlayingStatic;
     }
 
     public static boolean shouldKeepServerAlive() {
@@ -3958,6 +3974,7 @@ public class MusicPlaybackService extends Service {
         if (ACTION_STOP.equals(action)) {
             keepAliveFlag = false;
             currentPlaying = false;
+            currentPlayingStatic = false;
             currentKeepServerAlive = false;
             currentCasting = false;
             releaseLocks();
@@ -3969,6 +3986,7 @@ public class MusicPlaybackService extends Service {
         if (ACTION_EXIT.equals(action)) {
             keepAliveFlag = false;
             currentPlaying = false;
+            currentPlayingStatic = false;
             currentKeepServerAlive = false;
             currentCasting = false;
             OfflineMusicPlugin.dispatchMediaAction("exit", -1L);
@@ -4004,6 +4022,7 @@ public class MusicPlaybackService extends Service {
         }
 
         currentPlaying = intent.getBooleanExtra("playing", false);
+        currentPlayingStatic = currentPlaying;
         currentKeepServerAlive = intent.getBooleanExtra("keepServerAlive", false);
         currentCasting = intent.getBooleanExtra("casting", false);
         keepAliveFlag = currentPlaying || currentKeepServerAlive || currentCasting;
@@ -4062,6 +4081,7 @@ public class MusicPlaybackService extends Service {
     public void onDestroy() {
         serviceRunning = false;
         keepAliveFlag = false;
+        currentPlayingStatic = false;
         releaseLocks();
         if (mediaSession != null) {
             mediaSession.setActive(false);
@@ -5385,12 +5405,14 @@ public class MainActivity extends BridgeActivity {
 
     private void trimUiCaches(int level) {
         OfflineMusicPlugin.trimMemoryCaches(getApplicationContext(), level);
-        if (this.bridge != null) {
+        if (this.bridge != null && !OfflineMusicPlugin.isActivelyPlaying()) {
             WebView webView = this.bridge.getWebView();
             if (webView != null) {
                 mainHandler.post(() -> {
                     try {
-                        webView.clearCache(false);
+                        if (!OfflineMusicPlugin.isActivelyPlaying()) {
+                            webView.clearCache(false);
+                        }
                     } catch (Exception ignored) {}
                 });
             }

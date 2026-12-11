@@ -45,6 +45,7 @@ import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer, type VisualizerLyricsSearchState } from './components/TTPodVisualizer';
+import { flyCoverToMiniPlayerWithGlow, triggerSpringGlowTap } from './utils/tapEffects';
 import tnhacKnittedIcon from './assets/images/tnhac_knitted_icon_1796478106560.jpg';
 import type { LibrarySourceTab } from './components/LibraryPanel';
 import type { TrackMetadataSavePayload } from './components/TrackEditModal';
@@ -682,6 +683,7 @@ export default function App() {
   );
   const playAttemptIdRef = useRef(0);
   const endedHandledAttemptRef = useRef(-1);
+  const backgroundTrimTimerRef = useRef<number | null>(null);
 
   const getActiveAudioEl = useCallback(() => {
     return useCorsFallbackRef.current ? plainAudioRef.current : audioRef.current;
@@ -689,12 +691,15 @@ export default function App() {
 
   const releaseAudioElement = useCallback((el: HTMLAudioElement | null) => {
     if (!el) return;
+    const hasLoadedSource = Boolean(el.getAttribute('src') || el.src || el.dataset.trackId);
     try {
       el.pause();
       el.preload = 'none';
-      el.removeAttribute('src');
-      delete el.dataset.trackId;
-      el.load();
+      if (hasLoadedSource) {
+        el.removeAttribute('src');
+        delete el.dataset.trackId;
+        el.load();
+      }
     } catch {
       // Ignore decoder teardown errors
     }
@@ -1227,7 +1232,12 @@ export default function App() {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
+      let ctx: AudioContext;
+      try {
+        ctx = new AudioCtx({ latencyHint: 'playback' });
+      } catch {
+        ctx = new AudioCtx();
+      }
       const source = ctx.createMediaElementSource(audioEl);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -2008,8 +2018,9 @@ export default function App() {
         }
       };
 
-      // If screen is off and already using native plain <audio>, stay on plain <audio> cleanly
-      if (isHidden && useCorsFallbackRef.current && plainAudioRef.current) {
+      // If screen is off on Android or already using native plain <audio>, route cleanly via plain <audio>
+      // to avoid WebAudio AudioContext underrun pops ("bụp") during background playback
+      if (isHidden && (useCorsFallbackRef.current || isCapacitorNative()) && plainAudioRef.current) {
         await playDirectlyOnPlain();
         return;
       }
@@ -2151,6 +2162,43 @@ export default function App() {
           : savedPaused;
       pausedResumeSeekRef.current = null;
       const streamUrl = await resolvePlayableStreamUrl(targetTrack);
+
+      const isBgNative =
+        typeof document !== 'undefined' && document.hidden && isCapacitorNative();
+
+      if (!useCorsFallbackRef.current && isBgNative && plainAudioRef.current && streamUrl) {
+        releaseAudioElement(audioRef.current);
+        setUseCorsFallback(true);
+        useCorsFallbackRef.current = true;
+        const plainEl = plainAudioRef.current;
+        plainEl.preload = 'auto';
+        plainEl.volume = 1;
+        plainEl.muted = muted;
+        plainEl.dataset.trackId = targetTrack.id;
+        if (plainEl.src !== streamUrl && !plainEl.src.endsWith(streamUrl)) {
+          plainEl.src = streamUrl;
+        }
+        if (resumeTime > 0) {
+          seekElementSafely(plainEl, resumeTime);
+        }
+        plainEl
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            if (sync.connected && !suppressingSyncBroadcastRef.current) {
+              sync.broadcastCommand('play', {
+                track: targetTrack,
+                currentTime: plainEl.currentTime,
+                isPlaying: true,
+              });
+            }
+          })
+          .catch((err) => {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            diagnoseFailureRef.current(plainEl, true, targetTrack);
+          });
+        return;
+      }
 
       if (!useCorsFallbackRef.current) {
         if (needsAudioGraph() || audioCtxRef.current) {
@@ -2460,26 +2508,35 @@ export default function App() {
 
   // Trim image caches, release idle decoders & suspend WebAudio on background; recover when visible
   useEffect(() => {
+    const trimCachesNow = () => {
+      const keepTrackId = currentTrackIdRef.current || '';
+      const keepPrefix = keepTrackId ? `${keepTrackId}|` : '';
+      widgetCoverDataCacheRef.current.forEach((_, key) => {
+        if (!keepPrefix || !key.startsWith(keepPrefix)) {
+          widgetCoverDataCacheRef.current.delete(key);
+        }
+      });
+      directBlobCacheRef.current.forEach((url, key) => {
+        if (key !== keepTrackId) {
+          directBlobCacheRef.current.delete(key);
+          if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+        }
+      });
+    };
+
     const handleVisibility = () => {
       const hidden = document.hidden;
       setIsAppHidden(hidden);
 
+      if (backgroundTrimTimerRef.current !== null) {
+        window.clearTimeout(backgroundTrimTimerRef.current);
+        backgroundTrimTimerRef.current = null;
+      }
+
       if (hidden) {
         const keepTrackId = currentTrackIdRef.current || '';
-        const keepPrefix = keepTrackId ? `${keepTrackId}|` : '';
-        widgetCoverDataCacheRef.current.forEach((_, key) => {
-          if (!keepPrefix || !key.startsWith(keepPrefix)) {
-            widgetCoverDataCacheRef.current.delete(key);
-          }
-        });
-        directBlobCacheRef.current.forEach((url, key) => {
-          if (key !== keepTrackId) {
-            directBlobCacheRef.current.delete(key);
-            if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-          }
-        });
-
         if (!isPlayingRef.current) {
+          trimCachesNow();
           const activeEl = getActiveAudioEl();
           if (keepTrackId && activeEl && Number.isFinite(activeEl.currentTime) && activeEl.currentTime > 0) {
             pausedResumeSeekRef.current = { trackId: keepTrackId, timeSec: activeEl.currentTime };
@@ -2490,7 +2547,13 @@ export default function App() {
             audioCtxRef.current.suspend().catch(() => {});
           }
         } else {
-          releaseAudioElement(useCorsFallbackRef.current ? audioRef.current : plainAudioRef.current);
+          // Defer cache/decoder trimming slightly so background screen-off transition doesn't trigger audio pops
+          backgroundTrimTimerRef.current = window.setTimeout(() => {
+            backgroundTrimTimerRef.current = null;
+            if (!document.hidden) return;
+            trimCachesNow();
+            releaseAudioElement(useCorsFallbackRef.current ? audioRef.current : plainAudioRef.current);
+          }, 280);
         }
         return;
       }
@@ -2504,7 +2567,13 @@ export default function App() {
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (backgroundTrimTimerRef.current !== null) {
+        window.clearTimeout(backgroundTrimTimerRef.current);
+        backgroundTrimTimerRef.current = null;
+      }
+    };
   }, [getActiveAudioEl, releaseAudioElement]);
 
   const [widgetCoverSeq, setWidgetCoverSeq] = useState(0);
@@ -3372,7 +3441,13 @@ export default function App() {
   );
 
   const handleSelectOfflineTrackToPlay = useCallback(
-    (track: Track, _sourceCoverRect?: DOMRect | null, _coverSrc?: string, folderName?: string) => {
+    (
+      track: Track,
+      sourceCoverRect?: DOMRect | null,
+      coverSrc?: string,
+      folderName?: string,
+      sourceCoverImg?: HTMLImageElement | null
+    ) => {
       const cleanFolder = folderName?.trim() || '';
       if (cleanFolder) {
         setPlaybackScope('folder');
@@ -3383,6 +3458,7 @@ export default function App() {
       }
       playTrack(track);
       setSettingsOpen(false);
+      flyCoverToMiniPlayerWithGlow(sourceCoverRect, coverSrc, sourceCoverImg);
     },
     [playTrack]
   );
@@ -4372,11 +4448,12 @@ export default function App() {
               <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(e) => {
                     playUiSound('tap');
+                    triggerSpringGlowTap(e.currentTarget, 'bar');
                     setActiveTab('player');
                   }}
-                  className="flex items-center gap-3 min-w-0 text-left rounded-xl"
+                  className="tnhac-mini-info-press flex items-center gap-3 min-w-0 text-left rounded-xl px-1.5 py-1 -ml-1.5"
                 >
                   <div
                     data-mini-player-cover="true"
@@ -4393,6 +4470,20 @@ export default function App() {
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        data-mini-disc="true"
+                        aria-hidden="true"
+                        className={`inline-flex items-center justify-center w-4 h-4 rounded-full border border-white/85 bg-white/65 shadow-2xs overflow-hidden shrink-0 ${
+                          isPlaying ? 'animate-tnhac-disc-oscillate' : ''
+                        }`}
+                      >
+                        <img
+                          src={tnhacKnittedIcon}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </span>
                       <p className="text-sm font-semibold text-slate-900 truncate">
                         {currentTrack.title}
                       </p>
@@ -4415,23 +4506,25 @@ export default function App() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
                       playUiSound('prev');
+                      triggerSpringGlowTap(e.currentTarget, 'button');
                       handlePrev();
                     }}
                     aria-label="Bài trước"
-                    className="p-2 rounded-xl text-slate-700 hover:text-slate-950 transition-colors"
+                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
                   >
                     <SkipBack className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
                       playUiSound(isPlaying ? 'pause' : 'play');
+                      triggerSpringGlowTap(e.currentTarget, 'play');
                       togglePlayPause();
                     }}
                     aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                    className="w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 transition-colors flex items-center justify-center shadow-sm"
+                    className="tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shadow-sm"
                   >
                     {isPlaying ? (
                       <Pause className="w-4 h-4" />
@@ -4441,12 +4534,13 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
                       playUiSound('next');
+                      triggerSpringGlowTap(e.currentTarget, 'button');
                       handleNext();
                     }}
                     aria-label="Bài tiếp theo"
-                    className="p-2 rounded-xl text-slate-700 hover:text-slate-950 transition-colors"
+                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
                   >
                     <SkipForward className="w-4 h-4" />
                   </button>
@@ -4468,7 +4562,7 @@ export default function App() {
               setSettingsOpen(false);
               setActiveTab('player');
             }}
-            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               activeTab === 'player' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
@@ -4484,7 +4578,7 @@ export default function App() {
               setSettingsOpen(false);
               setActiveTab('library');
             }}
-            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               activeTab === 'library' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
@@ -4498,7 +4592,7 @@ export default function App() {
               setSettingsOpen(false);
               setActiveTab('offline');
             }}
-            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               activeTab === 'offline' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >
@@ -4511,7 +4605,7 @@ export default function App() {
               playUiSound('tap');
               setSettingsOpen((prev) => !prev);
             }}
-            className={`tnhac-btn-press flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               settingsOpen || activeTab === 'admin' ? 'text-sky-700 font-semibold' : 'text-slate-500'
             }`}
           >

@@ -303,7 +303,7 @@ export const QueuePanel = memo(function QueuePanel({
                   <button
                     type="button"
                     onClick={() => onPlayTrack(track)}
-                    className="min-w-0 flex-1 overflow-hidden text-left space-y-0.5"
+                    className="tnhac-row-press rounded-lg px-1.5 py-0.5 -mx-1.5 min-w-0 flex-1 overflow-hidden text-left space-y-0.5"
                   >
                     {isActive ? (
                       <MarqueeText

@@ -633,104 +633,101 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
 
   return (
     <div
-      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-30 sm:z-50 flex justify-end bg-slate-900/25"
+      className="fixed inset-x-0 top-0 bottom-14 sm:inset-0 z-30 sm:z-50 flex justify-end bg-slate-900/35 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <aside
-        className="w-full max-w-md tnhac-glass-3d-modal h-full flex flex-col"
+        className="w-full max-w-md tnhac-glass-3d-modal h-full flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         aria-label="Cài đặt TNhac"
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/50">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Cài đặt TNhac</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Ảnh nền, Ảnh cover, Hiệu ứng, Quản trị &amp; Info
-            </p>
-          </div>
+        <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 border-b border-white/50">
+          <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
+            Cài đặt TNhac
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/50 transition-colors"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/50 transition-colors shrink-0"
             aria-label="Đóng bảng cài đặt"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Sub-tabs inside Cài đặt */}
-        <div className="px-6 pt-4">
+        <div className="px-4 sm:px-5 pt-2.5 shrink-0">
           <div className="grid grid-cols-5 gap-1 p-1 rounded-xl tnhac-glass-3d-sub">
             <button
               type="button"
               onClick={() => setDrawerTab('wallpaper')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`min-w-0 overflow-hidden flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 text-[10px] sm:text-[11px] leading-tight font-semibold rounded-lg transition-colors ${
                 drawerTab === 'wallpaper'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Palette className="w-3.5 h-3.5 shrink-0" />
-              <span>Ảnh nền</span>
+              <span className="truncate max-w-full">Ảnh nền</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab('cover')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`min-w-0 overflow-hidden flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 text-[10px] sm:text-[11px] leading-tight font-semibold rounded-lg transition-colors ${
                 drawerTab === 'cover'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Disc3 className="w-3.5 h-3.5 shrink-0" />
-              <span>Cover</span>
+              <span className="truncate max-w-full">Cover</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab('utilities')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`min-w-0 overflow-hidden flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 text-[10px] sm:text-[11px] leading-tight font-semibold rounded-lg transition-colors ${
                 drawerTab === 'utilities'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>Hiệu ứng</span>
+              <span className="truncate max-w-full">Hiệu ứng</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab('admin')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`min-w-0 overflow-hidden flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 text-[10px] sm:text-[11px] leading-tight font-semibold rounded-lg transition-colors ${
                 drawerTab === 'admin'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Shield className="w-3.5 h-3.5 shrink-0" />
-              <span>Quản trị</span>
+              <span className="truncate max-w-full">Quản trị</span>
             </button>
             <button
               type="button"
               onClick={() => setDrawerTab('info')}
-              className={`inline-flex items-center justify-center gap-1 py-2 px-1 text-[10.5px] sm:text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              className={`min-w-0 overflow-hidden flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 text-[10px] sm:text-[11px] leading-tight font-semibold rounded-lg transition-colors ${
                 drawerTab === 'info'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Info className="w-3.5 h-3.5 shrink-0" />
-              <span>Info</span>
+              <span className="truncate max-w-full">Info</span>
             </button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-3.5 space-y-4">
           {drawerTab === 'wallpaper' ? (
             <>
               {/* Wallpaper presets */}
-              <section className="space-y-3">
-                <h3 className="text-sm font-semibold text-slate-900">Chọn mẫu nền</h3>
-                <div className="grid grid-cols-2 gap-3">
+              <section className="space-y-2">
+                <h3 className="text-xs font-semibold text-slate-900">Mẫu nền có sẵn</h3>
+                <div className="grid grid-cols-2 gap-2">
                   {WALLPAPER_PRESETS.map((preset) => {
                     const isActive = settings.wallpaperUrl === preset.url;
                     return (
@@ -751,13 +748,13 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                                   : settings.whiteVeilOpacity,
                           });
                         }}
-                        className={`group text-left rounded-xl border p-2 transition-colors ${
+                        className={`min-w-0 flex items-center gap-2 text-left rounded-xl border p-1.5 transition-colors ${
                           isActive
-                            ? 'border-sky-600 ring-1 ring-sky-600 bg-sky-50/40'
+                            ? 'border-sky-600 ring-1 ring-sky-600 bg-sky-50/50'
                             : 'border-slate-200 hover:border-slate-300 bg-white'
                         }`}
                       >
-                        <div className="w-full aspect-video rounded-lg overflow-hidden border border-slate-100 bg-slate-100/80 mb-2">
+                        <div className="w-11 h-8 rounded-md overflow-hidden border border-slate-200/80 bg-slate-100 shrink-0">
                           {preset.url ? (
                             presetsReady ? (
                               <img
@@ -772,12 +769,12 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                               <div className="w-full h-full bg-slate-100" />
                             )
                           ) : (
-                            <div className="w-full h-full bg-white flex items-center justify-center text-xs text-slate-400">
-                              #FFFFFF
+                            <div className="w-full h-full bg-white flex items-center justify-center text-[9px] font-mono text-slate-400">
+                              #FFF
                             </div>
                           )}
                         </div>
-                        <span className="block text-xs font-medium text-slate-800 truncate">
+                        <span className="min-w-0 flex-1 text-[11px] font-medium text-slate-800 leading-tight line-clamp-2">
                           {preset.label}
                         </span>
                       </button>
@@ -787,166 +784,158 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Upload custom image */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
-                <h3 className="text-sm font-semibold text-slate-900">Tải ảnh nền từ máy</h3>
-                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-sm font-medium text-slate-700">
-                  <ImagePlus className="w-4 h-4 text-sky-600" />
-                  <span>Chọn ảnh nền cá nhân (JPG, PNG, WEBP)</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileUpload}
-                    className="sr-only"
-                  />
-                </label>
+              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-slate-900">Ảnh cá nhân</h3>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-400/80 bg-sky-50/40 hover:bg-sky-50 cursor-pointer transition-colors text-[11px] font-semibold text-sky-700 shrink-0">
+                    <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chọn từ máy</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleFileUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
 
-                <div className="flex gap-2">
+                <div className="flex items-stretch gap-1.5 min-w-0">
                   <input
                     type="url"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="Hoặc dán liên kết ảnh https://..."
-                    className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:border-sky-600 bg-white text-slate-900"
+                    placeholder="Hoặc dán liên kết https://..."
+                    className="min-w-0 flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 focus:outline-none focus:border-sky-600 bg-white text-slate-900"
                   />
                   <button
                     type="button"
                     onClick={applyCustomUrl}
-                    className="px-4 py-2 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                    className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
                   >
                     Áp dụng
                   </button>
                 </div>
 
                 {wallpaperNotice && (
-                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <p className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{wallpaperNotice}</span>
+                    <span className="min-w-0 truncate">{wallpaperNotice}</span>
                   </p>
                 )}
 
                 {isCustomPersonalImage && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 flex items-center gap-3">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-1.5 flex items-center gap-2.5">
                     <img
                       src={settings.wallpaperUrl}
                       alt="Ảnh nền đã chọn"
                       loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"
-                      className="w-20 h-12 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                      className="w-12 h-8 rounded-md object-cover border border-slate-200 shrink-0 bg-white"
                     />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-slate-800 truncate">
-                        {settings.wallpaperUrl.startsWith('data:')
-                          ? selectedFileName || 'Ảnh cá nhân từ máy'
-                          : 'Đã chọn ảnh từ liên kết'}
-                      </p>
-                      <p className="text-[11px] text-slate-500 truncate">
-                        Ảnh nền đang được hiển thị phía sau trình phát
-                      </p>
-                    </div>
+                    <p className="min-w-0 flex-1 text-[11px] font-medium text-slate-700 truncate">
+                      {settings.wallpaperUrl.startsWith('data:')
+                        ? selectedFileName || 'Ảnh cá nhân từ máy'
+                        : 'Ảnh từ liên kết đang bật'}
+                    </p>
                   </div>
                 )}
 
-                {uploadError && <p className="text-xs text-red-600">{uploadError}</p>}
+                {uploadError && <p className="text-[11px] text-red-600">{uploadError}</p>}
               </section>
 
               {/* Transparency & Glass Sliders */}
-              <section className="space-y-5 pt-4 border-t border-slate-100">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Độ trong suốt & Hiệu ứng kính
-                </h3>
+              <section className="space-y-2.5 pt-3 border-t border-slate-200/70">
+                <h3 className="text-xs font-semibold text-slate-900">Độ trong suốt &amp; Kính mờ</h3>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Độ phủ màn trắng trên ảnh nền</span>
-                    <span className="font-mono text-slate-600">{settings.whiteVeilOpacity}%</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-700 truncate">Phủ trắng nền</span>
+                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
+                        {settings.whiteVeilOpacity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={settings.whiteVeilOpacity}
+                      onChange={(e) =>
+                        onChange({ ...settings, whiteVeilOpacity: Number(e.target.value) })
+                      }
+                      className="w-full ttpod-range"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={settings.whiteVeilOpacity}
-                    onChange={(e) =>
-                      onChange({ ...settings, whiteVeilOpacity: Number(e.target.value) })
-                    }
-                    className="w-full ttpod-range"
-                  />
-                  <p className="text-xs text-slate-400">
-                    0% hiển thị rõ toàn bộ ảnh nền · 100% phủ trắng hoàn toàn
-                  </p>
-                </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Độ đục khung trình phát nhạc</span>
-                    <span className="font-mono text-slate-600">{settings.surfaceOpacity}%</span>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-700 truncate">Khung trình phát</span>
+                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
+                        {settings.surfaceOpacity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={35}
+                      max={100}
+                      value={settings.surfaceOpacity}
+                      onChange={(e) =>
+                        onChange({ ...settings, surfaceOpacity: Number(e.target.value) })
+                      }
+                      className="w-full ttpod-range"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={35}
-                    max={100}
-                    value={settings.surfaceOpacity}
-                    onChange={(e) =>
-                      onChange({ ...settings, surfaceOpacity: Number(e.target.value) })
-                    }
-                    className="w-full ttpod-range"
-                  />
-                  <p className="text-xs text-slate-400">
-                    Giảm độ đục để các khung danh sách và sóng nhạc trở nên trong suốt hơn
-                  </p>
-                </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">
-                      Độ đục Tab &amp; Trình phát thu nhỏ
-                    </span>
-                    <span className="font-mono text-slate-600">{settings.barOpacity}%</span>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-700 truncate">Tab &amp; Mini bar</span>
+                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
+                        {settings.barOpacity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={settings.barOpacity}
+                      onChange={(e) =>
+                        onChange({ ...settings, barOpacity: Number(e.target.value) })
+                      }
+                      className="w-full ttpod-range"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={settings.barOpacity}
-                    onChange={(e) =>
-                      onChange({ ...settings, barOpacity: Number(e.target.value) })
-                    }
-                    className="w-full ttpod-range"
-                  />
-                  <p className="text-xs text-slate-400">
-                    Chỉnh độ trong suốt của trình phát thu nhỏ ở danh sách và thanh tab ở cuối
-                  </p>
-                </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Độ mờ kính (Backdrop Blur)</span>
-                    <span className="font-mono text-slate-600">{settings.blurAmount} px</span>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-700 truncate">Độ mờ kính</span>
+                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
+                        {settings.blurAmount}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={24}
+                      value={settings.blurAmount}
+                      onChange={(e) =>
+                        onChange({ ...settings, blurAmount: Number(e.target.value) })
+                      }
+                      className="w-full ttpod-range"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={24}
-                    value={settings.blurAmount}
-                    onChange={(e) =>
-                      onChange({ ...settings, blurAmount: Number(e.target.value) })
-                    }
-                    className="w-full ttpod-range"
-                  />
                 </div>
               </section>
             </>
           ) : drawerTab === 'utilities' ? (
             <>
               {/* 3D Clear Glass & Button Sound Effects Toggles */}
-              <section className="space-y-2.5">
-                <div className="rounded-xl tnhac-glass-3d-sub px-3.5 py-3 flex items-center justify-between gap-3">
+              <section className="grid grid-cols-1 gap-2">
+                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900">
-                      Hiệu ứng kính trong 3D
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Bật viền kính nổi 3D trong suốt cho toàn bộ giao diện
+                    <p className="text-xs font-semibold text-slate-900">Kính trong 3D</p>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      Viền kính nổi trong suốt cho giao diện
                     </p>
                   </div>
                   <button
@@ -961,25 +950,23 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         glass3dEnabled: settings.glass3dEnabled === false,
                       });
                     }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
                       settings.glass3dEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
                     }`}
                   >
                     <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        settings.glass3dEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.glass3dEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
                       }`}
                     />
                   </button>
                 </div>
 
-                <div className="rounded-xl tnhac-glass-3d-sub px-3.5 py-3 flex items-center justify-between gap-3">
+                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900">
-                      Âm thanh bấm nút
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Phát tiếng chạm nhẹ khi bấm nút điều khiển và chọn bài hát
+                    <p className="text-xs font-semibold text-slate-900">Âm thanh bấm nút</p>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      Tiếng chạm nhẹ khi bấm nút và chọn bài
                     </p>
                   </div>
                   <button
@@ -998,190 +985,168 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         buttonSoundsEnabled: nextEnabled,
                       });
                     }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
                       settings.buttonSoundsEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
                     }`}
                   >
                     <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        settings.buttonSoundsEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.buttonSoundsEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
                       }`}
                     />
                   </button>
                 </div>
               </section>
 
-              {/* 3D Transparent Glass Widget Preview, Resizer & Controls */}
-              <section className="space-y-3.5 pt-4 border-t border-slate-100">
+              {/* 3D Transparent Glass Widget Preview, Resizer & Mini Bar */}
+              <section className="space-y-2.5 pt-3 border-t border-slate-200/70">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <KnittedYarnBallIcon className="w-5 h-5 shrink-0" />
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        Widget kính 3D trong suốt
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Nền trong suốt viền kính 3D, thu gọn kích thước &amp; xem trước trực tiếp
-                      </p>
-                    </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <KnittedYarnBallIcon className="w-4 h-4 shrink-0" />
+                    <h3 className="text-xs font-semibold text-slate-900 truncate">
+                      Widget &amp; Thanh phát thu nhỏ
+                    </h3>
                   </div>
                   <span className="text-[11px] font-mono font-semibold text-sky-700 shrink-0 tabular-nums">
-                    {resolveWidgetWidth(settings)} px
+                    {resolveWidgetWidth(settings)}px · {settings.widgetGlassOpacity ?? 22}%
                   </span>
                 </div>
 
                 {/* Live Interactive Widget Preview Stage */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
-                    <span>Xem trước widget</span>
-                    <span className="font-mono text-slate-500">
-                      Độ mờ nền: {settings.widgetGlassOpacity ?? 22}%
-                    </span>
-                  </div>
-                  <div
-                    style={
-                      settings.wallpaperUrl
-                        ? {
-                            backgroundImage: `url(${settings.wallpaperUrl})`,
-                            backgroundSize: 'cover',
-                            backgroundPosition: 'center',
-                          }
-                        : undefined
-                    }
-                    className={`tnhac-widget-preview-3d relative rounded-2xl border border-slate-200/80 p-4 flex items-center justify-center overflow-hidden min-h-[178px] ${
-                      settings.wallpaperUrl ? '' : 'tnhac-glass-preview-stage'
-                    }`}
-                  >
-                    <KnittedPlayerWidget
-                      variant="preview"
-                      track={currentTrack}
-                      appearance={settings}
-                      isPlaying={isPlaying}
-                      currentTime={previewCurrentTime}
-                      duration={duration}
-                      onTogglePlay={onTogglePlay ?? (() => {})}
-                      onPrev={onPrev ?? (() => {})}
-                      onNext={onNext ?? (() => {})}
-                      onCycleSize={() => {
-                        const curW = resolveWidgetWidth(settings);
-                        const nextPreset: WidgetSizePreset =
-                          curW <= 240 ? 'medium' : curW <= 290 ? 'large' : 'compact';
+                <div
+                  style={
+                    settings.wallpaperUrl
+                      ? {
+                          backgroundImage: `url(${settings.wallpaperUrl})`,
+                          backgroundSize: 'cover',
+                          backgroundPosition: 'center',
+                        }
+                      : undefined
+                  }
+                  className={`tnhac-widget-preview-3d relative rounded-xl border border-slate-200/80 p-3 flex items-center justify-center overflow-hidden min-h-[146px] ${
+                    settings.wallpaperUrl ? '' : 'tnhac-glass-preview-stage'
+                  }`}
+                >
+                  <KnittedPlayerWidget
+                    variant="preview"
+                    track={currentTrack}
+                    appearance={settings}
+                    isPlaying={isPlaying}
+                    currentTime={previewCurrentTime}
+                    duration={duration}
+                    onTogglePlay={onTogglePlay ?? (() => {})}
+                    onPrev={onPrev ?? (() => {})}
+                    onNext={onNext ?? (() => {})}
+                    onCycleSize={() => {
+                      const curW = resolveWidgetWidth(settings);
+                      const nextPreset: WidgetSizePreset =
+                        curW <= 240 ? 'medium' : curW <= 290 ? 'large' : 'compact';
+                      onChange({
+                        ...settings,
+                        widgetSize: nextPreset,
+                        widgetWidth: WIDGET_SIZE_WIDTHS[nextPreset],
+                      });
+                    }}
+                  />
+                </div>
+
+                {/* Widget Size Presets */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'compact', label: 'Siêu gọn', width: WIDGET_SIZE_WIDTHS.compact },
+                      { id: 'medium', label: 'Gọn vừa', width: WIDGET_SIZE_WIDTHS.medium },
+                      { id: 'large', label: 'Tiêu chuẩn', width: WIDGET_SIZE_WIDTHS.large },
+                    ] as const
+                  ).map((preset) => {
+                    const activeWidth = resolveWidgetWidth(settings);
+                    const isSelected =
+                      settings.widgetSize === preset.id &&
+                      Math.abs(activeWidth - preset.width) <= 8;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...settings,
+                            widgetSize: preset.id,
+                            widgetWidth: preset.width,
+                          })
+                        }
+                        className={`px-2 py-1.5 rounded-lg border text-center transition-colors ${
+                          isSelected
+                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="text-[11px]">{preset.label}</span>
+                        <span className="ml-1 text-[10px] font-mono text-slate-400">
+                          {preset.width}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Widget Width + Glass Opacity Sliders */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Rộng widget</span>
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {resolveWidgetWidth(settings)}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={200}
+                      max={360}
+                      step={4}
+                      value={resolveWidgetWidth(settings)}
+                      onChange={(e) => {
+                        const nextW = Number(e.target.value);
+                        const nextSize: WidgetSizePreset =
+                          nextW <= 242 ? 'compact' : nextW <= 290 ? 'medium' : 'large';
                         onChange({
                           ...settings,
-                          widgetSize: nextPreset,
-                          widgetWidth: WIDGET_SIZE_WIDTHS[nextPreset],
+                          widgetSize: nextSize,
+                          widgetWidth: nextW,
                         });
                       }}
+                      className="w-full ttpod-range"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Mờ nền widget</span>
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {settings.widgetGlassOpacity ?? 22}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={6}
+                      max={75}
+                      value={settings.widgetGlassOpacity ?? 22}
+                      onChange={(e) =>
+                        onChange({
+                          ...settings,
+                          widgetGlassOpacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full ttpod-range"
                     />
                   </div>
                 </div>
 
-                {/* Widget Size Presets */}
-                <div className="space-y-2">
-                  <span className="block text-xs font-medium text-slate-700">
-                    Kích thước widget (thu gọn nhanh)
-                  </span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: 'compact', label: 'Siêu gọn', width: WIDGET_SIZE_WIDTHS.compact },
-                        { id: 'medium', label: 'Gọn vừa', width: WIDGET_SIZE_WIDTHS.medium },
-                        { id: 'large', label: 'Tiêu chuẩn', width: WIDGET_SIZE_WIDTHS.large },
-                      ] as const
-                    ).map((preset) => {
-                      const activeWidth = resolveWidgetWidth(settings);
-                      const isSelected =
-                        settings.widgetSize === preset.id &&
-                        Math.abs(activeWidth - preset.width) <= 8;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            onChange({
-                              ...settings,
-                              widgetSize: preset.id,
-                              widgetWidth: preset.width,
-                            })
-                          }
-                          className={`px-2 py-2 rounded-xl border text-center transition-colors ${
-                            isSelected
-                              ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                          }`}
-                        >
-                          <span className="block text-xs">{preset.label}</span>
-                          <span className="block text-[10px] font-mono text-slate-400">
-                            {preset.width}px
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Fine Width Resizer Slider */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Chiều rộng widget</span>
-                    <span className="font-mono text-slate-600 tabular-nums">
-                      {resolveWidgetWidth(settings)} px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={200}
-                    max={360}
-                    step={4}
-                    value={resolveWidgetWidth(settings)}
-                    onChange={(e) => {
-                      const nextW = Number(e.target.value);
-                      const nextSize: WidgetSizePreset =
-                        nextW <= 242 ? 'compact' : nextW <= 290 ? 'medium' : 'large';
-                      onChange({
-                        ...settings,
-                        widgetSize: nextSize,
-                        widgetWidth: nextW,
-                      });
-                    }}
-                    className="w-full ttpod-range"
-                  />
-                </div>
-
-                {/* Glass Transparency Slider */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Độ trong suốt nền kính</span>
-                    <span className="font-mono text-slate-600 tabular-nums">
-                      {settings.widgetGlassOpacity ?? 22}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={6}
-                    max={75}
-                    value={settings.widgetGlassOpacity ?? 22}
-                    onChange={(e) =>
-                      onChange({
-                        ...settings,
-                        widgetGlassOpacity: Number(e.target.value),
-                      })
-                    }
-                    className="w-full ttpod-range"
-                  />
-                </div>
-
                 {/* Mini Bar Toggle + Glass Opacity Slider */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-3 space-y-3">
+                <div className="rounded-xl border border-slate-200/90 bg-slate-50/80 px-3 py-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800">
-                        Thanh phát thu nhỏ kính 3D
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Hiển thị khi chuyển sang Nhạc Online hoặc Danh sách
-                      </p>
-                    </div>
+                    <span className="text-xs font-semibold text-slate-800 truncate">
+                      Thanh phát thu nhỏ kính 3D
+                    </span>
                     <button
                       type="button"
                       role="switch"
@@ -1192,21 +1157,21 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                           knittedWidgetEnabled: settings.knittedWidgetEnabled === false,
                         })
                       }
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
                         settings.knittedWidgetEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
                       }`}
                     >
                       <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                          settings.knittedWidgetEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                          settings.knittedWidgetEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
                         }`}
                       />
                     </button>
                   </div>
 
-                  <div className="space-y-1.5 pt-2.5 border-t border-slate-200/70">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-700">Độ đục của kính (Thanh phát thu nhỏ)</span>
+                  <div className="space-y-1 pt-1.5 border-t border-slate-200/70">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Độ đục kính mini bar</span>
                       <span className="font-mono text-slate-600 tabular-nums">
                         {settings.miniBarGlassOpacity ?? 24}%
                       </span>
@@ -1224,32 +1189,14 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       }
                       className="w-full ttpod-range"
                     />
-                    <p className="text-[11px] text-slate-400">
-                      0% kính trong suốt hoàn toàn · 95% kính mờ đục rõ chữ
-                    </p>
                   </div>
                 </div>
-
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Trên màn hình chính Android, giữ màn hình → Tiện ích / Widget để chọn{' '}
-                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Đan len cute</span>{' '}
-                  hoặc{' '}
-                  <span className="font-semibold text-slate-700">Trình Phát TNhạc · Lời bài hát</span>
-                  , có xem trước trực tiếp và kéo viền co dãn tùy ý.
-                </p>
               </section>
 
               {/* Spectrum Bar Color & Opacity */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
+              <section className="space-y-2 pt-3 border-t border-slate-200/70">
                 <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Màu sắc &amp; độ trong suốt sóng cột
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Tùy chỉnh màu cột sóng nhạc và độ trong suốt hiển thị trên ảnh bìa
-                    </p>
-                  </div>
+                  <h3 className="text-xs font-semibold text-slate-900">Sóng cột trên ảnh bìa</h3>
                   <button
                     type="button"
                     onClick={() =>
@@ -1259,63 +1206,55 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         visualizerBarOpacity: 72,
                       })
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>Mặc định</span>
                   </button>
                 </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Màu sóng cột</span>
-                    <span className="font-mono text-slate-600 uppercase tabular-nums">
-                      {settings.visualizerBarColor || '#0ea5e9'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {VISUALIZER_BAR_COLOR_PRESETS.map((preset) => {
-                      const activeColor = (settings.visualizerBarColor || '#0ea5e9').toLowerCase();
-                      const isSelected = activeColor === preset.id.toLowerCase();
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            onChange({ ...settings, visualizerBarColor: preset.id })
-                          }
-                          aria-label={preset.label}
-                          title={preset.label}
-                          className={`w-7 h-7 rounded-lg border transition-transform ${
-                            isSelected
-                              ? 'border-slate-900 ring-2 ring-sky-500/40 scale-105'
-                              : 'border-slate-300 hover:scale-105'
-                          }`}
-                          style={{ backgroundColor: preset.id }}
-                        />
-                      );
-                    })}
-                    <label
-                      className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:border-sky-400 cursor-pointer transition-colors"
-                      title="Chọn màu tùy ý"
-                    >
-                      <input
-                        type="color"
-                        aria-label="Chọn màu sóng cột tùy ý"
-                        value={settings.visualizerBarColor || '#0ea5e9'}
-                        onChange={(e) =>
-                          onChange({ ...settings, visualizerBarColor: e.target.value })
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {VISUALIZER_BAR_COLOR_PRESETS.map((preset) => {
+                    const activeColor = (settings.visualizerBarColor || '#0ea5e9').toLowerCase();
+                    const isSelected = activeColor === preset.id.toLowerCase();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          onChange({ ...settings, visualizerBarColor: preset.id })
                         }
-                        className="w-4 h-4 rounded-sm border-0 bg-transparent p-0 cursor-pointer"
+                        aria-label={preset.label}
+                        title={preset.label}
+                        className={`w-6 h-6 rounded-md border transition-transform ${
+                          isSelected
+                            ? 'border-slate-900 ring-2 ring-sky-500/40 scale-105'
+                            : 'border-slate-300 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: preset.id }}
                       />
-                      <span>Tự chọn</span>
-                    </label>
-                  </div>
+                    );
+                  })}
+                  <label
+                    className="inline-flex items-center gap-1 px-2 h-6 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:border-sky-400 cursor-pointer transition-colors"
+                    title="Chọn màu tùy ý"
+                  >
+                    <input
+                      type="color"
+                      aria-label="Chọn màu sóng cột tùy ý"
+                      value={settings.visualizerBarColor || '#0ea5e9'}
+                      onChange={(e) =>
+                        onChange({ ...settings, visualizerBarColor: e.target.value })
+                      }
+                      className="w-3.5 h-3.5 rounded-xs border-0 bg-transparent p-0 cursor-pointer"
+                    />
+                    <span>Khác</span>
+                  </label>
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">Độ trong suốt sóng cột</span>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-700">Độ đục sóng cột</span>
                     <span className="font-mono text-slate-600 tabular-nums">
                       {settings.visualizerBarOpacity ?? 72}%
                     </span>
@@ -1337,17 +1276,12 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Seekbar & Scrollbar Mario Character Style Picker */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Icon Mario thanh trượt &amp; thanh cuộn
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Chọn nhân vật trên thanh tiến trình phát nhạc và thanh cuộn cột cờ
-                  </p>
-                </div>
+              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Nhân vật thanh trượt &amp; cuộn
+                </h3>
 
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-5 gap-1">
                   {SEEKBAR_MARIO_OPTIONS.map((opt) => {
                     const activeId = settings.seekbarMarioStyle || 'pixel-mario';
                     const isSelected = activeId === opt.id;
@@ -1358,13 +1292,13 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         onClick={() =>
                           onChange({ ...settings, seekbarMarioStyle: opt.id })
                         }
-                        className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-1 py-2 text-center transition-colors ${
+                        className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-center transition-colors ${
                           isSelected
                             ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
                             : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        <SeekbarRunnerIcon styleId={opt.id} size={24} />
+                        <SeekbarRunnerIcon styleId={opt.id} size={20} />
                         <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
                           {opt.label}
                         </span>
@@ -1375,21 +1309,16 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Header Scrolling Ticker (.txt file or manual input) */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
+              <section className="space-y-2 pt-3 border-t border-slate-200/70">
                 <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Chữ chạy sau tên ứng dụng (.txt / Tự nhập)
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Chuyển lần lượt từng dòng (hoặc cụm trong dấu &quot; &quot;) sau tên ứng dụng
-                    </p>
-                  </div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Chữ chạy tiêu đề (.txt / Tự nhập)
+                  </h3>
                   {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
                     <button
                       type="button"
                       onClick={clearTickerTxt}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>Xóa</span>
@@ -1397,93 +1326,81 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                   )}
                 </div>
 
-                {/* Manual Entry Option */}
-                <div className="space-y-2">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Tự nhập nội dung chữ chạy (mỗi dòng 1 câu)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={manualTickerInput}
-                    onChange={(e) => setManualTickerInput(e.target.value)}
-                    placeholder={'Ví dụ:\n"Chúc bạn nghe nhạc vui vẻ"\n"TNhạc lossless chất lượng cao"'}
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600 resize-y leading-relaxed"
-                  />
+                <textarea
+                  rows={2}
+                  value={manualTickerInput}
+                  onChange={(e) => setManualTickerInput(e.target.value)}
+                  placeholder={'Mỗi dòng 1 câu, ví dụ:\n"Chúc bạn nghe nhạc vui vẻ"'}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:border-sky-600 resize-y leading-snug"
+                />
+
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={applyManualTicker}
-                    className="w-full py-2 px-3.5 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors"
+                    className="py-1.5 px-2.5 text-[11px] font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors truncate"
                   >
-                    Áp dụng chữ tự nhập
+                    Áp dụng chữ nhập
                   </button>
+                  <label className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-[11px] font-medium text-slate-700">
+                    <FileText className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span className="truncate">Chọn tệp .txt</span>
+                    <input
+                      type="file"
+                      accept=".txt,text/plain"
+                      onChange={handleTickerTxtUpload}
+                      className="sr-only"
+                    />
+                  </label>
                 </div>
 
-                {/* Upload .txt Option */}
-                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-xs sm:text-sm font-medium text-slate-700">
-                  <FileText className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Hoặc chọn tệp .txt chữ chạy</span>
-                  <input
-                    type="file"
-                    accept=".txt,text/plain"
-                    onChange={handleTickerTxtUpload}
-                    className="sr-only"
-                  />
-                </label>
-
                 {settings.marqueeTxtLines && settings.marqueeTxtLines.length > 0 && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-800 truncate">
-                        {settings.marqueeTxtFileName || 'Nội dung đã chọn'}
-                      </span>
-                      <span className="font-mono text-sky-700 shrink-0">
-                        {settings.marqueeTxtLines.length} dòng
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 line-clamp-2">
-                      {settings.marqueeTxtLines.slice(0, 3).join(' · ')}
-                    </p>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-slate-700 truncate">
+                      {settings.marqueeTxtFileName || 'Nội dung đã chọn'}
+                    </span>
+                    <span className="font-mono text-sky-700 shrink-0">
+                      {settings.marqueeTxtLines.length} dòng
+                    </span>
                   </div>
                 )}
 
                 {txtNotice && (
-                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>{txtNotice}</span>
                   </p>
                 )}
 
-                {txtError && <p className="text-xs text-red-600">{txtError}</p>}
+                {txtError && <p className="text-[11px] text-red-600">{txtError}</p>}
               </section>
             </>
           ) : drawerTab === 'cover' ? (
             <>
               {/* Fixed-frame Default Cover with Direct 2-Finger Pinch-Zoom & Drag Pan */}
-              <section className="space-y-3">
+              <section className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      Ảnh cover mặc định
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Hiển thị khi bài hát không có sẵn ảnh cover nhúng
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-semibold text-slate-900">Ảnh cover mặc định</h3>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      Dùng khi bài hát chưa có ảnh cover nhúng
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={resetDefaultCover}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>Mặc định</span>
                   </button>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
                     <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                      <Move className="w-3.5 h-3.5 text-sky-600" />
-                      <span>Khung cố định</span>
+                      <Move className="w-3 h-3 text-sky-600" />
+                      <span>Kéo / chụm 2 ngón để căn</span>
                     </span>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-slate-600">{settings.defaultCoverScale}%</span>
@@ -1495,7 +1412,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                           onClick={resetCoverPositionOnly}
                           className="text-[11px] font-medium text-sky-700 hover:underline"
                         >
-                          Căn giữa lại
+                          Căn giữa
                         </button>
                       )}
                     </div>
@@ -1509,7 +1426,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                     onTouchEnd={handleCoverTouchEnd}
                     onTouchCancel={handleCoverTouchEnd}
                     onMouseDown={handleCoverMouseDown}
-                    className="relative w-full h-48 sm:h-52 rounded-2xl overflow-hidden border border-white/80 bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%),linear-gradient(-45deg,#e2e8f0_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e2e8f0_75%),linear-gradient(-45deg,transparent_75%,#e2e8f0_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white shadow-[0_14px_28px_-8px_rgba(15,23,42,0.32)] touch-none select-none cursor-grab active:cursor-grabbing"
+                    className="relative w-full h-40 sm:h-44 rounded-xl overflow-hidden border border-white/80 bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%),linear-gradient(-45deg,#e2e8f0_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e2e8f0_75%),linear-gradient(-45deg,transparent_75%,#e2e8f0_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white shadow-[0_12px_24px_-8px_rgba(15,23,42,0.28)] touch-none select-none cursor-grab active:cursor-grabbing"
                   >
                     <img
                       src={previewCoverSrc}
@@ -1521,48 +1438,39 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       style={previewCoverStyle}
                       className="w-full h-full pointer-events-none select-none"
                     />
-                    <div className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-slate-900/10" />
+                    <div className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-slate-900/10" />
                   </div>
-
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Dùng 2 ngón tay chụm/mở để phóng to thu nhỏ và kéo trực tiếp trên ảnh để chọn vùng hiển thị trong khung cố định.
-                  </p>
 
                   {coverFileName && (
                     <p className="text-[11px] text-slate-600 truncate">
-                      Tệp đã chọn: <span className="font-medium">{coverFileName}</span>
+                      Tệp: <span className="font-medium">{coverFileName}</span>
                     </p>
                   )}
                 </div>
               </section>
 
-              {/* Cover Opacity Slider */}
-              <section className="space-y-2 pt-4 border-t border-slate-100">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800">Độ trong suốt ảnh cover</span>
-                  <span className="font-mono text-slate-600">{settings.defaultCoverOpacity}%</span>
+              {/* Cover Opacity Slider + Upload button */}
+              <section className="space-y-2.5 pt-3 border-t border-slate-200/70">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-800">Độ hiển thị ảnh cover</span>
+                    <span className="font-mono text-slate-600">{settings.defaultCoverOpacity}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={settings.defaultCoverOpacity}
+                    onChange={(e) =>
+                      onChange({ ...settings, defaultCoverOpacity: Number(e.target.value) })
+                    }
+                    className="w-full ttpod-range"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={settings.defaultCoverOpacity}
-                  onChange={(e) =>
-                    onChange({ ...settings, defaultCoverOpacity: Number(e.target.value) })
-                  }
-                  className="w-full ttpod-range"
-                />
-                <p className="text-xs text-slate-400">
-                  Điều chỉnh độ trong suốt của ảnh cover khi hiển thị trên các kiểu sóng nhạc
-                </p>
-              </section>
 
-              {/* Upload ONLY from device */}
-              <section className="space-y-3 pt-4 border-t border-slate-100">
-                <h3 className="text-sm font-semibold text-slate-900">Tải ảnh cover từ máy</h3>
-                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-sm font-medium text-slate-700">
-                  <ImagePlus className="w-4 h-4 text-sky-600" />
-                  <span>Chọn ảnh từ máy (JPG, PNG, WEBP)</span>
+                <label className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-xs font-semibold text-slate-700">
+                  <ImagePlus className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Chọn ảnh cover từ máy</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -1572,37 +1480,37 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 </label>
 
                 {coverNotice && (
-                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>{coverNotice}</span>
                   </p>
                 )}
 
-                {coverError && <p className="text-xs text-red-600">{coverError}</p>}
+                {coverError && <p className="text-[11px] text-red-600">{coverError}</p>}
               </section>
             </>
           ) : drawerTab === 'admin' ? (
-            <section className="space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <Shield className="w-4 h-4 text-sky-600" />
-                  <span>Quản trị kho nhạc & Backblaze B2</span>
+            <section className="space-y-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/75 p-3 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                  <Shield className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Quản trị kho nhạc &amp; Backblaze B2</span>
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Tải nhạc mới lên, tự động nhận diện cover, chỉnh sửa thông tin, đổi tên tệp hoặc xóa bài hát đồng bộ trực tiếp trên Backblaze.com.
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Tải nhạc lên, nhận diện cover, chỉnh sửa thông tin và đồng bộ trực tiếp trên Backblaze B2.
                 </p>
-                <div className="pt-2 space-y-1 text-xs text-slate-500">
+                <div className="pt-1.5 border-t border-slate-200/70 space-y-1 text-[11px] text-slate-500">
                   <p>
-                    Trạng thái đăng nhập:{' '}
-                    <span className="font-medium text-slate-800">
+                    Trạng thái:{' '}
+                    <span className="font-semibold text-slate-800">
                       {adminAuthenticated ? `Đã đăng nhập (${adminUsername || 'admin'})` : 'Chưa đăng nhập'}
                     </span>
                   </p>
                   {adminAuthenticated && (
                     <p className="flex items-center gap-1.5">
-                      <Cloud className="w-3.5 h-3.5 text-sky-600" />
+                      <Cloud className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                       <span>
-                        Backblaze B2:{' '}
+                        B2:{' '}
                         {b2Status.configured
                           ? `Đã kết nối (${b2Status.bucketName})`
                           : 'Chưa kết nối'}
@@ -1618,34 +1526,31 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                   onClose();
                   onOpenAdmin();
                 }}
-                className="w-full py-2.5 px-4 text-sm font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors"
+                className="w-full py-2.5 px-4 text-xs sm:text-sm font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 transition-colors"
               >
                 {adminAuthenticated ? 'Mở bảng Quản trị kho nhạc' : 'Đăng nhập Quản trị'}
               </button>
             </section>
           ) : (
-            <section className="space-y-5">
-              <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-slate-900">Thông tin</h3>
-                <p className="text-xs text-slate-600 leading-relaxed">
+            <section className="space-y-3">
+              <div className="space-y-0.5">
+                <h3 className="text-xs font-semibold text-slate-900">Thông tin</h3>
+                <p className="text-[11px] text-slate-600">
                   • Trình Phát nhạc offline hỗ trợ hiển thị lời bài hát.
                 </p>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-                  <UserRound className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Facebook</span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="rounded-xl border border-slate-200/80 bg-white/70 divide-y divide-slate-200/70">
+                <div className="flex items-center justify-between gap-2 px-3 py-2">
                   <a
                     href={INFO_FACEBOOK_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-sky-700 hover:text-sky-800 hover:underline break-all"
+                    className="min-w-0 flex items-center gap-2 text-xs font-semibold text-sky-700 hover:underline truncate"
                   >
-                    <span>{INFO_FACEBOOK_URL}</span>
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <UserRound className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Facebook · truongalone</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
                   </a>
                   <button
                     type="button"
@@ -1657,37 +1562,32 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         setCopiedInfoKey((prev) => (prev === 'fb' ? null : prev));
                       }, 1800);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
                   >
                     {copiedInfoKey === 'fb' ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        <span className="text-emerald-700">Đã sao chép</span>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        <span className="text-emerald-700">Đã chép</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Sao chép</span>
+                        <Copy className="w-3 h-3" />
+                        <span>Chép</span>
                       </>
                     )}
                   </button>
                 </div>
-              </div>
 
-              <div className="pt-4 border-t border-slate-100 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-                  <MessageCircle className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Messenger</span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-2 px-3 py-2">
                   <a
                     href={INFO_MESSENGER_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-sky-700 hover:text-sky-800 hover:underline break-all"
+                    className="min-w-0 flex items-center gap-2 text-xs font-semibold text-sky-700 hover:underline truncate"
                   >
-                    <span>{INFO_MESSENGER_URL}</span>
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Messenger · truongalone</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
                   </a>
                   <button
                     type="button"
@@ -1699,38 +1599,35 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         setCopiedInfoKey((prev) => (prev === 'messenger' ? null : prev));
                       }, 1800);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
                   >
                     {copiedInfoKey === 'messenger' ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        <span className="text-emerald-700">Đã sao chép</span>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        <span className="text-emerald-700">Đã chép</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Sao chép</span>
+                        <Copy className="w-3 h-3" />
+                        <span>Chép</span>
                       </>
                     )}
                   </button>
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 space-y-3">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-                    <HeartHandshake className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Cúng giường</span>
-                  </div>
-                  <p className="text-xs font-medium text-slate-800">
-                    Bim bim, kẹo, bánh xin gửi về:
-                  </p>
+              <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600">
+                    <HeartHandshake className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Cúng giường · Bim bim, kẹo, bánh</span>
+                  </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl bg-sky-50/80 border border-sky-200/80 px-3.5 py-3">
+                <div className="flex items-center justify-between gap-2.5 rounded-xl bg-sky-50/85 border border-sky-200/80 px-3 py-2.5">
                   <div className="min-w-0">
                     <p className="text-[11px] font-semibold text-sky-800">{INFO_BANK_NAME}</p>
-                    <p className="text-base font-bold font-mono tracking-wide text-slate-900 tabular-nums select-all">
+                    <p className="text-sm font-bold font-mono tracking-wide text-slate-900 tabular-nums select-all">
                       {INFO_BANK_ACCOUNT}
                     </p>
                   </div>
@@ -1744,7 +1641,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         setCopiedInfoKey((prev) => (prev === 'bank' ? null : prev));
                       }, 1800);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0"
                   >
                     {copiedInfoKey === 'bank' ? (
                       <>
@@ -1760,7 +1657,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                   </button>
                 </div>
 
-                <p className="text-xs font-medium text-slate-700">
+                <p className="text-[11px] font-medium text-slate-700">
                   Cảm ưn các khầy. Mình đớp😂
                 </p>
               </div>
@@ -1768,8 +1665,8 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-slate-100 flex items-center justify-center bg-slate-50/70">
-          <p className="text-xs font-medium text-slate-400 tracking-wide">
+        <div className="px-4 py-2.5 border-t border-slate-100 flex items-center justify-center bg-slate-50/70">
+          <p className="text-[11px] font-medium text-slate-400 tracking-wide">
             Desided by Trường
           </p>
         </div>
