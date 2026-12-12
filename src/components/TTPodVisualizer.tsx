@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Check, Copy, Loader2, Pencil, Save, Search, SkipBack, SkipForward, Trash2, X } from 'lucide-react';
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
 import { cleanTitleAndArtistForSearch } from '../utils/lyricsOnline';
@@ -646,6 +646,74 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     return idx;
   }, [parsedLyrics, liveTime]);
 
+  const activeWordIdx = useMemo(() => {
+    if (mode !== 'lyrics' || activeLyricIndex < 0) return -1;
+    const tokens = karaokeTokensByLine[activeLyricIndex];
+    if (!tokens || tokens.length === 0) return -1;
+    let lastStartedIdx = -1;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (liveTime >= tok.startTime && liveTime < tok.endTime) {
+        return i;
+      }
+      if (liveTime >= tok.startTime) {
+        lastStartedIdx = i;
+      }
+    }
+    return lastStartedIdx >= 0 ? lastStartedIdx : 0;
+  }, [mode, activeLyricIndex, karaokeTokensByLine, liveTime]);
+
+  const activeWordsWrapRef = useRef<HTMLSpanElement | null>(null);
+  const activeWordBoxRef = useRef<HTMLSpanElement | null>(null);
+  const lastBoxLineRef = useRef<number>(-1);
+
+  useLayoutEffect(() => {
+    if (mode !== 'lyrics' || activeLyricIndex < 0 || activeWordIdx < 0) {
+      lastBoxLineRef.current = -1;
+      if (activeWordBoxRef.current) {
+        activeWordBoxRef.current.style.opacity = '0';
+      }
+      return;
+    }
+
+    const wrap = activeWordsWrapRef.current;
+    const box = activeWordBoxRef.current;
+    if (!wrap || !box) return;
+
+    const positionBox = (snap: boolean) => {
+      const targetWord = wrap.querySelector<HTMLElement>(`[data-karaoke-word="${activeWordIdx}"]`);
+      if (!targetWord) {
+        box.style.opacity = '0';
+        return;
+      }
+      const x = targetWord.offsetLeft - 5;
+      const y = targetWord.offsetTop - 2;
+      const w = targetWord.offsetWidth + 10;
+      const h = targetWord.offsetHeight + 4;
+
+      if (snap) {
+        box.style.transition = 'none';
+      }
+      box.style.width = `${w}px`;
+      box.style.height = `${h}px`;
+      box.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      box.style.opacity = '1';
+      if (snap) {
+        void box.offsetWidth;
+        box.style.transition = '';
+      }
+    };
+
+    const isNewLine = lastBoxLineRef.current !== activeLyricIndex;
+    lastBoxLineRef.current = activeLyricIndex;
+    positionBox(isNewLine);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => positionBox(true));
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [mode, activeLyricIndex, activeWordIdx]);
+
   // Smooth karaoke auto page/line scrolling
   useEffect(() => {
     if (mode !== 'lyrics' || activeLyricIndex < 0) return;
@@ -1125,7 +1193,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                           onSeek?.(line.time);
                         }
                       }}
-                      className={`block w-full text-center transition-all duration-200 px-2 py-0.5 rounded-lg leading-snug ${
+                      className={`block w-full text-center transition-all duration-200 px-3 py-1 rounded-lg leading-snug ${
                         isCurrent
                           ? 'text-base sm:text-lg font-bold scale-[1.03]'
                           : isPast
@@ -1134,7 +1202,16 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                       }`}
                     >
                       {isCurrent && wordTokens.length > 0 ? (
-                        <span className="inline-flex flex-wrap justify-center gap-x-[0.3em] max-w-full">
+                        <span
+                          ref={activeWordsWrapRef}
+                          className="relative inline-flex flex-wrap justify-center gap-x-[0.35em] gap-y-1 max-w-full"
+                        >
+                          <span
+                            ref={activeWordBoxRef}
+                            aria-hidden="true"
+                            style={{ opacity: 0 }}
+                            className="pointer-events-none absolute left-0 top-0 z-0 rounded-md border border-sky-300/85 bg-sky-400/25 shadow-[0_0_12px_rgba(56,189,248,0.48)] transition-[transform,width,height,opacity] duration-150 ease-out will-change-transform"
+                          />
                           {wordTokens.map((tok, wIdx) => {
                             const span = Math.max(0.05, tok.endTime - tok.startTime);
                             const wPct =
@@ -1148,7 +1225,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                               return (
                                 <span
                                   key={wIdx}
-                                  className="inline-block whitespace-nowrap text-sky-300 drop-shadow-[0_1px_4px_rgba(56,189,248,0.5)]"
+                                  data-karaoke-word={wIdx}
+                                  className="relative z-10 inline-block whitespace-nowrap text-sky-300 drop-shadow-[0_1px_4px_rgba(56,189,248,0.5)]"
                                 >
                                   {tok.word}
                                 </span>
@@ -1158,7 +1236,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                               return (
                                 <span
                                   key={wIdx}
-                                  className="inline-block whitespace-nowrap text-white/45"
+                                  data-karaoke-word={wIdx}
+                                  className="relative z-10 inline-block whitespace-nowrap text-white/45"
                                 >
                                   {tok.word}
                                 </span>
@@ -1167,7 +1246,8 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                             return (
                               <span
                                 key={wIdx}
-                                className="relative inline-block whitespace-nowrap"
+                                data-karaoke-word={wIdx}
+                                className="relative z-10 inline-block whitespace-nowrap"
                               >
                                 <span className="text-white/45">{tok.word}</span>
                                 <span
