@@ -4712,7 +4712,7 @@ export default function App() {
                   </div>
 
                   {/* Centered Single Transport Row */}
-                  <div className="relative flex items-center justify-center gap-1 sm:gap-2.5 pt-0.5">
+                  <div className="tnhac-landscape-transport-row relative flex items-center justify-center gap-1 sm:gap-2.5 pt-0.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -4720,7 +4720,7 @@ export default function App() {
                         setShuffle((v) => !v);
                       }}
                       aria-label="Phát ngẫu nhiên"
-                      className={`tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                         shuffle
                           ? 'text-sky-700 bg-sky-50 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
@@ -4736,7 +4736,7 @@ export default function App() {
                         cycleRepeatMode();
                       }}
                       aria-label="Chế độ lặp lại"
-                      className={`tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                         repeatMode !== 'off'
                           ? 'text-sky-700 bg-sky-50 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
@@ -4763,7 +4763,7 @@ export default function App() {
                         handlePrev();
                       }}
                       aria-label="Bài trước"
-                      className="tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                      className="tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
                     >
                       <SkipBack className="w-5 h-5" />
                     </button>
@@ -4792,7 +4792,7 @@ export default function App() {
                         handleNext();
                       }}
                       aria-label="Bài tiếp theo"
-                      className="tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                      className="tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
                     >
                       <SkipForward className="w-5 h-5" />
                     </button>
@@ -4812,7 +4812,7 @@ export default function App() {
                           ? 'Bỏ yêu thích'
                           : 'Thêm vào yêu thích'
                       }
-                      className={`tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center disabled:opacity-40 ${
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center disabled:opacity-40 ${
                         currentTrack && favorites.includes(currentTrack.id)
                           ? 'text-rose-600 bg-rose-50 shadow-2xs'
                           : 'text-slate-500 hover:text-rose-600 hover:bg-slate-100'
@@ -4836,7 +4836,7 @@ export default function App() {
                       }}
                       aria-label="Danh sách đang phát"
                       title="Mở bài đang phát trong Danh sách"
-                      className="tnhac-btn-press w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50"
+                      className="tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50"
                     >
                       <ListMusic className="w-4 h-4" />
                     </button>

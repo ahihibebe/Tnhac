@@ -807,89 +807,132 @@ tr.tnhac-list-row:focus-visible {
   box-shadow: inset 4px 0 0 rgba(2, 132, 199, 0.95);
 }
 
+/* Landscape Player: cover/visualizer on left, controls on right, auto-fit viewport */
+@media (orientation: landscape) and (min-width: 560px) {
+  .tnhac-landscape-main-player {
+    overflow-y: auto !important;
+    padding-top: clamp(0.375rem, 1.4vh, 1rem) !important;
+    padding-bottom: clamp(0.375rem, 1.4vh, 1rem) !important;
+    justify-content: center;
+  }
+
+  .tnhac-landscape-player-wrap {
+    max-width: min(100%, 70rem) !important;
+    height: 100% !important;
+    max-height: 640px !important;
+    min-height: 0 !important;
+    flex: 1 1 0% !important;
+  }
+
+  .tnhac-landscape-player-section {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-items: stretch;
+    gap: clamp(0.45rem, 1.5vh, 0.9rem) clamp(0.75rem, 2.2vw, 1.5rem) !important;
+    padding: clamp(0.5rem, 1.6vh, 1.15rem) clamp(0.75rem, 2.2vw, 1.5rem) !important;
+    height: 100% !important;
+    min-height: 260px !important;
+    overflow: visible !important;
+  }
+
+  .tnhac-landscape-player-toolbar {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .tnhac-landscape-player-stage {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 0 !important;
+    height: 100% !important;
+  }
+
+  .tnhac-landscape-player-controls {
+    grid-column: 2;
+    grid-row: 2;
+    border-top-width: 0 !important;
+    padding-top: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    gap: clamp(0.35rem, 1.4vh, 0.85rem) !important;
+    min-width: 0;
+    min-height: 0;
+    overflow: visible !important;
+  }
+
+  .tnhac-landscape-player-controls > * + * {
+    margin-top: 0 !important;
+  }
+
+  .tnhac-landscape-track-title {
+    font-size: clamp(1rem, min(2.3vw, 4.2vh), 1.6rem) !important;
+    line-height: 1.25 !important;
+  }
+
+  .tnhac-landscape-transport-row {
+    gap: clamp(0.125rem, 0.8vw, 0.625rem) !important;
+  }
+
+  .tnhac-landscape-ctrl-btn {
+    width: clamp(1.9rem, min(4.4vw, 8.2vh), 2.65rem) !important;
+    height: clamp(1.9rem, min(4.4vw, 8.2vh), 2.65rem) !important;
+  }
+
+  .tnhac-landscape-play-btn {
+    width: clamp(2.5rem, min(5.6vw, 10.5vh), 3.65rem) !important;
+    height: clamp(2.5rem, min(5.6vw, 10.5vh), 3.65rem) !important;
+  }
+
+  .tnhac-landscape-visualizer-root {
+    min-height: 0 !important;
+    height: 100% !important;
+  }
+
+  .tnhac-landscape-disc-center {
+    width: clamp(4.25rem, 18vh, 7.25rem) !important;
+    height: clamp(4.25rem, 18vh, 7.25rem) !important;
+  }
+
+  .tnhac-landscape-lyrics-scroll {
+    padding-top: clamp(0.625rem, 2vh, 1.5rem) !important;
+    padding-bottom: clamp(2rem, 5vh, 3rem) !important;
+  }
+}
+
 @media (orientation: landscape) and (max-height: 760px) {
   .tnhac-landscape-header-inner {
-    height: 3rem !important;
+    height: clamp(2.75rem, 8.5vh, 3.25rem) !important;
     padding-left: 0.875rem !important;
     padding-right: 0.875rem !important;
   }
 
   .tnhac-landscape-bottom-nav {
-    height: 2.9rem !important;
+    height: 2.85rem !important;
   }
 
   .tnhac-landscape-mini-bar-inner {
-    height: 3.15rem !important;
+    height: 3.1rem !important;
     padding-left: 0.875rem !important;
     padding-right: 0.875rem !important;
   }
 
   .tnhac-landscape-mini-cover {
-    width: 2.25rem !important;
-    height: 2.25rem !important;
+    width: 2.2rem !important;
+    height: 2.2rem !important;
   }
 
-  /* Match Online tab natural scrolling in landscape so controls and lists never overlap */
-  .tnhac-landscape-main-player,
+  .tnhac-landscape-player-wrap {
+    max-height: 100% !important;
+  }
+
+  /* Match Online tab natural scrolling on Offline tab in landscape so lists never overlap */
   .tnhac-landscape-main-offline {
     overflow-y: auto !important;
     overscroll-behavior-y: contain;
     padding-top: 0.625rem !important;
     padding-bottom: 1.5rem !important;
-  }
-
-  .tnhac-landscape-player-wrap {
-    height: auto !important;
-    flex: none !important;
-  }
-
-  .tnhac-landscape-player-section {
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: flex-start !important;
-    flex: none !important;
-    height: auto !important;
-    min-height: 0 !important;
-    overflow: visible !important;
-    gap: 0.75rem !important;
-    padding: 0.75rem 1rem !important;
-  }
-
-  .tnhac-landscape-player-stage {
-    flex: none !important;
-    height: clamp(230px, 56dvh, 420px) !important;
-    min-height: 230px !important;
-  }
-
-  .tnhac-landscape-player-controls {
-    overflow: visible !important;
-    padding-top: 0.625rem !important;
-    gap: 0.625rem !important;
-  }
-
-  .tnhac-landscape-track-title {
-    font-size: 1.125rem !important;
-    line-height: 1.3 !important;
-  }
-
-  .tnhac-landscape-play-btn {
-    width: 3rem !important;
-    height: 3rem !important;
-  }
-
-  .tnhac-landscape-visualizer-root {
-    min-height: 220px !important;
-    height: 100% !important;
-  }
-
-  .tnhac-landscape-disc-center {
-    width: 5.5rem !important;
-    height: 5.5rem !important;
-  }
-
-  .tnhac-landscape-lyrics-scroll {
-    padding-top: 1rem !important;
-    padding-bottom: 2.75rem !important;
   }
 
   .tnhac-landscape-offline-header {
