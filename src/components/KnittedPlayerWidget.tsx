@@ -6,6 +6,7 @@ import { resolveApiUrl } from '../utils/api';
 import { formatTime } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
 import { triggerSpringGlowTap } from '../utils/tapEffects';
+import { CatPawPlayIcon } from './CatPawPlayButton';
 import { MarqueeText } from './MarqueeText';
 
 export type WidgetSizePreset = 'compact' | 'medium' | 'large';
@@ -346,9 +347,19 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                 onTogglePlay();
               }}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-              className="tnhac-btn-play-press w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
+              className={
+                (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                  ? 'tnhac-btn-paw-press w-10 h-10 rounded-full border border-pink-300/90 bg-rose-50 shadow-[0_3px_10px_-2px_rgba(244,114,182,0.38)] flex items-center justify-center overflow-hidden p-0'
+                  : 'tnhac-btn-play-press w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center'
+              }
             >
-              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+              {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+                <CatPawPlayIcon isPlaying={isPlaying} />
+              ) : isPlaying ? (
+                <Pause className="w-4 h-4" />
+              ) : (
+                <Play className="w-4 h-4 ml-0.5" />
+              )}
             </button>
             <button
               type="button"
@@ -502,11 +513,19 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               onTogglePlay();
             }}
             aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-            className={`tnhac-btn-play-press ${
-              isCompact ? 'w-9 h-9' : 'w-10 h-10'
-            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`}
+            className={
+              (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                ? `tnhac-btn-paw-press ${
+                    isCompact ? 'w-9 h-9' : 'w-10 h-10'
+                  } rounded-full border border-pink-300/90 bg-rose-50 shadow-[0_3px_10px_-2px_rgba(244,114,182,0.38)] flex items-center justify-center overflow-hidden p-0`
+                : `tnhac-btn-play-press ${
+                    isCompact ? 'w-9 h-9' : 'w-10 h-10'
+                  } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`
+            }
           >
-            {isPlaying ? (
+            {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+              <CatPawPlayIcon isPlaying={isPlaying} />
+            ) : isPlaying ? (
               <Pause className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
             ) : (
               <Play className={`${isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} ml-0.5`} />

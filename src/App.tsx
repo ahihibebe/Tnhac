@@ -45,6 +45,7 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
+import { CatPawPlayIcon } from './components/CatPawPlayButton';
 import { KnittedPlayerWidget, MiniPlayerWaveform } from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
 import { MarqueeText } from './components/MarqueeText';
@@ -162,6 +163,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   visualizerBarOpacity: 72,
   seekbarMarioStyle: 'pixel-mario',
   playlistScrollbarStyle: 'cute-cat',
+  playButtonStyle: 'cat-paw',
   glass3dEnabled: true,
   buttonSoundsEnabled: true,
 };
@@ -506,6 +508,10 @@ function loadSavedAppearance(): AppearanceSettings {
         parsed.playlistScrollbarStyle === 'mario'
           ? parsed.playlistScrollbarStyle
           : 'cute-cat',
+      playButtonStyle:
+        parsed.playButtonStyle === 'cat-paw' || parsed.playButtonStyle === 'classic'
+          ? parsed.playButtonStyle
+          : 'cat-paw',
       glass3dEnabled:
         typeof parsed.glass3dEnabled === 'boolean' ? parsed.glass3dEnabled : true,
       buttonSoundsEnabled:
@@ -4825,9 +4831,15 @@ export default function App() {
                       }}
                       aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
                       disabled={!currentTrack}
-                      className="tnhac-btn-play-press tnhac-landscape-play-btn w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1"
+                      className={
+                        (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                          ? 'tnhac-btn-paw-press tnhac-landscape-play-btn w-12 h-12 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full border border-pink-300/90 bg-rose-50 disabled:opacity-50 flex items-center justify-center shadow-[0_4px_14px_-3px_rgba(244,114,182,0.42)] mx-0.5 sm:mx-1 overflow-hidden p-0'
+                          : 'tnhac-btn-play-press tnhac-landscape-play-btn w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1'
+                      }
                     >
-                      {isPlaying ? (
+                      {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+                        <CatPawPlayIcon isPlaying={isPlaying} />
+                      ) : isPlaying ? (
                         <Pause className="w-5 h-5 sm:w-6 sm:h-6" />
                       ) : (
                         <Play className="w-5 h-5 sm:w-6 sm:h-6 ml-0.5" />
@@ -5088,9 +5100,15 @@ export default function App() {
                       togglePlayPause();
                     }}
                     aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-                    className="tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shadow-sm"
+                    className={
+                      (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                        ? 'tnhac-btn-paw-press w-10 h-10 shrink-0 aspect-square rounded-full border border-pink-300/90 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-2px_rgba(244,114,182,0.4)] overflow-hidden p-0'
+                        : 'tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shadow-sm'
+                    }
                   >
-                    {isPlaying ? (
+                    {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+                      <CatPawPlayIcon isPlaying={isPlaying} />
+                    ) : isPlaying ? (
                       <Pause className="w-4 h-4" />
                     ) : (
                       <Play className="w-4 h-4 ml-0.5" />

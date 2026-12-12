@@ -38,6 +38,10 @@ import {
 } from './KnittedPlayerWidget';
 import { SeekbarRunnerIcon, SEEKBAR_MARIO_OPTIONS } from './MarioSeekbar';
 import {
+  PLAY_BUTTON_OPTIONS,
+  PlayButtonStylePreviewIcon,
+} from './CatPawPlayButton';
+import {
   PLAYLIST_SCROLLBAR_OPTIONS,
   PlaylistScrollbarIcon,
 } from './PlaylistCuteScrollbar';
@@ -1340,6 +1344,40 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
                           {opt.label}
                         </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Play / Pause Button Style Picker */}
+              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Nút Play / Tạm dừng
+                </h3>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PLAY_BUTTON_OPTIONS.map((opt) => {
+                    const activeId = settings.playButtonStyle || 'cat-paw';
+                    const isSelected = activeId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tap');
+                          onChange({ ...settings, playButtonStyle: opt.id });
+                        }}
+                        className={`flex items-center justify-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                          isSelected
+                            ? opt.id === 'cat-paw'
+                              ? 'border-pink-500 bg-pink-50 text-pink-700 font-semibold'
+                              : 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <PlayButtonStylePreviewIcon styleId={opt.id} className="w-5 h-5 shrink-0" />
+                        <span className="truncate">{opt.label}</span>
                       </button>
                     );
                   })}

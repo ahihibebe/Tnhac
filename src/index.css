@@ -735,6 +735,76 @@ input[type="range"].ttpod-range::-moz-range-thumb {
     0 0 0 5px rgba(56, 189, 248, 0.36);
 }
 
+.tnhac-btn-paw-press {
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 190ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 180ms ease,
+    filter 160ms ease;
+}
+
+.tnhac-btn-paw-press:hover:not(:disabled) {
+  transform: scale(1.06);
+  box-shadow: 0 8px 20px -4px rgba(244, 114, 182, 0.45);
+}
+
+.tnhac-btn-paw-press:active:not(:disabled) {
+  transform: scale(0.9) translateY(1.5px);
+  box-shadow:
+    0 0 22px rgba(244, 114, 182, 0.62),
+    0 0 0 4px rgba(249, 168, 212, 0.42);
+}
+
+@keyframes tnhac-paw-toe-wave-left {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  10% {
+    transform: translateY(-2.1px) rotate(-12deg) scale(1.06);
+  }
+  22% {
+    transform: translateY(-0.8px) rotate(10deg) scale(1.03);
+  }
+  34% {
+    transform: translateY(-1.9px) rotate(-9deg) scale(1.05);
+  }
+  46%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes tnhac-paw-toe-wave-right {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  12% {
+    transform: translateY(-2.1px) rotate(12deg) scale(1.06);
+  }
+  24% {
+    transform: translateY(-0.8px) rotate(-10deg) scale(1.03);
+  }
+  36% {
+    transform: translateY(-1.9px) rotate(9deg) scale(1.05);
+  }
+  48%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
+.tnhac-paw-toe-idle {
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.tnhac-paw-toe-wave-left {
+  animation: tnhac-paw-toe-wave-left 2.8s ease-in-out infinite;
+}
+
+.tnhac-paw-toe-wave-right {
+  animation: tnhac-paw-toe-wave-right 2.8s ease-in-out infinite;
+}
+
 .tnhac-mini-info-press {
   -webkit-tap-highlight-color: transparent;
   transition:
@@ -1011,15 +1081,19 @@ tr.tnhac-list-row:focus-visible {
   .animate-tnhac-yarn-sway,
   .animate-tnhac-disc-oscillate,
   .animate-tnhac-mini-wave,
-  .animate-tnhac-heart-pop {
+  .animate-tnhac-heart-pop,
+  .tnhac-paw-toe-wave-left,
+  .tnhac-paw-toe-wave-right {
     animation: none;
     padding-left: 0;
   }
 
   .tnhac-btn-press,
   .tnhac-btn-play-press,
+  .tnhac-btn-paw-press,
   .tnhac-mini-info-press,
-  .tnhac-row-press {
+  .tnhac-row-press,
+  .tnhac-paw-toe-idle {
     transition: none;
   }
 }

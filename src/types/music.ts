@@ -83,6 +83,8 @@ export type PlaylistScrollbarStyle =
   | 'music-cloud'
   | 'mario';
 
+export type PlayButtonStyle = 'cat-paw' | 'classic';
+
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white
   whiteVeilOpacity: number; // 0 to 100 (% white overlay over wallpaper)
@@ -105,6 +107,7 @@ export interface AppearanceSettings {
   visualizerBarOpacity?: number;
   seekbarMarioStyle?: SeekbarMarioStyle;
   playlistScrollbarStyle?: PlaylistScrollbarStyle;
+  playButtonStyle?: PlayButtonStyle;
   glass3dEnabled?: boolean;
   buttonSoundsEnabled?: boolean;
 }
