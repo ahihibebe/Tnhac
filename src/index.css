@@ -931,19 +931,22 @@ tr.tnhac-list-row:focus-visible {
   .tnhac-landscape-main-offline {
     overflow-y: auto !important;
     overscroll-behavior-y: contain;
-    padding-top: 0.625rem !important;
-    padding-bottom: 1.5rem !important;
+    padding-top: 0.25rem !important;
+    padding-bottom: 1.25rem !important;
   }
 
   .tnhac-landscape-offline-header {
-    padding-top: 0.65rem !important;
-    padding-bottom: 0.6rem !important;
-    gap: 0.5rem !important;
+    padding-top: 0.4rem !important;
+    padding-bottom: 0.35rem !important;
+  }
+
+  .tnhac-landscape-offline-header > * + * {
+    margin-top: 0.35rem !important;
   }
 
   .tnhac-landscape-offline-search {
-    padding-top: 0.5rem !important;
-    padding-bottom: 0.5rem !important;
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
   }
 
   .tnhac-landscape-folder-strip {

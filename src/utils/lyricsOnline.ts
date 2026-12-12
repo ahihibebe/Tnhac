@@ -449,3 +449,203 @@ export async function deleteLrcFromTnhacStorage(track: Track): Promise<void> {
     }
   }
 }
+
+function encodeCompactMonoWav(audioBuffer: AudioBuffer, maxBytes = 9 * 1024 * 1024): Blob {
+  const durationSec = Math.max(0.5, audioBuffer.duration);
+  const maxSamples = Math.max(8000, Math.floor((maxBytes - 44) / 2));
+  const candidateRates = [8000, 6000, 4000];
+  let targetRate = 4000;
+  for (const rate of candidateRates) {
+    if (durationSec * rate <= maxSamples) {
+      targetRate = rate;
+      break;
+    }
+  }
+
+  const outLength = Math.min(maxSamples, Math.max(1, Math.floor(durationSec * targetRate)));
+  const srcRate = audioBuffer.sampleRate;
+  const srcLen = audioBuffer.length;
+  const numChannels = Math.max(1, Math.min(2, audioBuffer.numberOfChannels));
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = numChannels > 1 ? audioBuffer.getChannelData(1) : null;
+
+  const wavBuffer = new ArrayBuffer(44 + outLength * 2);
+  const view = new DataView(wavBuffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + outLength * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, outLength * 2, true);
+
+  const ratio = srcRate / targetRate;
+  for (let i = 0; i < outLength; i += 1) {
+    const startIdx = Math.min(srcLen - 1, Math.floor(i * ratio));
+    const endIdx = Math.min(srcLen, Math.max(startIdx + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    const count = endIdx - startIdx;
+    for (let s = startIdx; s < endIdx; s += 1) {
+      const sample = ch1 ? (ch0[s] + ch1[s]) * 0.5 : ch0[s];
+      sum += sample;
+    }
+    const avg = count > 0 ? sum / count : 0;
+    const clamped = Math.max(-1, Math.min(1, avg));
+    view.setInt16(44 + i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+  }
+
+  return new Blob([wavBuffer], { type: 'audio/wav' });
+}
+
+const GEMINI_DIRECT_AUDIO_MIME_RE =
+  /^audio\/(mpeg|mp3|wav|x-wav|wave|flac|x-flac|ogg|opus|mp4|m4a|x-m4a|aac|x-aac|webm)$/i;
+
+export interface AiLyricsAlignResult {
+  vocalStartSec: number;
+  timestamps: number[];
+}
+
+export async function alignLyricsWithAi(params: {
+  track: Track;
+  lines: string[];
+  duration?: number;
+  resolveAudioUrl?: (track: Track) => Promise<string>;
+  signal?: AbortSignal;
+}): Promise<AiLyricsAlignResult> {
+  const { track, lines, duration = 0, resolveAudioUrl, signal } = params;
+  if (lines.length === 0) {
+    throw new Error('Cần ít nhất 1 dòng lời để bắt nhịp.');
+  }
+
+  if (isCapacitorNative() && !getServerBaseUrl()) {
+    throw new Error(
+      'Cần kết nối máy chủ TNhac để dùng AI bắt nhịp tự động (hoặc nhấn phím Space / Gắn tay).'
+    );
+  }
+
+  const endpoint = resolveApiUrl('/api/lyrics/align');
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : track.duration || 0;
+
+  const parseAlignResponse = async (
+    res: Response
+  ): Promise<{ needsAudioUpload?: boolean; data?: AiLyricsAlignResult }> => {
+    const payload = (await res.json().catch(() => ({}))) as {
+      needsAudioUpload?: boolean;
+      vocalStartSec?: number;
+      timestamps?: number[];
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(payload.error || `Lỗi máy chủ AI bắt nhịp (HTTP ${res.status}).`);
+    }
+    if (payload.needsAudioUpload) {
+      return { needsAudioUpload: true };
+    }
+    if (!Array.isArray(payload.timestamps) || payload.timestamps.length === 0) {
+      throw new Error(payload.error || 'AI không trả về danh sách mốc thời gian hợp lệ.');
+    }
+    return {
+      data: {
+        vocalStartSec: Number(payload.vocalStartSec || payload.timestamps[0] || 0),
+        timestamps: payload.timestamps,
+      },
+    };
+  };
+
+  let shouldUploadAudio =
+    track.source === 'offline' ||
+    (typeof track.fileSize === 'number' && track.fileSize > 13 * 1024 * 1024);
+
+  if (!shouldUploadAudio) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        trackId: track.id,
+        title: track.title,
+        artist: track.artist,
+        duration: safeDuration,
+        lines,
+      }),
+    });
+    const parsed = await parseAlignResponse(res);
+    if (parsed.data) return parsed.data;
+    shouldUploadAudio = Boolean(parsed.needsAudioUpload);
+  }
+
+  if (!shouldUploadAudio) {
+    throw new Error('Không thể lấy dữ liệu âm thanh để AI bắt nhịp.');
+  }
+
+  const audioUrl = resolveAudioUrl
+    ? await resolveAudioUrl(track)
+    : track.localObjectUrl || track.remoteStreamUrl || '';
+  if (!audioUrl) {
+    throw new Error('Không tìm thấy luồng âm thanh của bài hát này để gửi AI.');
+  }
+
+  const audioRes = await fetch(audioUrl, { signal });
+  if (!audioRes.ok) {
+    throw new Error(`Không đọc được tệp âm thanh bài hát (HTTP ${audioRes.status}).`);
+  }
+  const rawBlob = await audioRes.blob();
+  if (rawBlob.size === 0) {
+    throw new Error('Tệp âm thanh rỗng, không thể bắt nhịp.');
+  }
+
+  let uploadBlob: Blob = rawBlob;
+  let uploadFileName = track.fileName || 'track.mp3';
+  const rawMime = (rawBlob.type || '').split(';')[0].trim().toLowerCase();
+
+  if (rawBlob.size > 7.5 * 1024 * 1024 || !GEMINI_DIRECT_AUDIO_MIME_RE.test(rawMime)) {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      throw new Error('Trình duyệt không hỗ trợ nén âm thanh WAV để gửi AI.');
+    }
+    const ctx = new AudioCtx();
+    try {
+      const arrayBuf = await rawBlob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuf);
+      uploadBlob = encodeCompactMonoWav(decoded, 9 * 1024 * 1024);
+      uploadFileName = 'track-compact.wav';
+    } finally {
+      ctx.close().catch(() => {});
+    }
+  }
+
+  const formData = new FormData();
+  formData.append('trackId', track.id);
+  formData.append('title', track.title);
+  formData.append('artist', track.artist);
+  formData.append('duration', String(safeDuration));
+  formData.append('lines', JSON.stringify(lines));
+  formData.append('audio', uploadBlob, uploadFileName);
+
+  const uploadRes = await fetch(endpoint, {
+    method: 'POST',
+    signal,
+    body: formData,
+  });
+  const uploadParsed = await parseAlignResponse(uploadRes);
+  if (!uploadParsed.data) {
+    throw new Error('AI không trả về dữ liệu căn nhịp sau khi phân tích âm thanh.');
+  }
+  return uploadParsed.data;
+}
+

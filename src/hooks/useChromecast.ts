@@ -216,7 +216,7 @@ export function useChromecast(opts?: { onTrackEnded?: () => void }) {
     };
   }, []);
 
-  // Automatically keep available Chromecast devices populated & synced in real time on native
+  // Keep passive native Chromecast status/route listeners without forcing startup discovery scans
   useEffect(() => {
     if (!isCapacitorNative() || !hasNativeOfflineScanner()) return;
     let disposed = false;
@@ -234,15 +234,6 @@ export function useChromecast(opts?: { onTrackEnded?: () => void }) {
       if (disposed) unsub();
       else removeDevicesListener = unsub;
     });
-
-    // Trigger an initial background warm-scan so devices appear immediately when Cast modal opens
-    void discoverNativeCastDevices(2200)
-      .then((found) => {
-        if (!disposed && Array.isArray(found) && found.length > 0) {
-          setDevices(found);
-        }
-      })
-      .catch(() => {});
 
     return () => {
       disposed = true;

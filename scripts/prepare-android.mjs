@@ -2342,7 +2342,7 @@ public class OfflineMusicPlugin extends Plugin {
                 mediaRouter.addCallback(
                         castSelector,
                         persistentCastCallback,
-                        MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY
+                        0
                 );
                 emitCastDevicesEvent();
             }
@@ -4099,7 +4099,7 @@ public class MusicPlaybackService extends Service {
                 isForeground = false;
             }
         }
-        return START_STICKY;
+        return keepAliveFlag ? START_STICKY : START_NOT_STICKY;
     }
 
     @Override

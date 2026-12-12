@@ -63,17 +63,123 @@ import {
   lookupOnlineCoverUrl,
   saveTrackCoverBuffer,
 } from './server/metadata.ts';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { attachSyncWebSocketServer, getActiveSyncRoomsSummary } from './server/syncRoom.ts';
 
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
 const ALLOWED_AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
+const MAX_INLINE_AUDIO_BYTES = 13 * 1024 * 1024; // ~17.3 MB base64 for Gemini inlineData
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB
 });
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiKey = '';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
+    cachedGeminiKey = apiKey;
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedGeminiClient;
+}
+
+function normalizeGeminiAudioMime(rawMime?: string, fileName?: string): string {
+  const m = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (m === 'audio/mp3' || m === 'audio/mpeg') return 'audio/mpeg';
+  if (m === 'audio/wav' || m === 'audio/x-wav' || m === 'audio/wave') return 'audio/wav';
+  if (m === 'audio/flac' || m === 'audio/x-flac') return 'audio/flac';
+  if (m === 'audio/ogg' || m === 'audio/opus') return 'audio/ogg';
+  if (m === 'audio/mp4' || m === 'audio/m4a' || m === 'audio/x-m4a') return 'audio/mp4';
+  if (m === 'audio/aac' || m === 'audio/x-aac') return 'audio/aac';
+  if (m === 'audio/webm') return 'audio/webm';
+  const fallback = fileName ? getMimeType(fileName) : 'audio/mpeg';
+  return fallback === 'application/octet-stream' ? 'audio/mpeg' : fallback;
+}
+
+function sanitizeAlignedTimestamps(
+  rawItems: Array<{ index?: unknown; timeSec?: unknown }>,
+  lineCount: number,
+  durationSec: number
+): number[] {
+  const maxDur =
+    Number.isFinite(durationSec) && durationSec > 4
+      ? Math.max(lineCount * 0.5, durationSec - 0.15)
+      : Math.max(lineCount * 4, 600);
+
+  const rawByIdx = new Array<number | null>(lineCount).fill(null);
+  for (const item of rawItems) {
+    const idx = Number(item?.index);
+    const t = Number(item?.timeSec);
+    if (
+      Number.isInteger(idx) &&
+      idx >= 0 &&
+      idx < lineCount &&
+      Number.isFinite(t) &&
+      t >= 0 &&
+      t <= maxDur + 2
+    ) {
+      rawByIdx[idx] = Math.min(maxDur, Math.max(0, Number(t.toFixed(2))));
+    }
+  }
+
+  // Fill any missing slots by linear interpolation between known neighbors
+  const filled = [...rawByIdx];
+  for (let i = 0; i < lineCount; i += 1) {
+    if (filled[i] !== null) continue;
+    let prevIdx = -1;
+    for (let p = i - 1; p >= 0; p -= 1) {
+      if (filled[p] !== null) {
+        prevIdx = p;
+        break;
+      }
+    }
+    let nextIdx = -1;
+    for (let n = i + 1; n < lineCount; n += 1) {
+      if (filled[n] !== null) {
+        nextIdx = n;
+        break;
+      }
+    }
+
+    if (prevIdx >= 0 && nextIdx > prevIdx) {
+      const prevT = filled[prevIdx] as number;
+      const nextT = filled[nextIdx] as number;
+      const ratio = (i - prevIdx) / (nextIdx - prevIdx);
+      filled[i] = Number((prevT + (nextT - prevT) * ratio).toFixed(2));
+    } else if (prevIdx >= 0) {
+      const prevT = filled[prevIdx] as number;
+      filled[i] = Math.min(maxDur, Number((prevT + (i - prevIdx) * 2.2).toFixed(2)));
+    } else if (nextIdx >= 0) {
+      const nextT = filled[nextIdx] as number;
+      filled[i] = Math.max(0, Number((nextT - (nextIdx - i) * 2.2).toFixed(2)));
+    } else {
+      filled[i] = Number((2 + i * 2.5).toFixed(2));
+    }
+  }
+
+  // Enforce strict monotonic ordering while clamping inside duration
+  const out = new Array<number>(lineCount);
+  for (let i = 0; i < lineCount; i += 1) {
+    const base = filled[i] ?? 0;
+    const minAllowed = i === 0 ? 0 : out[i - 1] + 0.25;
+    out[i] = Math.min(maxDur, Math.max(minAllowed, Number(base.toFixed(2))));
+  }
+  return out;
+}
 
 function sanitizeCoverUrl(url?: string): string | undefined {
   if (!url || typeof url !== 'string') return undefined;
@@ -724,6 +830,302 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Tìm lời bài hát trực tuyến thất bại.',
       });
     }
+  });
+
+  const alignAudioUpload = upload.single('audio');
+
+  app.post('/api/lyrics/align', (req: Request, res: Response) => {
+    alignAudioUpload(req, res, async (uploadErr: unknown) => {
+      if (uploadErr) {
+        res.status(400).json({
+          error:
+            uploadErr instanceof Error
+              ? uploadErr.message
+              : 'Dữ liệu âm thanh tải lên không hợp lệ.',
+        });
+        return;
+      }
+
+      try {
+        const ai = getGeminiClient();
+        if (!ai) {
+          res.status(503).json({
+            error: 'Chưa cấu hình GEMINI_API_KEY để sử dụng AI bắt nhịp lời bài hát.',
+          });
+          return;
+        }
+
+        const body = (req.body || {}) as Record<string, unknown>;
+        let lines: string[] = [];
+        if (Array.isArray(body.lines)) {
+          lines = body.lines
+            .map((line) => (typeof line === 'string' ? line.trim() : ''))
+            .filter(Boolean);
+        } else if (typeof body.lines === 'string') {
+          const rawLines = body.lines.trim();
+          if (rawLines.startsWith('[')) {
+            try {
+              const parsed = JSON.parse(rawLines) as unknown;
+              if (Array.isArray(parsed)) {
+                lines = parsed
+                  .map((line) => (typeof line === 'string' ? line.trim() : ''))
+                  .filter(Boolean);
+              }
+            } catch {
+              lines = rawLines
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+            }
+          } else {
+            lines = rawLines
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+          }
+        }
+
+        lines = lines.slice(0, 250);
+        if (lines.length === 0) {
+          res.status(400).json({ error: 'Cần ít nhất 1 dòng lời để bắt nhịp.' });
+          return;
+        }
+
+        const trackId = typeof body.trackId === 'string' ? body.trackId.trim() : '';
+        let title = typeof body.title === 'string' ? body.title.trim() : '';
+        let artist = typeof body.artist === 'string' ? body.artist.trim() : '';
+        let durationSec = Number(body.duration || 0);
+
+        let audioBuffer: Buffer | null = null;
+        let audioMime = 'audio/mpeg';
+
+        if (req.file?.buffer) {
+          if (req.file.size === 0 || req.file.size > MAX_INLINE_AUDIO_BYTES) {
+            res.status(413).json({
+              error: 'Tệp âm thanh vượt quá dung lượng tối đa để gửi AI căn nhịp.',
+            });
+            return;
+          }
+          audioBuffer = req.file.buffer;
+          audioMime = normalizeGeminiAudioMime(req.file.mimetype, req.file.originalname);
+        } else if (trackId) {
+          const tracks = loadTracks();
+          const track = tracks.find((t) => t.id === trackId);
+          if (!track || track.source === 'offline') {
+            res.json({ needsAudioUpload: true });
+            return;
+          }
+          if (!title) title = track.title;
+          if (!artist) artist = track.artist;
+          if (!Number.isFinite(durationSec) || durationSec <= 0) {
+            durationSec = track.duration || 0;
+          }
+
+          if (track.fileSize && track.fileSize > MAX_INLINE_AUDIO_BYTES) {
+            res.json({ needsAudioUpload: true });
+            return;
+          }
+
+          audioMime = normalizeGeminiAudioMime(undefined, track.fileName);
+
+          if (track.source === 'b2') {
+            const cachedPath = getCachedB2AudioPath(track.id, track.fileName, track.fileSize);
+            if (cachedPath && fs.existsSync(cachedPath)) {
+              const stat = fs.statSync(cachedPath);
+              if (stat.size > MAX_INLINE_AUDIO_BYTES) {
+                res.json({ needsAudioUpload: true });
+                return;
+              }
+              audioBuffer = fs.readFileSync(cachedPath);
+            } else {
+              const { creds } = getActiveB2Credentials();
+              if (!creds) {
+                res.status(503).json({
+                  error: 'Chưa cấu hình Backblaze B2 để đọc âm thanh bắt nhịp.',
+                });
+                return;
+              }
+              const b2Res = await downloadB2FileStream(creds, {
+                fileId: track.b2FileId,
+                fileName: track.fileName,
+              });
+              if (!b2Res.ok) {
+                const errText = await b2Res.text().catch(() => '');
+                const parsed = formatB2DownloadError(b2Res.status, errText);
+                res.status(b2Res.status >= 400 && b2Res.status < 600 ? b2Res.status : 502).json({
+                  error: parsed.message,
+                });
+                return;
+              }
+              const lenHeader = Number(b2Res.headers.get('content-length') || 0);
+              if (lenHeader > MAX_INLINE_AUDIO_BYTES) {
+                await b2Res.body?.cancel().catch(() => {});
+                res.json({ needsAudioUpload: true });
+                return;
+              }
+              if (b2Res.body) {
+                const reader = b2Res.body.getReader();
+                const chunks: Buffer[] = [];
+                let totalBytes = 0;
+                let overflowed = false;
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (value) {
+                    const chunk = Buffer.from(value);
+                    totalBytes += chunk.length;
+                    if (totalBytes > MAX_INLINE_AUDIO_BYTES) {
+                      overflowed = true;
+                      await reader.cancel().catch(() => {});
+                      break;
+                    }
+                    chunks.push(chunk);
+                  }
+                }
+                if (overflowed) {
+                  res.json({ needsAudioUpload: true });
+                  return;
+                }
+                audioBuffer = Buffer.concat(chunks);
+                if (audioBuffer.length > 0 && audioBuffer.length <= MAX_INLINE_AUDIO_BYTES) {
+                  try {
+                    saveCachedB2AudioBuffer(track.id, track.fileName, audioBuffer);
+                  } catch {
+                    // non-fatal disk cache write failure
+                  }
+                }
+              }
+            }
+          } else {
+            const localPath = resolveSafeLocalAudioPath(track.fileName);
+            if (!fs.existsSync(localPath)) {
+              res.status(404).json({ error: 'Không tìm thấy tệp âm thanh trên máy chủ.' });
+              return;
+            }
+            const stat = fs.statSync(localPath);
+            if (stat.size > MAX_INLINE_AUDIO_BYTES) {
+              res.json({ needsAudioUpload: true });
+              return;
+            }
+            audioBuffer = fs.readFileSync(localPath);
+          }
+        }
+
+        if (!audioBuffer || audioBuffer.length === 0) {
+          res.json({ needsAudioUpload: true });
+          return;
+        }
+
+        const numberedLyrics = lines.map((line, idx) => `${idx}: ${line}`).join('\n');
+        const metadataHint = [
+          title ? `Bài hát: ${title}` : '',
+          artist ? `Ca sĩ: ${artist}` : '',
+          Number.isFinite(durationSec) && durationSec > 1
+            ? `Tổng thời lượng chính xác của file âm thanh: ${durationSec.toFixed(2)} giây`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const promptText = [
+          'Hãy nghe thật kỹ toàn bộ file âm thanh đính kèm và căn chuẩn mốc thời gian (timeSec tính bằng giây, 2 chữ số thập phân) khi ca sĩ BẮT ĐẦU hát từng câu trong danh sách lời bài hát dưới đây.',
+          metadataHint,
+          'QUY TẮC BẮT BUỘC:',
+          '1. Tuyệt đối KHÔNG gắn mốc thời gian vào phần nhạc dạo đầu (intro), khoảng lặng hay đoạn giang tấu/solo nhạc cụ chưa có giọng hát.',
+          '2. Chỉ định timeSec là đúng giây đầu tiên mà giọng hát cất lên chữ đầu tiên của mỗi câu tương ứng.',
+          '3. Nếu giữa 2 câu có đoạn nhạc dạo giữa bài (interlude), mốc câu sau phải nhảy đúng sang lúc ca sĩ hát lại.',
+          '4. Trả về đầy đủ tất cả các index từ 0 đến ' + (lines.length - 1) + ' theo thứ tự tăng dần.',
+          '',
+          'DANH SÁCH LỜI BÀI HÁT:',
+          numberedLyrics,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const aiResponse = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: audioMime,
+                  data: audioBuffer.toString('base64'),
+                },
+              },
+              { text: promptText },
+            ],
+          },
+          config: {
+            systemInstruction:
+              'Bạn là chuyên gia căn nhịp LRC (audio-to-lyric forced alignment). Hãy nghe trực tiếp giọng hát trong bản nhạc và xác định chính xác từng giây bắt đầu mỗi câu hát, bỏ qua hoàn toàn nhạc dạo và nhạc nền không lời.',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                vocalStartSec: {
+                  type: Type.NUMBER,
+                  description: 'Giây đầu tiên giọng hát cất lên câu 0 sau phần nhạc dạo.',
+                },
+                timestamps: {
+                  type: Type.ARRAY,
+                  description: 'Danh sách mốc thời gian bắt đầu hát cho từng dòng lời.',
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      index: {
+                        type: Type.INTEGER,
+                        description: 'Chỉ số dòng lời (bắt đầu từ 0).',
+                      },
+                      timeSec: {
+                        type: Type.NUMBER,
+                        description: 'Thời điểm bắt đầu hát câu này tính bằng giây (vd: 18.45).',
+                      },
+                    },
+                    required: ['index', 'timeSec'],
+                  },
+                },
+              },
+              required: ['timestamps'],
+            },
+          },
+        });
+
+        const rawJson = (aiResponse.text ?? '').trim();
+        if (!rawJson) {
+          res.status(502).json({ error: 'AI không trả về dữ liệu căn nhịp hợp lệ.' });
+          return;
+        }
+
+        const parsed = JSON.parse(rawJson) as {
+          vocalStartSec?: unknown;
+          timestamps?: Array<{ index?: unknown; timeSec?: unknown }>;
+        };
+        if (!Array.isArray(parsed.timestamps) || parsed.timestamps.length === 0) {
+          res.status(502).json({ error: 'AI chưa xác định được mốc giọng hát cho bài này.' });
+          return;
+        }
+
+        const timestamps = sanitizeAlignedTimestamps(parsed.timestamps, lines.length, durationSec);
+        res.json({
+          ok: true,
+          vocalStartSec:
+            Number.isFinite(Number(parsed.vocalStartSec)) && Number(parsed.vocalStartSec) >= 0
+              ? Number(Number(parsed.vocalStartSec).toFixed(2))
+              : timestamps[0],
+          timestamps,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Lỗi AI bắt nhịp lời bài hát.';
+        const statusCandidate =
+          typeof (err as { status?: unknown })?.status === 'number'
+            ? (err as { status: number }).status
+            : 502;
+        const safeStatus =
+          statusCandidate >= 400 && statusCandidate < 600 ? statusCandidate : 502;
+        res.status(safeStatus).json({ error: msg });
+      }
+    });
   });
 
   // ---------------- DLNA / UPnP & Sync Discovery Routes ----------------

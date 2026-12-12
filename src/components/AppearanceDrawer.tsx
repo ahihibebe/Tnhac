@@ -37,6 +37,10 @@ import {
   type WidgetSizePreset,
 } from './KnittedPlayerWidget';
 import { SeekbarRunnerIcon, SEEKBAR_MARIO_OPTIONS } from './MarioSeekbar';
+import {
+  PLAYLIST_SCROLLBAR_OPTIONS,
+  PlaylistScrollbarIcon,
+} from './PlaylistCuteScrollbar';
 import { BUILTIN_DEFAULT_COVER, getDefaultCoverStyle } from './TrackCoverImage';
 import { playUiSound, setUiSoundsEnabled } from '../utils/uiSounds';
 
@@ -1299,6 +1303,40 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         }`}
                       >
                         <SeekbarRunnerIcon styleId={opt.id} size={20} />
+                        <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
+                          {opt.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Cute Playlist Scrollbar Style Picker */}
+              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Thanh cuộn danh sách bài hát
+                </h3>
+
+                <div className="grid grid-cols-5 gap-1">
+                  {PLAYLIST_SCROLLBAR_OPTIONS.map((opt) => {
+                    const activeId = settings.playlistScrollbarStyle || 'cute-cat';
+                    const isSelected = activeId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          playUiSound('tap');
+                          onChange({ ...settings, playlistScrollbarStyle: opt.id });
+                        }}
+                        className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-center transition-colors ${
+                          isSelected
+                            ? 'border-pink-500 bg-pink-50 text-pink-700 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <PlaylistScrollbarIcon styleId={opt.id} size={20} />
                         <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
                           {opt.label}
                         </span>

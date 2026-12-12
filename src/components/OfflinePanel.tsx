@@ -37,7 +37,14 @@ import {
 import { playUiSound } from '../utils/uiSounds';
 import { triggerListRowTapGlow } from '../utils/tapEffects';
 import { MarqueeText } from './MarqueeText';
+import { PlaylistCuteScrollbar } from './PlaylistCuteScrollbar';
 import { TrackCoverImage } from './TrackCoverImage';
+
+function extractBubbleLetter(title?: string): string {
+  if (!title) return '♪';
+  const match = title.trim().match(/[\p{L}\p{N}]/u);
+  return match ? match[0].toUpperCase() : '♪';
+}
 
 interface FormatOption {
   id: FormatFilter;
@@ -149,15 +156,32 @@ export const OfflinePanel = memo(function OfflinePanel({
     railHeight: 454,
   });
   const [isDraggingSuperman, setIsDraggingSuperman] = useState(false);
+  const [showScrollBubble, setShowScrollBubble] = useState(false);
+  const [edgeBonk, setEdgeBonk] = useState<'none' | 'top' | 'bottom'>('none');
   const isDraggingSupermanRef = useRef(false);
   const swingDegRef = useRef(0);
+  const squashScaleRef = useRef({ x: 1, y: 1 });
+  const scrollVelocityRef = useRef(0);
+  const prevRatioRef = useRef(0);
+  const lastEdgeBonkAtRef = useRef(0);
+  const lastDragThumbTopRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const swingResetTimerRef = useRef<number | null>(null);
+  const fastScrollBubbleTimerRef = useRef<number | null>(null);
+  const edgeBonkTimerRef = useRef<number | null>(null);
+  const squashResetTimerRef = useRef<number | null>(null);
+  const trailResetTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const railThumbElRef = useRef<HTMLDivElement | null>(null);
   const railRopeWrapElRef = useRef<HTMLDivElement | null>(null);
   const railSwingElRef = useRef<SVGSVGElement | null>(null);
-  const railBadgeTextElRef = useRef<HTMLDivElement | null>(null);
+  const railSquashElRef = useRef<HTMLDivElement | null>(null);
+  const railYarnSpinElRef = useRef<SVGGElement | null>(null);
+  const railCatTailElRef = useRef<SVGPathElement | null>(null);
+  const railTrailWrapElRef = useRef<HTMLDivElement | null>(null);
+  const railTrailElsRef = useRef<Array<HTMLDivElement | null>>([null, null, null]);
+  const railBubbleLetterElRef = useRef<HTMLSpanElement | null>(null);
+  const railBadgeTextElRef = useRef<HTMLSpanElement | null>(null);
   const supermanDragRef = useRef<{
     active: boolean;
     pointerId: number | null;
@@ -251,18 +275,31 @@ export const OfflinePanel = memo(function OfflinePanel({
 
   const ROPE_START_Y = 26;
   const MIN_ROPE_LEN = 6;
-  const THUMB_HEIGHT = 42;
+  const THUMB_HEIGHT = 44;
   const BOTTOM_PAD = 10;
   const TOP_THUMB_Y = ROPE_START_Y + MIN_ROPE_LEN;
 
   const visibleTracksLengthRef = useRef(visibleTracks.length);
   visibleTracksLengthRef.current = visibleTracks.length;
+  const filteredTracksRef = useRef(filteredOfflineTracks);
+  filteredTracksRef.current = filteredOfflineTracks;
   const filteredTracksLengthRef = useRef(filteredOfflineTracks.length);
   filteredTracksLengthRef.current = filteredOfflineTracks.length;
   const isDesktopRef = useRef(isDesktop);
   isDesktopRef.current = isDesktop;
   const marioStyleRef = useRef(appearance.seekbarMarioStyle || 'pixel-mario');
   marioStyleRef.current = appearance.seekbarMarioStyle || 'pixel-mario';
+  const scrollbarStyle = appearance.playlistScrollbarStyle || 'cute-cat';
+  const scrollbarStyleRef = useRef(scrollbarStyle);
+  scrollbarStyleRef.current = scrollbarStyle;
+
+  const fadeOutTrail = useCallback(() => {
+    for (const el of railTrailElsRef.current) {
+      if (el) {
+        el.style.opacity = '0';
+      }
+    }
+  }, []);
 
   const applyMarioRailDom = useCallback(() => {
     const scroller = listScrollRef.current;
@@ -304,16 +341,44 @@ export const OfflinePanel = memo(function OfflinePanel({
     if (railRopeWrapElRef.current) {
       railRopeWrapElRef.current.style.height = `${ropeHeight.toFixed(1)}px`;
     }
+    if (railSquashElRef.current) {
+      const { x, y } = squashScaleRef.current;
+      railSquashElRef.current.style.transform = `scale(${x.toFixed(3)}, ${y.toFixed(3)})`;
+    }
     if (railSwingElRef.current) {
-      const deg =
-        marioStyleRef.current === 'star-mario' ? swingDegRef.current * 0.7 : swingDegRef.current;
-      const scale = isDraggingSupermanRef.current
-        ? marioStyleRef.current === 'star-mario'
-          ? 1.1
-          : 1.07
-        : 1;
+      const isStar =
+        scrollbarStyleRef.current === 'mario' && marioStyleRef.current === 'star-mario';
+      const deg = isStar ? swingDegRef.current * 0.7 : swingDegRef.current;
+      const scale = isDraggingSupermanRef.current ? (isStar ? 1.1 : 1.07) : 1;
       railSwingElRef.current.style.transform = `rotate(${deg.toFixed(1)}deg) scale(${scale})`;
     }
+    if (railCatTailElRef.current) {
+      const tailDeg = -swingDegRef.current * 1.45;
+      railCatTailElRef.current.style.transform = `rotate(${tailDeg.toFixed(1)}deg)`;
+    }
+    if (railYarnSpinElRef.current) {
+      const spinDeg = scrollTop * 1.65;
+      railYarnSpinElRef.current.style.transform = `rotate(${spinDeg.toFixed(1)}deg)`;
+    }
+
+    const vel = scrollVelocityRef.current;
+    if (Math.abs(vel) > 1.2 && nextCanScroll) {
+      const dir = vel >= 0 ? 1 : -1;
+      const speedNorm = Math.min(1, Math.abs(vel) / 28);
+      railTrailElsRef.current.forEach((el, idx) => {
+        if (!el) return;
+        const offsetY = thumbTop + THUMB_HEIGHT * 0.5 - 12 - dir * (16 + idx * 13);
+        const offsetX = idx === 1 ? -4 : idx === 2 ? 2 : -1;
+        const opacity = Math.max(0, Math.min(0.85, speedNorm * (1 - idx * 0.27)));
+        const scale = 1 - idx * 0.14;
+        const rot = dir * (idx % 2 === 0 ? -10 : 10);
+        el.style.transform = `translate3d(${offsetX}px, ${offsetY.toFixed(1)}px, 0) scale(${scale}) rotate(${rot}deg)`;
+        el.style.opacity = opacity.toFixed(2);
+      });
+    }
+
+    prevRatioRef.current = ratio;
+
     const visLen = visibleTracksLengthRef.current;
     const approxRow =
       visLen > 0 ? Math.min(visLen, Math.max(1, Math.round(ratio * (visLen - 1)) + 1)) : 0;
@@ -322,6 +387,10 @@ export const OfflinePanel = memo(function OfflinePanel({
     }
     if (railBadgeTextElRef.current && filteredTracksLengthRef.current > 0) {
       railBadgeTextElRef.current.textContent = `${approxRow}/${filteredTracksLengthRef.current}`;
+    }
+    if (railBubbleLetterElRef.current && approxRow > 0) {
+      const trackAtPos = filteredTracksRef.current[approxRow - 1];
+      railBubbleLetterElRef.current.textContent = extractBubbleLetter(trackAtPos?.title);
     }
   }, [TOP_THUMB_Y]);
 
@@ -332,6 +401,85 @@ export const OfflinePanel = memo(function OfflinePanel({
       applyMarioRailDom();
     });
   }, [applyMarioRailDom]);
+
+  const triggerEdgeBonk = useCallback(
+    (side: 'top' | 'bottom') => {
+      const now = performance.now();
+      if (now - lastEdgeBonkAtRef.current < 320) return;
+      lastEdgeBonkAtRef.current = now;
+      setEdgeBonk(side);
+      squashScaleRef.current = { x: 1.18, y: 0.82 };
+      if (edgeBonkTimerRef.current !== null) {
+        window.clearTimeout(edgeBonkTimerRef.current);
+      }
+      edgeBonkTimerRef.current = window.setTimeout(() => {
+        setEdgeBonk('none');
+      }, 280);
+      if (squashResetTimerRef.current !== null) {
+        window.clearTimeout(squashResetTimerRef.current);
+      }
+      squashResetTimerRef.current = window.setTimeout(() => {
+        squashScaleRef.current = { x: 1, y: 1 };
+        scheduleMarioRailSync();
+      }, 170);
+      scheduleMarioRailSync();
+    },
+    [scheduleMarioRailSync]
+  );
+
+  const applyMotionFeedback = useCallback(
+    (velocityPx: number, showBubbleOnFast: boolean) => {
+      const absVel = Math.abs(velocityPx);
+      if (absVel <= 0.4) return;
+      scrollVelocityRef.current = velocityPx;
+      swingDegRef.current = Math.max(-14, Math.min(14, -velocityPx * 0.55));
+      const speedNorm = Math.min(1, absVel / 34);
+      squashScaleRef.current = {
+        x: 1 - speedNorm * 0.1,
+        y: 1 + speedNorm * 0.18,
+      };
+
+      if (showBubbleOnFast && absVel > 6.5) {
+        setShowScrollBubble(true);
+        if (fastScrollBubbleTimerRef.current !== null) {
+          window.clearTimeout(fastScrollBubbleTimerRef.current);
+        }
+        fastScrollBubbleTimerRef.current = window.setTimeout(() => {
+          setShowScrollBubble(false);
+        }, 720);
+      }
+
+      if (swingResetTimerRef.current !== null) {
+        window.clearTimeout(swingResetTimerRef.current);
+      }
+      swingResetTimerRef.current = window.setTimeout(() => {
+        swingDegRef.current = 0;
+        scrollVelocityRef.current = 0;
+        scheduleMarioRailSync();
+      }, 140);
+
+      if (squashResetTimerRef.current !== null) {
+        window.clearTimeout(squashResetTimerRef.current);
+      }
+      squashResetTimerRef.current = window.setTimeout(() => {
+        squashScaleRef.current = { x: 1.05, y: 0.95 };
+        scheduleMarioRailSync();
+        squashResetTimerRef.current = window.setTimeout(() => {
+          squashScaleRef.current = { x: 1, y: 1 };
+          scheduleMarioRailSync();
+        }, 90);
+      }, 115);
+
+      if (trailResetTimerRef.current !== null) {
+        window.clearTimeout(trailResetTimerRef.current);
+      }
+      trailResetTimerRef.current = window.setTimeout(() => {
+        scrollVelocityRef.current = 0;
+        fadeOutTrail();
+      }, 160);
+    },
+    [fadeOutTrail, scheduleMarioRailSync]
+  );
 
   useEffect(() => {
     if (!isPanelActive || offlineSubTab !== 'list') return;
@@ -349,6 +497,8 @@ export const OfflinePanel = memo(function OfflinePanel({
     isDesktop,
     filteredOfflineTracks.length,
     offlineSubTab,
+    scrollbarStyle,
+    appearance.seekbarMarioStyle,
   ]);
 
   useEffect(() => {
@@ -374,6 +524,18 @@ export const OfflinePanel = memo(function OfflinePanel({
       if (swingResetTimerRef.current !== null) {
         window.clearTimeout(swingResetTimerRef.current);
       }
+      if (fastScrollBubbleTimerRef.current !== null) {
+        window.clearTimeout(fastScrollBubbleTimerRef.current);
+      }
+      if (edgeBonkTimerRef.current !== null) {
+        window.clearTimeout(edgeBonkTimerRef.current);
+      }
+      if (squashResetTimerRef.current !== null) {
+        window.clearTimeout(squashResetTimerRef.current);
+      }
+      if (trailResetTimerRef.current !== null) {
+        window.clearTimeout(trailResetTimerRef.current);
+      }
       if (scrollRafRef.current !== null) {
         window.cancelAnimationFrame(scrollRafRef.current);
       }
@@ -394,18 +556,21 @@ export const OfflinePanel = memo(function OfflinePanel({
   const handleListScroll = () => {
     const scroller = listScrollRef.current;
     if (!scroller) return;
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const delta = scroller.scrollTop - lastScrollTopRef.current;
     lastScrollTopRef.current = scroller.scrollTop;
 
     if (Math.abs(delta) > 0.5) {
-      swingDegRef.current = Math.max(-14, Math.min(14, -delta * 0.55));
-      if (swingResetTimerRef.current !== null) {
-        window.clearTimeout(swingResetTimerRef.current);
+      applyMotionFeedback(delta * 0.45, true);
+    }
+
+    if (maxScroll > 12) {
+      const nextRatio = scroller.scrollTop / maxScroll;
+      if (prevRatioRef.current > 0.008 && nextRatio <= 0.002 && delta < -1.5) {
+        triggerEdgeBonk('top');
+      } else if (prevRatioRef.current < 0.992 && nextRatio >= 0.998 && delta > 1.5) {
+        triggerEdgeBonk('bottom');
       }
-      swingResetTimerRef.current = window.setTimeout(() => {
-        swingDegRef.current = 0;
-        scheduleMarioRailSync();
-      }, 140);
     }
 
     if (isDesktop && hasMore && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 160) {
@@ -529,6 +694,20 @@ export const OfflinePanel = memo(function OfflinePanel({
     const rect = rail.getBoundingClientRect();
     const targetThumbTop = clientY - rect.top - grabOffsetPx;
     const ratio = Math.max(0, Math.min(1, (targetThumbTop - TOP_THUMB_Y) / travelPx));
+
+    const prevThumb = lastDragThumbTopRef.current;
+    const dragDelta = prevThumb === null ? 0 : targetThumbTop - prevThumb;
+    lastDragThumbTopRef.current = targetThumbTop;
+    if (Math.abs(dragDelta) > 0.5) {
+      applyMotionFeedback(dragDelta * 1.4, false);
+    }
+
+    if (prevRatioRef.current > 0.008 && ratio <= 0.001 && dragDelta < -0.5) {
+      triggerEdgeBonk('top');
+    } else if (prevRatioRef.current < 0.992 && ratio >= 0.999 && dragDelta > 0.5) {
+      triggerEdgeBonk('bottom');
+    }
+
     scroller.scrollTop = ratio * maxScroll;
     if (hasMore && ratio > 0.72) {
       showMore();
@@ -555,6 +734,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       pointerId: e.pointerId,
       grabOffsetPx,
     };
+    lastDragThumbTopRef.current = thumbTop;
     isDraggingSupermanRef.current = true;
     setIsDraggingSuperman(true);
     try {
@@ -577,8 +757,12 @@ export const OfflinePanel = memo(function OfflinePanel({
     if (!drag.active || drag.pointerId !== e.pointerId) return;
     supermanDragRef.current.active = false;
     supermanDragRef.current.pointerId = null;
+    lastDragThumbTopRef.current = null;
     isDraggingSupermanRef.current = false;
     swingDegRef.current = 0;
+    scrollVelocityRef.current = 0;
+    squashScaleRef.current = { x: 1, y: 1 };
+    fadeOutTrail();
     setIsDraggingSuperman(false);
     applyMarioRailDom();
     try {
@@ -693,7 +877,7 @@ export const OfflinePanel = memo(function OfflinePanel({
   ) => {
     if (items.length === 0) {
       return (
-        <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-3">
+        <div className="min-h-[180px] h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
           <ListMusic className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm text-slate-600">
             {offlineTracks.length === 0
@@ -826,8 +1010,8 @@ export const OfflinePanel = memo(function OfflinePanel({
             }
           >
             <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 z-10 tnhac-glass-3d-sub">
-                <tr className="border-b border-white/50 text-xs font-semibold text-slate-600">
+              <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-md border-b border-slate-200/80">
+                <tr className="text-xs font-semibold text-slate-600">
                   <th className="py-2.5 pl-2.5 pr-1.5 w-8">#</th>
                   <th className="py-2.5 pl-1.5 pr-3">Bài hát</th>
                   <th className="py-2.5 px-3">Ca sĩ</th>
@@ -932,387 +1116,34 @@ export const OfflinePanel = memo(function OfflinePanel({
         )}
 
         {showMarioRail && (
-          <div
-            ref={railRef}
-            data-no-tab-swipe="true"
-            role="scrollbar"
-            aria-label="Thanh cuộn danh sách nhạc Mario đu cột cờ"
-            aria-orientation="vertical"
-            aria-valuemin={0}
-            aria-valuemax={Math.max(1, filteredOfflineTracks.length)}
-            aria-valuenow={1}
+          <PlaylistCuteScrollbar
+            styleId={scrollbarStyle}
+            marioStyle={appearance.seekbarMarioStyle || 'pixel-mario'}
+            canScroll={canScroll}
+            isDragging={isDraggingSuperman}
+            showBubble={showScrollBubble}
+            edgeBonk={edgeBonk}
+            totalCount={filteredOfflineTracks.length}
+            ropeStartY={ROPE_START_Y}
+            minRopeLen={MIN_ROPE_LEN}
+            thumbHeight={THUMB_HEIGHT}
+            topThumbY={TOP_THUMB_Y}
+            railRef={railRef}
+            railThumbElRef={railThumbElRef}
+            railRopeWrapElRef={railRopeWrapElRef}
+            railSwingElRef={railSwingElRef}
+            railSquashElRef={railSquashElRef}
+            railYarnSpinElRef={railYarnSpinElRef}
+            railCatTailElRef={railCatTailElRef}
+            railTrailWrapElRef={railTrailWrapElRef}
+            railTrailElsRef={railTrailElsRef}
+            railBubbleLetterElRef={railBubbleLetterElRef}
+            railBadgeTextElRef={railBadgeTextElRef}
             onPointerDown={handleSupermanRailPointerDown}
             onPointerMove={handleSupermanRailPointerMove}
             onPointerUp={handleSupermanRailPointerEnd}
             onPointerCancel={handleSupermanRailPointerEnd}
-            className={`absolute top-0 right-0 bottom-0 z-20 w-8 select-none touch-none ${
-              canScroll ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
-            }`}
-          >
-            {/* Full Flagpole Shaft along right edge (x=21px) */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute left-[20px] top-[24px] bottom-2.5 w-[3px] rounded-full bg-gradient-to-r from-slate-300 via-white to-slate-400 border-x border-slate-400/50"
-            />
-
-            {/* Flagpole Base Pedestal */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute left-[15px] bottom-1 w-[13px] h-[6px] rounded-[2px] bg-amber-600 border border-amber-900 shadow-2xs"
-            />
-
-            {/* Top Mario Flagpole Finial Ball & Pennant Flag */}
-            <svg
-              aria-hidden="true"
-              width="32"
-              height="26"
-              viewBox="0 0 32 26"
-              fill="none"
-              className="pointer-events-none absolute top-0.5 right-0 drop-shadow-[0_1px_1px_rgba(15,23,42,0.18)]"
-            >
-              <rect
-                x="20"
-                y="7.5"
-                width="3"
-                height="18.5"
-                rx="1"
-                fill="#CBD5E1"
-                stroke="#64748B"
-                strokeWidth="0.6"
-              />
-              <path
-                d={
-                  isDraggingSuperman
-                    ? 'M20 8.5L4.5 12.6L20 18.5Z'
-                    : 'M20 8.5L5.5 13.5L20 18.8Z'
-                }
-                fill={isDraggingSuperman ? '#16A34A' : '#22C55E'}
-                stroke="#15803D"
-                strokeWidth="1"
-                strokeLinejoin="round"
-              />
-              <circle cx="14.5" cy="13.6" r="1.8" fill="#FEF08A" />
-              <circle
-                cx="21.5"
-                cy="5"
-                r="3.4"
-                fill="#FACC15"
-                stroke="#B45309"
-                strokeWidth="1"
-              />
-              <circle cx="20.4" cy="3.9" r="1" fill="#FEF9C3" />
-            </svg>
-
-            {/* Dynamic Active Cord Highlight from Flagpole Top to Mario's Hand */}
-            <div
-              ref={railRopeWrapElRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-[18.5px] overflow-hidden"
-              style={{
-                top: `${ROPE_START_Y}px`,
-                width: '6px',
-                height: `${MIN_ROPE_LEN + 3}px`,
-              }}
-            >
-              <svg width="6" height="100%" className="block">
-                <line
-                  x1="3"
-                  y1="0"
-                  x2="3"
-                  y2="100%"
-                  stroke={isDraggingSuperman ? '#0284c7' : '#38bdf8'}
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                />
-                <line
-                  x1="3"
-                  y1="1"
-                  x2="3"
-                  y2="100%"
-                  stroke="#ffffff"
-                  strokeOpacity="0.7"
-                  strokeWidth="1"
-                  strokeDasharray="2.5 3"
-                />
-              </svg>
-            </div>
-
-            {/* Draggable Mario Climber Hanging & Sliding on the Flagpole */}
-            <div
-              ref={railThumbElRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 right-0 will-change-transform"
-              style={{
-                transform: `translate3d(0, ${TOP_THUMB_Y}px, 0)`,
-                width: '32px',
-                height: `${THUMB_HEIGHT}px`,
-              }}
-            >
-              {isDraggingSuperman && filteredOfflineTracks.length > 0 && (
-                <div
-                  ref={railBadgeTextElRef}
-                  className="absolute right-full mr-1.5 top-2 rounded-lg border border-sky-200 bg-white/95 px-2 py-0.5 text-[11px] font-mono font-bold text-sky-700 shadow-sm whitespace-nowrap tabular-nums"
-                >
-                  1/{filteredOfflineTracks.length}
-                </div>
-              )}
-
-              {(() => {
-                const marioStyle = appearance.seekbarMarioStyle || 'pixel-mario';
-                if (marioStyle === 'star-mario') {
-                  return (
-                    <svg
-                      ref={railSwingElRef}
-                      width="32"
-                      height="42"
-                      viewBox="0 0 32 42"
-                      fill="none"
-                      style={{
-                        transformOrigin: '21px 16px',
-                        transform: `rotate(0deg) scale(${isDraggingSuperman ? 1.1 : 1})`,
-                      }}
-                      className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(202,138,4,0.35)]"
-                    >
-                      <path
-                        d="M21 6.5L24.1 13L31 14L25.9 18.9L27.2 25.8L21 22.5L14.8 25.8L16.1 18.9L11 14L17.9 13L21 6.5Z"
-                        fill="#FACC15"
-                        stroke="#B45309"
-                        strokeWidth="1.5"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M21 8.8L22.9 12.8L27.1 13.4L24.1 16.3L24.8 20.5L21 18.5"
-                        fill="#FEF08A"
-                        opacity="0.65"
-                      />
-                      <rect x="18.3" y="15.1" width="1.6" height="3.2" rx="0.8" fill="#0F172A" />
-                      <rect x="22.1" y="15.1" width="1.6" height="3.2" rx="0.8" fill="#0F172A" />
-                      <circle cx="18.8" cy="15.8" r="0.5" fill="#FFFFFF" />
-                      <circle cx="22.6" cy="15.8" r="0.5" fill="#FFFFFF" />
-                    </svg>
-                  );
-                }
-
-                const pal =
-                  marioStyle === 'fire-mario'
-                    ? {
-                        cap: '#FFFFFF',
-                        capShade: '#E2E8F0',
-                        badge: '#DC2626',
-                        shirt: '#F8FAFC',
-                        overalls: '#DC2626',
-                        overallsDark: '#991B1B',
-                        button: '#FACC15',
-                        shoe: '#92400E',
-                      }
-                    : marioStyle === 'ice-mario'
-                      ? {
-                          cap: '#38BDF8',
-                          capShade: '#0284C7',
-                          badge: '#0284C7',
-                          shirt: '#E0F2FE',
-                          overalls: '#0284C7',
-                          overallsDark: '#0369A1',
-                          button: '#FFFFFF',
-                          shoe: '#1E3A8A',
-                        }
-                      : marioStyle === 'luigi'
-                        ? {
-                            cap: '#16A34A',
-                            capShade: '#15803D',
-                            badge: '#16A34A',
-                            shirt: '#22C55E',
-                            overalls: '#1D4ED8',
-                            overallsDark: '#1E3A8A',
-                            button: '#FACC15',
-                            shoe: '#78350F',
-                          }
-                        : {
-                            cap: '#EF4444',
-                            capShade: '#B91C1C',
-                            badge: '#EF4444',
-                            shirt: '#EF4444',
-                            overalls: '#2563EB',
-                            overallsDark: '#1E40AF',
-                            button: '#FACC15',
-                            shoe: '#78350F',
-                          };
-
-                return (
-                  <svg
-                    ref={railSwingElRef}
-                    width="32"
-                    height="42"
-                    viewBox="0 0 32 42"
-                    fill="none"
-                    style={{
-                      transformOrigin: '21px 5px',
-                      transform: `rotate(0deg) scale(${isDraggingSuperman ? 1.07 : 1})`,
-                    }}
-                    className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(15,23,42,0.24)]"
-                  >
-                    <path
-                      d="M16.5 16.5L21 6.5"
-                      stroke={pal.shirt}
-                      strokeWidth="3.2"
-                      strokeLinecap="round"
-                    />
-                    <path
-                      d="M16.5 16.5L21 6.5"
-                      stroke="#0F172A"
-                      strokeOpacity="0.22"
-                      strokeWidth="3.2"
-                      strokeLinecap="round"
-                    />
-                    <circle
-                      cx="21.2"
-                      cy="5.8"
-                      r="2.35"
-                      fill="#FFFFFF"
-                      stroke="#475569"
-                      strokeWidth="0.85"
-                    />
-                    <path
-                      d="M16 25.5L20 28.5L17.6 33"
-                      stroke={pal.overallsDark}
-                      strokeWidth="3.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <rect
-                      x="15.8"
-                      y="32"
-                      width="4.2"
-                      height="2.4"
-                      rx="1.1"
-                      fill={pal.shoe}
-                      stroke="#0F172A"
-                      strokeWidth="0.65"
-                    />
-                    <path
-                      d="M12.6 25.5L11.5 31.8L12.6 36"
-                      stroke={pal.overalls}
-                      strokeWidth="3.3"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <rect
-                      x="11"
-                      y="35"
-                      width="4.5"
-                      height="2.5"
-                      rx="1.2"
-                      fill={pal.shoe}
-                      stroke="#0F172A"
-                      strokeWidth="0.65"
-                    />
-                    <rect
-                      x="10.2"
-                      y="15.2"
-                      width="8.4"
-                      height="5.4"
-                      rx="1.8"
-                      fill={pal.shirt}
-                      stroke="#0F172A"
-                      strokeWidth="0.7"
-                    />
-                    <rect
-                      x="10.6"
-                      y="17.2"
-                      width="7.8"
-                      height="8.6"
-                      rx="1.6"
-                      fill={pal.overalls}
-                      stroke="#0F172A"
-                      strokeWidth="0.7"
-                    />
-                    <rect x="11.6" y="15.3" width="1.6" height="3" fill={pal.overalls} />
-                    <rect x="15.6" y="15.3" width="1.6" height="3" fill={pal.overalls} />
-                    <circle cx="12.4" cy="19.2" r="0.9" fill={pal.button} />
-                    <circle cx="16.4" cy="19.2" r="0.9" fill={pal.button} />
-                    <path
-                      d="M15.4 18.6L20.4 20.5"
-                      stroke={pal.shirt}
-                      strokeWidth="3"
-                      strokeLinecap="round"
-                    />
-                    <circle
-                      cx="20.8"
-                      cy="20.6"
-                      r="2.15"
-                      fill="#FFFFFF"
-                      stroke="#475569"
-                      strokeWidth="0.8"
-                    />
-                    <rect
-                      x="9.8"
-                      y="10.2"
-                      width="9"
-                      height="5.4"
-                      rx="2"
-                      fill="#FDBA74"
-                      stroke="#0F172A"
-                      strokeWidth="0.7"
-                    />
-                    <rect x="9.1" y="10.3" width="2.2" height="3.2" rx="0.8" fill="#78350F" />
-                    <rect
-                      x="17.8"
-                      y="11.8"
-                      width="2.6"
-                      height="2.2"
-                      rx="1.1"
-                      fill="#FB923C"
-                      stroke="#0F172A"
-                      strokeWidth="0.6"
-                    />
-                    <rect x="15.7" y="10.9" width="1.35" height="2" rx="0.65" fill="#0F172A" />
-                    <rect x="14.5" y="13.6" width="4.4" height="1.35" rx="0.65" fill="#451A03" />
-                    <path
-                      d="M8.8 9.8C8.8 6.4 11.4 4.6 14.6 4.6C17.8 4.6 19.8 6.5 19.8 9.8H8.8Z"
-                      fill={pal.cap}
-                      stroke="#0F172A"
-                      strokeWidth="0.7"
-                    />
-                    <rect
-                      x="13.8"
-                      y="8.4"
-                      width="7.4"
-                      height="2"
-                      rx="1"
-                      fill={pal.capShade}
-                      stroke="#0F172A"
-                      strokeWidth="0.65"
-                    />
-                    <circle
-                      cx="14.7"
-                      cy="7"
-                      r="1.75"
-                      fill="#FFFFFF"
-                      stroke={pal.capShade}
-                      strokeWidth="0.4"
-                    />
-                    {marioStyle === 'luigi' ? (
-                      <path
-                        d="M14.2 6.2V7.8H15.4"
-                        stroke={pal.badge}
-                        strokeWidth="0.85"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    ) : (
-                      <path
-                        d="M13.8 7.7V6.4L14.7 7.2L15.6 6.4V7.7"
-                        stroke={pal.badge}
-                        strokeWidth="0.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    )}
-                  </svg>
-                );
-              })()}
-            </div>
-          </div>
+          />
         )}
       </div>
     );
@@ -1329,7 +1160,7 @@ export const OfflinePanel = memo(function OfflinePanel({
       }
     >
       {/* Fixed Top Header: Title + Actions + Single-Row Tabs */}
-      <div className="tnhac-landscape-offline-header shrink-0 px-3.5 sm:px-6 pt-3 pb-2.5 sm:py-4 border-b border-white/50 space-y-2.5">
+      <div className="tnhac-landscape-offline-header shrink-0 px-3.5 sm:px-6 pt-2 pb-1.5 sm:pt-2.5 sm:pb-2 border-b border-white/50 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">Danh sách nhạc</h1>
 
@@ -1506,12 +1337,12 @@ export const OfflinePanel = memo(function OfflinePanel({
             className={
               useWholePageScroll
                 ? offlineSubTab === 'list' || isTabSwipingX || tabSwipeOffsetX !== 0
-                  ? 'w-full shrink-0 flex flex-col'
+                  ? 'w-full shrink-0 flex flex-col min-h-[180px]'
                   : 'w-full shrink-0 h-0 overflow-hidden pointer-events-none'
                 : 'w-full shrink-0 h-full min-h-0 flex flex-col'
             }
           >
-            <div className="tnhac-landscape-offline-search relative z-30 shrink-0 px-3.5 sm:px-6 py-2.5 border-b border-white/45 flex items-center gap-2">
+            <div className="tnhac-landscape-offline-search relative z-30 shrink-0 px-3.5 sm:px-6 pt-1.5 pb-2 border-b border-white/45 bg-white/55 backdrop-blur-sm flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1519,7 +1350,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                   value={searchQuery}
                   onChange={(e) => onSearchQueryChange(e.target.value)}
                   placeholder="Tìm bài hát theo tên, ca sĩ..."
-                  className="w-full pl-9 pr-3 py-1.5 sm:py-2 text-sm rounded-xl tnhac-glass-3d-sub text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600"
+                  className="w-full pl-9 pr-3 py-1.5 sm:py-2 text-sm rounded-xl tnhac-glass-3d-sub bg-white/85 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600"
                 />
               </div>
 
@@ -1533,7 +1364,11 @@ export const OfflinePanel = memo(function OfflinePanel({
                     playUiSound('tap');
                     setSortMenuOpen((prev) => !prev);
                   }}
-                  className="tnhac-btn-press inline-flex items-center gap-1 rounded-xl tnhac-glass-3d-sub px-2.5 py-1.5 sm:py-2 text-xs font-semibold text-slate-800 hover:text-sky-700 whitespace-nowrap"
+                  className={`tnhac-btn-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 sm:py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+                    sortMenuOpen
+                      ? 'border border-sky-500 bg-sky-50/95 text-sky-700 shadow-xs'
+                      : 'tnhac-glass-3d-sub bg-white/85 text-slate-800 hover:text-sky-700'
+                  }`}
                 >
                   <ArrowUpDown className="w-3.5 h-3.5 text-sky-700 shrink-0" />
                   <span>
@@ -1545,7 +1380,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                   </span>
                   <ChevronDown
                     className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-150 ${
-                      sortMenuOpen ? 'rotate-180' : ''
+                      sortMenuOpen ? 'rotate-180 text-sky-600' : ''
                     }`}
                   />
                 </button>
@@ -1554,7 +1389,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                   <div
                     role="menu"
                     aria-label="Tùy chọn sắp xếp"
-                    className="absolute right-0 top-full mt-1.5 z-40 w-40 rounded-xl tnhac-glass-3d-panel p-1 shadow-lg border border-white/80"
+                    className="absolute right-0 top-full mt-1.5 z-50 w-40 rounded-xl tnhac-glass-3d-modal bg-white/[0.98] backdrop-blur-md p-1 shadow-xl border border-slate-200/90"
                   >
                     {(
                       [
@@ -1577,8 +1412,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                           }}
                           className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-left transition-colors ${
                             active
-                              ? 'bg-sky-50/95 text-sky-700 font-semibold'
-                              : 'text-slate-700 hover:bg-white/60 hover:text-slate-950'
+                              ? 'bg-sky-50 text-sky-700 font-semibold'
+                              : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-950'
                           }`}
                         >
                           <span className="truncate">{opt.label}</span>
@@ -1602,9 +1437,9 @@ export const OfflinePanel = memo(function OfflinePanel({
             className={
               useWholePageScroll
                 ? offlineSubTab === 'stats' || isTabSwipingX || tabSwipeOffsetX !== 0
-                  ? 'w-full shrink-0 px-3.5 sm:px-6 py-4 space-y-4'
+                  ? 'w-full shrink-0 px-3.5 sm:px-6 pt-2.5 pb-4 space-y-4'
                   : 'w-full shrink-0 h-0 overflow-hidden pointer-events-none'
-                : 'w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 py-4 space-y-4'
+                : 'w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 pt-2.5 pb-4 space-y-4'
             }
           >
             {showStatsTab && (
@@ -1865,7 +1700,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               <>
                 <div
                   data-no-tab-swipe="true"
-                  className="tnhac-landscape-folder-strip shrink-0 border-b border-white/45 px-3 sm:px-5 py-2.5"
+                  className="tnhac-landscape-folder-strip shrink-0 border-b border-white/45 px-3 sm:px-5 pt-2 pb-2.5"
                 >
                   <div className="tnhac-hide-scrollbar flex items-stretch gap-2.5 overflow-x-auto pb-0.5">
                     {folderGroups.map((group) => {

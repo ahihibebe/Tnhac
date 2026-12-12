@@ -161,6 +161,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   visualizerBarColor: '#0ea5e9',
   visualizerBarOpacity: 72,
   seekbarMarioStyle: 'pixel-mario',
+  playlistScrollbarStyle: 'cute-cat',
   glass3dEnabled: true,
   buttonSoundsEnabled: true,
 };
@@ -497,6 +498,14 @@ function loadSavedAppearance(): AppearanceSettings {
         parsed.seekbarMarioStyle === 'star-mario'
           ? parsed.seekbarMarioStyle
           : 'pixel-mario',
+      playlistScrollbarStyle:
+        parsed.playlistScrollbarStyle === 'cute-cat' ||
+        parsed.playlistScrollbarStyle === 'yarn-roll' ||
+        parsed.playlistScrollbarStyle === 'cat-paw' ||
+        parsed.playlistScrollbarStyle === 'music-cloud' ||
+        parsed.playlistScrollbarStyle === 'mario'
+          ? parsed.playlistScrollbarStyle
+          : 'cute-cat',
       glass3dEnabled:
         typeof parsed.glass3dEnabled === 'boolean' ? parsed.glass3dEnabled : true,
       buttonSoundsEnabled:
@@ -658,6 +667,10 @@ export default function App() {
   const [lyricsSearchState, setLyricsSearchState] = useState<VisualizerLyricsSearchState>({
     searching: false,
   });
+  const [openLyricsCreatorSignal, setOpenLyricsCreatorSignal] = useState<{
+    seq: number;
+    trackId?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!openToolbarMenu && !showVolumePopover && !sleepModalOpen) return;
@@ -1389,8 +1402,8 @@ export default function App() {
       }
       const source = ctx.createMediaElementSource(audioEl);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.78;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.76;
 
       const filters = EQ_FREQUENCIES.map((freq, idx) => {
         const filter = ctx.createBiquadFilter();
@@ -1423,18 +1436,30 @@ export default function App() {
   }, [useCorsFallback]);
 
   useEffect(() => {
-    if (!isPlaying || useCorsFallback) return;
-    if (!needsAudioGraph()) return;
-    if (audioCtxRef.current) {
-      ensureAudioGraph();
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (isPlayingRef.current && !useCorsFallbackRef.current && needsAudioGraph()) {
-        ensureAudioGraph();
+    if (isPlaying && !useCorsFallback) {
+      if (audioCtxRef.current) {
+        if (audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
+        }
+        return;
       }
-    }, 65);
-    return () => window.clearTimeout(timer);
+      if (!needsAudioGraph()) return;
+      const timer = window.setTimeout(() => {
+        if (isPlayingRef.current && !useCorsFallbackRef.current && needsAudioGraph()) {
+          ensureAudioGraph();
+        }
+      }, 65);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (!isPlaying && audioCtxRef.current?.state === 'running') {
+      const idleTimer = window.setTimeout(() => {
+        if (!isPlayingRef.current && audioCtxRef.current?.state === 'running') {
+          audioCtxRef.current.suspend().catch(() => {});
+        }
+      }, 900);
+      return () => window.clearTimeout(idleTimer);
+    }
   }, [isPlaying, useCorsFallback, eqPreset, visualizerMode, activeTab, ensureAudioGraph, needsAudioGraph]);
 
   useEffect(() => {
@@ -4161,8 +4186,8 @@ export default function App() {
               ? 'tnhac-landscape-main-player px-2.5 sm:px-6 pt-2 pb-2 sm:py-3 flex flex-col overflow-y-auto'
               : activeTab === 'offline'
                 ? isLandscapeScroll
-                  ? 'tnhac-landscape-main-offline px-3 sm:px-6 pt-3 pb-6 sm:py-4 overflow-y-auto'
-                  : 'tnhac-landscape-main-offline px-2.5 sm:px-6 pt-2 pb-1 sm:py-3 flex flex-col overflow-hidden'
+                  ? 'tnhac-landscape-main-offline px-3 sm:px-6 pt-1 pb-5 sm:pt-1.5 sm:pb-6 overflow-y-auto'
+                  : 'tnhac-landscape-main-offline px-2.5 sm:px-6 pt-1 pb-1 sm:pt-1.5 sm:pb-3 flex flex-col overflow-hidden'
                 : 'px-4 sm:px-6 pt-4 pb-6 sm:py-6 overflow-y-auto'
           }`}
         >
@@ -4441,6 +4466,26 @@ export default function App() {
                             <span>Ảnh cover bài hát</span>
                           </button>
 
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={!currentTrack}
+                            onClick={() => {
+                              if (!currentTrack) return;
+                              playUiSound('tap');
+                              setOpenToolbarMenu(null);
+                              setVisualizerMode('lyrics');
+                              setOpenLyricsCreatorSignal((prev) => ({
+                                seq: (prev?.seq || 0) + 1,
+                                trackId: currentTrack.id,
+                              }));
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 disabled:opacity-40 disabled:pointer-events-none transition-colors text-left"
+                          >
+                            <Captions className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>Tự tạo lời khi nghe</span>
+                          </button>
+
                           <div className="my-1 border-t border-slate-200/70" />
 
                           <button
@@ -4504,11 +4549,15 @@ export default function App() {
                     duration={duration}
                     getLiveCurrentTime={() => getActiveAudioEl()?.currentTime ?? currentTime}
                     onSeek={handleSeek}
+                    onTogglePlay={togglePlayPause}
+                    onRequestAnalyser={ensureAudioGraph}
+                    onResolveAudioUrl={resolvePlayableStreamUrl}
                     lyrics={currentTrack?.lyrics}
                     lyricsSearchState={lyricsSearchState}
                     onSearchLyricsOnline={handleSearchLyricsOnline}
                     onUpdateLyrics={handleUpdateTrackLyrics}
                     onDeleteLyrics={handleDeleteTrackLyrics}
+                    openLyricsCreatorSignal={openLyricsCreatorSignal}
                     onSwipePrev={handleSwipePrev}
                     onSwipeNext={handleNext}
                   />

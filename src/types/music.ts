@@ -76,6 +76,13 @@ export type SeekbarMarioStyle =
   | 'luigi'
   | 'star-mario';
 
+export type PlaylistScrollbarStyle =
+  | 'cute-cat'
+  | 'yarn-roll'
+  | 'cat-paw'
+  | 'music-cloud'
+  | 'mario';
+
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white
   whiteVeilOpacity: number; // 0 to 100 (% white overlay over wallpaper)
@@ -97,6 +104,7 @@ export interface AppearanceSettings {
   visualizerBarColor?: string;
   visualizerBarOpacity?: number;
   seekbarMarioStyle?: SeekbarMarioStyle;
+  playlistScrollbarStyle?: PlaylistScrollbarStyle;
   glass3dEnabled?: boolean;
   buttonSoundsEnabled?: boolean;
 }
