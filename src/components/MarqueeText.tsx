@@ -1,8 +1,17 @@
+import { Bluetooth } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
+
+export interface MarqueeLineItem {
+  prefixText?: string;
+  icon?: 'bluetooth';
+  text: string;
+}
+
+export type MarqueeLine = string | MarqueeLineItem;
 
 interface MarqueeTextProps {
   text?: string;
-  lines?: string[];
+  lines?: MarqueeLine[];
   alwaysScroll?: boolean;
   className?: string;
   center?: boolean;
@@ -54,6 +63,26 @@ function observeVisibility(el: Element, cb: (visible: boolean) => void): () => v
   };
 }
 
+function getLineSignature(line: MarqueeLine): string {
+  if (typeof line === 'string') return line;
+  return `${line.prefixText || ''}|${line.icon || ''}|${line.text}`;
+}
+
+function renderMarqueeItem(line: MarqueeLine) {
+  if (typeof line === 'string') {
+    return <span>{line}</span>;
+  }
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+      {line.prefixText ? <span>{line.prefixText}</span> : null}
+      {line.icon === 'bluetooth' ? (
+        <Bluetooth className="w-3.5 h-3.5 inline-block shrink-0" aria-hidden="true" />
+      ) : null}
+      <span>{line.text}</span>
+    </span>
+  );
+}
+
 export const MarqueeText = memo(function MarqueeText({
   text = '',
   lines,
@@ -69,10 +98,11 @@ export const MarqueeText = memo(function MarqueeText({
   const [durationSec, setDurationSec] = useState(12);
   const [lineIndex, setLineIndex] = useState(0);
 
-  const normalizedLines = lines && lines.length > 0 ? lines : [text];
+  const normalizedLines: MarqueeLine[] = lines && lines.length > 0 ? lines : [text];
   const isMultiLine = normalizedLines.length > 1;
-  const activeText = normalizedLines[lineIndex % normalizedLines.length] ?? text;
-  const linesSignature = normalizedLines.join('\n');
+  const activeItem = normalizedLines[lineIndex % normalizedLines.length] ?? text;
+  const activeSignature = getLineSignature(activeItem);
+  const linesSignature = normalizedLines.map(getLineSignature).join('\n');
 
   useEffect(() => {
     setLineIndex(0);
@@ -109,7 +139,7 @@ export const MarqueeText = memo(function MarqueeText({
       cancelAnimationFrame(raf);
       unsub();
     };
-  }, [activeText, alwaysScroll, isMultiLine]);
+  }, [activeSignature, alwaysScroll, isMultiLine]);
 
   if (isMultiLine) {
     return (
@@ -124,14 +154,16 @@ export const MarqueeText = memo(function MarqueeText({
         }}
       >
         <span
-          key={`${lineIndex}-${activeText}`}
+          key={`${lineIndex}-${activeSignature}`}
           onAnimationEnd={() => setLineIndex((prev) => (prev + 1) % normalizedLines.length)}
           className={`inline-block whitespace-nowrap pl-[100%] ${
             inView ? 'will-change-transform animate-tnhac-ticker-sweep' : ''
           }`}
           style={{ animationDuration: `${durationSec}s` }}
         >
-          <span ref={textRef}>{activeText}</span>
+          <span ref={textRef} className="inline-flex items-center">
+            {renderMarqueeItem(activeItem)}
+          </span>
         </span>
       </div>
     );
@@ -143,8 +175,8 @@ export const MarqueeText = memo(function MarqueeText({
         ref={containerRef}
         className={`overflow-hidden whitespace-nowrap min-w-0 ${center ? 'text-center' : ''} ${className}`}
       >
-        <span ref={textRef} className="inline-block whitespace-nowrap">
-          {activeText}
+        <span ref={textRef} className="inline-flex items-center whitespace-nowrap">
+          {renderMarqueeItem(activeItem)}
         </span>
       </div>
     );
@@ -174,14 +206,16 @@ export const MarqueeText = memo(function MarqueeText({
           className="inline-block whitespace-nowrap pr-10"
           style={slotMinWidth ? { minWidth: slotMinWidth } : undefined}
         >
-          <span ref={textRef}>{activeText}</span>
+          <span ref={textRef} className="inline-flex items-center">
+            {renderMarqueeItem(activeItem)}
+          </span>
         </span>
         <span
           aria-hidden="true"
           className="inline-block whitespace-nowrap pr-10"
           style={slotMinWidth ? { minWidth: slotMinWidth } : undefined}
         >
-          {activeText}
+          <span className="inline-flex items-center">{renderMarqueeItem(activeItem)}</span>
         </span>
       </div>
     </div>

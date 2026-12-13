@@ -70,6 +70,7 @@ export type FormatFilter =
 export type OfflineSortBy = 'recent' | 'mostPlayed' | 'name';
 
 export type SeekbarMarioStyle =
+  | 'cat-yarn'
   | 'pixel-mario'
   | 'fire-mario'
   | 'ice-mario'
@@ -84,6 +85,8 @@ export type PlaylistScrollbarStyle =
   | 'mario';
 
 export type PlayButtonStyle = 'cat-paw' | 'classic';
+
+export type UiThemeColor = 'auto' | 'pink' | 'sky' | 'violet' | 'emerald' | 'amber';
 
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white
@@ -108,6 +111,7 @@ export interface AppearanceSettings {
   seekbarMarioStyle?: SeekbarMarioStyle;
   playlistScrollbarStyle?: PlaylistScrollbarStyle;
   playButtonStyle?: PlayButtonStyle;
+  uiThemeColor?: UiThemeColor;
   glass3dEnabled?: boolean;
   buttonSoundsEnabled?: boolean;
 }

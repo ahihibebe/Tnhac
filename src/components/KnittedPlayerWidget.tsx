@@ -6,8 +6,9 @@ import { resolveApiUrl } from '../utils/api';
 import { formatTime } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
 import { triggerSpringGlowTap } from '../utils/tapEffects';
-import { CatPawPlayIcon } from './CatPawPlayButton';
+import { CatPawPlayIcon, CatPawStepIcon } from './CatPawPlayButton';
 import { MarqueeText } from './MarqueeText';
+import { getUiThemePalette, resolveUiColor } from '../utils/themeColors';
 
 export type WidgetSizePreset = 'compact' | 'medium' | 'large';
 
@@ -65,9 +66,11 @@ export interface KnittedPlayerWidgetProps {
 
 export function MiniPlayerWaveform({
   active,
+  activeColorClass = 'bg-sky-600',
   className = '',
 }: {
   active: boolean;
+  activeColorClass?: string;
   className?: string;
 }) {
   const bars = [
@@ -98,7 +101,7 @@ export function MiniPlayerWaveform({
                 }
           }
           className={`w-[2.5px] h-full rounded-full transition-colors duration-200 ${
-            active ? 'bg-sky-600 animate-tnhac-mini-wave' : 'bg-slate-400/75'
+            active ? `${activeColorClass} animate-tnhac-mini-wave` : 'bg-slate-400/75'
           }`}
         />
       ))}
@@ -252,6 +255,8 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
       : 0;
   const titleText = track?.title || 'Trình Phát TNhạc';
   const artistText = getCleanArtistLabel(track);
+  const isCatPaw = (appearance.playButtonStyle || 'cat-paw') === 'cat-paw';
+  const uiTheme = getUiThemePalette(resolveUiColor(appearance));
 
   const glassStyle = {
     '--tnhac-widget-alpha': String(glassAlpha),
@@ -268,7 +273,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
       >
         <div className="h-[3px] w-full bg-white/30 overflow-hidden">
           <div
-            className="h-full bg-sky-600/90 transition-[width] duration-200"
+            className={`h-full transition-[width] duration-200 ${uiTheme.miniDiscProgress}`}
             style={{ width: `${progressPct}%` }}
           />
         </div>
@@ -309,15 +314,23 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                     className="w-full h-full object-cover"
                   />
                 </span>
-                <p className="text-sm font-bold text-slate-900 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)]">
+                <p
+                  className={`text-sm font-bold truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)] ${uiTheme.heading}`}
+                >
                   {titleText}
                 </p>
-                <MiniPlayerWaveform active={waveActive} className="ml-0.5" />
+                <MiniPlayerWaveform
+                  active={waveActive}
+                  activeColorClass={uiTheme.miniWaveActive}
+                  className="ml-0.5"
+                />
               </div>
-              <p className="text-xs text-slate-700 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.75)]">
-                {artistText}
+              <p
+                className={`text-xs truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.75)] ${uiTheme.muted}`}
+              >
+                <span>{artistText}</span>
                 {duration > 0 && (
-                  <span className="hidden sm:inline font-mono tabular-nums text-slate-600">
+                  <span className={`hidden sm:inline font-mono tabular-nums ${uiTheme.muted}`}>
                     {' '}
                     · {formatTime(currentTime)} / {formatTime(duration)}
                   </span>
@@ -335,9 +348,13 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                 onPrev();
               }}
               aria-label="Bài trước"
-              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
+              className={
+                isCatPaw
+                  ? 'tnhac-btn-paw-ctrl-press w-9 h-9 rounded-full border border-pink-200/95 bg-rose-50 shadow-[0_2px_8px_-2px_rgba(244,114,182,0.32)] flex items-center justify-center overflow-hidden p-0'
+                  : 'tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center'
+              }
             >
-              <SkipBack className="w-4 h-4" />
+              {isCatPaw ? <CatPawStepIcon direction="prev" /> : <SkipBack className="w-4 h-4" />}
             </button>
             <button
               type="button"
@@ -348,12 +365,12 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               }}
               aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
               className={
-                (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                isCatPaw
                   ? 'tnhac-btn-paw-press w-10 h-10 rounded-full border border-pink-300/90 bg-rose-50 shadow-[0_3px_10px_-2px_rgba(244,114,182,0.38)] flex items-center justify-center overflow-hidden p-0'
                   : 'tnhac-btn-play-press w-10 h-10 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center'
               }
             >
-              {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+              {isCatPaw ? (
                 <CatPawPlayIcon isPlaying={isPlaying} />
               ) : isPlaying ? (
                 <Pause className="w-4 h-4" />
@@ -369,9 +386,13 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                 onNext();
               }}
               aria-label="Bài tiếp theo"
-              className="tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center"
+              className={
+                isCatPaw
+                  ? 'tnhac-btn-paw-ctrl-press w-9 h-9 rounded-full border border-pink-200/95 bg-rose-50 shadow-[0_2px_8px_-2px_rgba(244,114,182,0.32)] flex items-center justify-center overflow-hidden p-0'
+                  : 'tnhac-btn-press w-9 h-9 rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 shadow-xs flex items-center justify-center'
+              }
             >
-              <SkipForward className="w-4 h-4" />
+              {isCatPaw ? <CatPawStepIcon direction="next" /> : <SkipForward className="w-4 h-4" />}
             </button>
           </div>
         </div>
@@ -416,7 +437,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
             <span
               className={`${
                 isCompact ? 'text-[10px]' : 'text-[11px]'
-              } font-bold text-slate-800 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)]`}
+              } font-bold truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)] ${uiTheme.heading}`}
             >
               {isCompact ? 'TNhạc' : 'Trình Phát TNhạc'}
             </span>
@@ -468,17 +489,19 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               text={titleText}
               className={`${
                 isCompact ? 'text-xs' : 'text-sm'
-              } font-bold text-slate-900 leading-tight drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)]`}
+              } font-bold leading-tight drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)] ${uiTheme.heading}`}
             />
             <p
               className={`${
                 isCompact ? 'text-[11px]' : 'text-xs'
-              } font-medium text-slate-700 truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)]`}
+              } font-medium truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)] ${uiTheme.muted}`}
             >
               {artistText}
             </p>
             {!isCompact && (
-              <p className="text-[10px] font-mono tabular-nums text-slate-600 drop-shadow-[0_1px_1px_rgba(255,255,255,0.75)]">
+              <p
+                className={`text-[10px] font-mono tabular-nums drop-shadow-[0_1px_1px_rgba(255,255,255,0.75)] ${uiTheme.muted}`}
+              >
                 {formatTime(currentTime)} / {formatTime(duration)}
               </p>
             )}
@@ -487,7 +510,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
 
         <div className="h-1 w-full rounded-full bg-white/40 overflow-hidden border border-white/60">
           <div
-            className="h-full rounded-full bg-sky-600/95 transition-[width] duration-200"
+            className={`h-full rounded-full transition-[width] duration-200 ${uiTheme.progressBar}`}
             style={{ width: `${progressPct}%` }}
           />
         </div>
@@ -500,11 +523,21 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               onPrev();
             }}
             aria-label="Bài trước"
-            className={`tnhac-btn-press ${
-              isCompact ? 'w-8 h-8' : 'w-9 h-9'
-            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`}
+            className={
+              isCatPaw
+                ? `tnhac-btn-paw-ctrl-press ${
+                    isCompact ? 'w-8 h-8' : 'w-9 h-9'
+                  } rounded-full border border-pink-200/95 bg-rose-50 shadow-[0_2px_8px_-2px_rgba(244,114,182,0.32)] flex items-center justify-center overflow-hidden p-0`
+                : `tnhac-btn-press ${
+                    isCompact ? 'w-8 h-8' : 'w-9 h-9'
+                  } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`
+            }
           >
-            <SkipBack className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+            {isCatPaw ? (
+              <CatPawStepIcon direction="prev" />
+            ) : (
+              <SkipBack className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+            )}
           </button>
           <button
             type="button"
@@ -514,7 +547,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
             }}
             aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
             className={
-              (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+              isCatPaw
                 ? `tnhac-btn-paw-press ${
                     isCompact ? 'w-9 h-9' : 'w-10 h-10'
                   } rounded-full border border-pink-300/90 bg-rose-50 shadow-[0_3px_10px_-2px_rgba(244,114,182,0.38)] flex items-center justify-center overflow-hidden p-0`
@@ -523,7 +556,7 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                   } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`
             }
           >
-            {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+            {isCatPaw ? (
               <CatPawPlayIcon isPlaying={isPlaying} />
             ) : isPlaying ? (
               <Pause className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
@@ -538,11 +571,21 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
               onNext();
             }}
             aria-label="Bài tiếp theo"
-            className={`tnhac-btn-press ${
-              isCompact ? 'w-8 h-8' : 'w-9 h-9'
-            } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`}
+            className={
+              isCatPaw
+                ? `tnhac-btn-paw-ctrl-press ${
+                    isCompact ? 'w-8 h-8' : 'w-9 h-9'
+                  } rounded-full border border-pink-200/95 bg-rose-50 shadow-[0_2px_8px_-2px_rgba(244,114,182,0.32)] flex items-center justify-center overflow-hidden p-0`
+                : `tnhac-btn-press ${
+                    isCompact ? 'w-8 h-8' : 'w-9 h-9'
+                  } rounded-full border border-white/85 bg-white/55 text-slate-800 hover:bg-white/80 flex items-center justify-center shadow-xs`
+            }
           >
-            <SkipForward className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+            {isCatPaw ? (
+              <CatPawStepIcon direction="next" />
+            ) : (
+              <SkipForward className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+            )}
           </button>
         </div>
       </div>

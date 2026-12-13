@@ -207,6 +207,103 @@ export const CatPawPlayIcon = memo(function CatPawPlayIcon({
   );
 });
 
+interface CatPawStepIconProps {
+  direction: 'prev' | 'next';
+  className?: string;
+}
+
+/**
+ * Plush pastel pink circular Prev / Next icon matching CatPawPlayIcon.
+ */
+export const CatPawStepIcon = memo(function CatPawStepIcon({
+  direction,
+  className = 'w-full h-full',
+}: CatPawStepIconProps) {
+  const uid = useId().replace(/:/g, '');
+  const shellGradId = `step-shell-${uid}`;
+  const padGradId = `step-pad-${uid}`;
+  const shadowId = `step-shadow-${uid}`;
+
+  return (
+    <svg
+      viewBox="0 0 36 36"
+      fill="none"
+      aria-hidden="true"
+      className={`${className} overflow-visible select-none`}
+    >
+      <defs>
+        <radialGradient id={shellGradId} cx="35%" cy="28%" r="74%">
+          <stop offset="0%" stopColor="#FFFBFD" />
+          <stop offset="65%" stopColor="#FDF2F8" />
+          <stop offset="100%" stopColor="#FCE7F3" />
+        </radialGradient>
+        <linearGradient id={padGradId} x1="0.2" y1="0" x2="0.8" y2="1">
+          <stop offset="0%" stopColor="#F472B6" />
+          <stop offset="100%" stopColor="#DB2777" />
+        </linearGradient>
+        <filter id={shadowId} x="-10%" y="-10%" width="120%" height="125%">
+          <feDropShadow dx="0" dy="0.6" stdDeviation="0.45" floodColor="#BE185D" floodOpacity="0.22" />
+        </filter>
+      </defs>
+
+      {/* Soft Cushion Base */}
+      <circle cx="18" cy="18" r="16.8" fill={`url(#${shellGradId})`} />
+      <path
+        d="M8.8 8.6C11.4 5.8 14.6 4.4 18 4.4C21.4 4.4 24.6 5.8 27.2 8.6"
+        stroke="#FFFFFF"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        opacity="0.82"
+      />
+
+      {/* Tiny Pastel Toe-Bean Accent Dots Echoing Cat Paw */}
+      <circle cx="14.5" cy="7.5" r="1.4" fill="#F9A8D4" opacity="0.85" />
+      <circle cx="21.5" cy="7.5" r="1.4" fill="#F9A8D4" opacity="0.85" />
+
+      {/* Plump Rounded Skip Icon */}
+      <g filter={`url(#${shadowId})`}>
+        {direction === 'prev' ? (
+          <>
+            <rect
+              x="10.2"
+              y="12.6"
+              width="2.7"
+              height="10.8"
+              rx="1.35"
+              fill={`url(#${padGradId})`}
+            />
+            <path
+              d="M24.2 13.0L14.5 18.0L24.2 23.0V13.0Z"
+              fill={`url(#${padGradId})`}
+              stroke={`url(#${padGradId})`}
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+          </>
+        ) : (
+          <>
+            <path
+              d="M11.8 13.0L21.5 18.0L11.8 23.0V13.0Z"
+              fill={`url(#${padGradId})`}
+              stroke={`url(#${padGradId})`}
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+            <rect
+              x="23.1"
+              y="12.6"
+              width="2.7"
+              height="10.8"
+              rx="1.35"
+              fill={`url(#${padGradId})`}
+            />
+          </>
+        )}
+      </g>
+    </svg>
+  );
+});
+
 export function PlayButtonStylePreviewIcon({
   styleId = 'cat-paw',
   className = 'w-[22px] h-[22px]',

@@ -3,6 +3,7 @@ import { AudioWaveform, Check, Clock3, Copy, FileText, Loader2, Pause, Pencil, P
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
 import { alignLyricsWithAi, cleanTitleAndArtistForSearch } from '../utils/lyricsOnline';
 import { buildLineKaraokeTokens, parseLyrics } from '../utils/format';
+import { getUiThemePalette, resolveUiColor } from '../utils/themeColors';
 import { TrackCoverImage } from './TrackCoverImage';
 
 export interface VisualizerAudioBadge {
@@ -484,6 +485,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
   onSwipePrev,
   onSwipeNext,
 }: TTPodVisualizerProps) {
+  const uiTheme = getUiThemePalette(resolveUiColor(appearance));
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [swipeOffsetX, setSwipeOffsetX] = useState(0);
   const [isSwipingX, setIsSwipingX] = useState(false);
@@ -1927,7 +1929,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                             ref={activeWordBoxRef}
                             aria-hidden="true"
                             style={{ opacity: 0 }}
-                            className="pointer-events-none absolute left-0 top-0 z-0 rounded-md border border-sky-300/85 bg-sky-400/25 shadow-[0_0_12px_rgba(56,189,248,0.48)] transition-[transform,width,height,opacity] duration-150 ease-out will-change-transform"
+                            className={`pointer-events-none absolute left-0 top-0 z-0 rounded-md border transition-[transform,width,height,opacity] duration-150 ease-out will-change-transform ${uiTheme.karaokeBox}`}
                           />
                           {wordTokens.map((tok, wIdx) => {
                             const span = Math.max(0.05, tok.endTime - tok.startTime);
@@ -1943,7 +1945,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                                 <span
                                   key={wIdx}
                                   data-karaoke-word={wIdx}
-                                  className="relative z-10 inline-block whitespace-nowrap text-sky-300 drop-shadow-[0_1px_4px_rgba(56,189,248,0.5)]"
+                                  className={`relative z-10 inline-block whitespace-nowrap ${uiTheme.karaokeWord}`}
                                 >
                                   {tok.word}
                                 </span>
@@ -1969,7 +1971,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                                 <span className="text-white/45">{tok.word}</span>
                                 <span
                                   aria-hidden="true"
-                                  className="absolute inset-0 text-sky-300 drop-shadow-[0_1px_5px_rgba(56,189,248,0.6)]"
+                                  className={`absolute inset-0 ${uiTheme.karaokeWordClip}`}
                                   style={{
                                     clipPath: `inset(0 ${(100 - wPct).toFixed(1)}% 0 0)`,
                                   }}

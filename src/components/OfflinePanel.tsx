@@ -21,6 +21,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useIsDesktop, useIsLandscapeScroll, useProgressiveSlice } from '../hooks/useViewport';
+import { getUiThemePalette, resolveUiColor } from '../utils/themeColors';
 import type {
   AppearanceSettings,
   FormatFilter,
@@ -116,6 +117,7 @@ export const OfflinePanel = memo(function OfflinePanel({
   const isDesktop = useIsDesktop();
   const isLandscapeScroll = useIsLandscapeScroll();
   const useWholePageScroll = isLandscapeScroll;
+  const uiTheme = getUiThemePalette(resolveUiColor(appearance));
   const [offlineSubTab, setOfflineSubTab] = useState<OfflineSubTab>('list');
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [folderCoverSeed, setFolderCoverSeed] = useState(0);
@@ -936,10 +938,12 @@ export const OfflinePanel = memo(function OfflinePanel({
                       onSelectTrackToPlay(track, sourceCoverRect, coverSrc, opts.folderName, coverImg);
                     }}
                     className={`tnhac-list-row tnhac-row-press w-full h-[64px] pl-1.5 pr-2 py-2 flex items-center gap-2 text-left ${
-                      isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
+                      isActive ? uiTheme.rowActiveBg : uiTheme.rowHoverBg
                     }`}
                   >
-                    <span className="min-w-[18px] text-[11px] font-mono text-slate-500 text-center tabular-nums shrink-0">
+                    <span
+                      className={`min-w-[18px] text-[11px] font-mono text-center tabular-nums shrink-0 ${uiTheme.muted}`}
+                    >
                       {String(idx + 1).padStart(2, '0')}
                     </span>
                     <div
@@ -962,21 +966,25 @@ export const OfflinePanel = memo(function OfflinePanel({
                       {isActive ? (
                         <MarqueeText
                           text={track.title}
-                          className="text-sm text-sky-700 font-semibold"
+                          className={`text-sm font-semibold ${uiTheme.titleActive}`}
                         />
                       ) : (
-                        <p className="text-sm text-slate-900 font-medium truncate">{track.title}</p>
+                        <p className={`text-sm font-medium truncate ${uiTheme.heading}`}>
+                          {track.title}
+                        </p>
                       )}
-                      <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-600">
+                      <div className={`flex items-center gap-1.5 min-w-0 text-xs ${uiTheme.muted}`}>
                         <span className="min-w-0 truncate">{track.artist}</span>
                         {bitKhz ? (
-                          <span className="font-mono text-[11px] text-sky-700 shrink-0">
+                          <span className={`font-mono text-[11px] shrink-0 ${uiTheme.accentText}`}>
                             {bitKhz}
                           </span>
                         ) : null}
                       </div>
                     </div>
-                    <span className="text-xs font-mono text-slate-500 shrink-0 tabular-nums">
+                    <span
+                      className={`text-xs font-mono shrink-0 tabular-nums ${uiTheme.muted}`}
+                    >
                       {track.duration > 0 ? formatTime(track.duration) : '—'}
                     </span>
                   </button>
@@ -989,7 +997,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 <button
                   type="button"
                   onClick={showMore}
-                  className="text-xs font-semibold text-sky-700 hover:underline px-3 py-1.5 rounded-lg"
+                  className={`text-xs font-semibold hover:underline px-3 py-1.5 rounded-lg ${uiTheme.accentLink}`}
                 >
                   Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
                 </button>
@@ -1011,7 +1019,7 @@ export const OfflinePanel = memo(function OfflinePanel({
           >
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-md border-b border-slate-200/80">
-                <tr className="text-xs font-semibold text-slate-600">
+                <tr className={`text-xs font-semibold ${uiTheme.tableHeader}`}>
                   <th className="py-2.5 pl-2.5 pr-1.5 w-8">#</th>
                   <th className="py-2.5 pl-1.5 pr-3">Bài hát</th>
                   <th className="py-2.5 px-3">Ca sĩ</th>
@@ -1048,13 +1056,15 @@ export const OfflinePanel = memo(function OfflinePanel({
                         onSelectTrackToPlay(track, sourceCoverRect, coverSrc, opts.folderName, coverImg);
                       }}
                       className={`tnhac-list-row tnhac-row-press h-[64px] cursor-pointer ${
-                        isActive ? 'bg-sky-100/55' : 'hover:bg-white/45'
+                        isActive ? uiTheme.rowActiveBg : uiTheme.rowHoverBg
                       }`}
                     >
-                      <td className="py-2 pl-2.5 pr-1.5 font-mono text-xs text-slate-500 tabular-nums">
+                      <td
+                        className={`py-2 pl-2.5 pr-1.5 font-mono text-xs tabular-nums ${uiTheme.muted}`}
+                      >
                         {String(idx + 1).padStart(2, '0')}
                       </td>
-                      <td className="py-2 pl-1.5 pr-3 font-medium text-slate-900">
+                      <td className={`py-2 pl-1.5 pr-3 font-medium ${uiTheme.heading}`}>
                         <div className="flex items-center gap-3 min-w-0">
                           <div
                             data-offline-cover="true"
@@ -1075,7 +1085,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                           {isActive ? (
                             <MarqueeText
                               text={track.title}
-                              className="max-w-[240px] lg:max-w-[320px] text-sky-700 font-semibold"
+                              className={`max-w-[240px] lg:max-w-[320px] font-semibold ${uiTheme.titleActive}`}
                             />
                           ) : (
                             <span className="max-w-[240px] lg:max-w-[320px] truncate">
@@ -1084,16 +1094,22 @@ export const OfflinePanel = memo(function OfflinePanel({
                           )}
                         </div>
                       </td>
-                      <td className="py-2 px-3 text-slate-600 max-w-[160px] lg:max-w-[220px] truncate">
+                      <td
+                        className={`py-2 px-3 max-w-[160px] lg:max-w-[220px] truncate ${uiTheme.muted}`}
+                      >
                         {track.artist}
                       </td>
-                      <td className="py-2 px-3 text-slate-500 hidden md:table-cell">
+                      <td className={`py-2 px-3 hidden md:table-cell ${uiTheme.muted}`}>
                         {resolveTrackFolderName(track)}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono text-xs text-sky-700 whitespace-nowrap">
+                      <td
+                        className={`py-2 px-3 text-right font-mono text-xs whitespace-nowrap ${uiTheme.accentText}`}
+                      >
                         {bitKhz || track.format}
                       </td>
-                      <td className="py-2 pl-3 pr-2 text-right font-mono text-xs text-slate-500 tabular-nums">
+                      <td
+                        className={`py-2 pl-3 pr-2 text-right font-mono text-xs tabular-nums ${uiTheme.muted}`}
+                      >
                         {track.duration > 0 ? formatTime(track.duration) : '—'}
                       </td>
                     </tr>
@@ -1106,7 +1122,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 <button
                   type="button"
                   onClick={showMore}
-                  className="text-xs font-semibold text-sky-700 hover:underline"
+                  className={`text-xs font-semibold hover:underline ${uiTheme.accentLink}`}
                 >
                   Tải thêm ({filteredOfflineTracks.length - visibleCount} bài còn lại)
                 </button>
@@ -1162,7 +1178,9 @@ export const OfflinePanel = memo(function OfflinePanel({
       {/* Fixed Top Header: Title + Actions + Single-Row Tabs */}
       <div className="tnhac-landscape-offline-header shrink-0 px-3.5 sm:px-6 pt-2 pb-1.5 sm:pt-2.5 sm:pb-2 border-b border-white/50 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">Danh sách nhạc</h1>
+          <h1 className={`text-lg sm:text-xl font-bold truncate ${uiTheme.heading}`}>
+            Danh sách nhạc
+          </h1>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -1174,7 +1192,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               }}
               aria-label={scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}
               title={scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}
-              className="tnhac-btn-press w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 shrink-0 shadow-xs"
+              className={`tnhac-btn-press w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-xl text-white disabled:opacity-50 shrink-0 shadow-xs ${uiTheme.solidBtn}`}
             >
               <FolderSearch className="w-4 h-4" />
             </button>
@@ -1188,7 +1206,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               }}
               aria-label="Làm mới"
               title="Làm mới"
-              className="tnhac-btn-press w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-xl tnhac-glass-3d-sub text-slate-700 hover:text-sky-700 disabled:opacity-50 shrink-0"
+              className={`tnhac-btn-press w-8 h-8 sm:w-9 sm:h-9 inline-flex items-center justify-center rounded-xl tnhac-glass-3d-sub disabled:opacity-50 shrink-0 ${uiTheme.ctrlIdle}`}
             >
               <RefreshCw className={`w-4 h-4 ${scanningOffline ? 'animate-spin' : ''}`} />
             </button>
@@ -1210,9 +1228,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               setOfflineSubTab('list');
             }}
             className={`tnhac-btn-press inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap min-w-0 ${
-              offlineSubTab === 'list'
-                ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
-                : 'text-slate-600 hover:text-slate-900'
+              offlineSubTab === 'list' ? uiTheme.subTabActive : uiTheme.subTabIdle
             }`}
           >
             <ListMusic className="w-3.5 h-3.5 shrink-0" />
@@ -1231,9 +1247,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               setOfflineSubTab('stats');
             }}
             className={`tnhac-btn-press inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap min-w-0 ${
-              offlineSubTab === 'stats'
-                ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
-                : 'text-slate-600 hover:text-slate-900'
+              offlineSubTab === 'stats' ? uiTheme.subTabActive : uiTheme.subTabIdle
             }`}
           >
             <BarChart3 className="w-3.5 h-3.5 shrink-0" />
@@ -1249,9 +1263,7 @@ export const OfflinePanel = memo(function OfflinePanel({
               setOfflineSubTab('folder');
             }}
             className={`tnhac-btn-press inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap min-w-0 ${
-              offlineSubTab === 'folder'
-                ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
-                : 'text-slate-600 hover:text-slate-900'
+              offlineSubTab === 'folder' ? uiTheme.subTabActive : uiTheme.subTabIdle
             }`}
           >
             <FolderOpen className="w-3.5 h-3.5 shrink-0" />
@@ -1266,7 +1278,7 @@ export const OfflinePanel = memo(function OfflinePanel({
           <div className="rounded-xl tnhac-glass-3d-sub p-2.5 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-sky-900 truncate">
+                <p className={`text-xs font-semibold truncate ${uiTheme.scanTextStrong}`}>
                   {offlineScanStats?.phase === 'discovering'
                     ? `Đang tìm nhạc trong "${offlineScanStats.folderName}" (${offlineScanStats.scanned} tệp)...`
                     : offlineScanStats?.phase === 'saving'
@@ -1279,12 +1291,12 @@ export const OfflinePanel = memo(function OfflinePanel({
                         )} bài`}
                 </p>
                 {offlineScanStats?.currentFileName && (
-                  <p className="text-[11px] font-mono text-sky-700/90 truncate mt-0.5">
+                  <p className={`text-[11px] font-mono truncate mt-0.5 ${uiTheme.scanTextSub}`}>
                     {offlineScanStats.currentFileName}
                   </p>
                 )}
               </div>
-              <span className="text-xs font-mono font-bold text-sky-800 tabular-nums shrink-0">
+              <span className={`text-xs font-mono font-bold tabular-nums shrink-0 ${uiTheme.scanTextStrong}`}>
                 {offlineScanStats && offlineScanStats.total > 0
                   ? `${Math.min(
                       100,
@@ -1295,7 +1307,7 @@ export const OfflinePanel = memo(function OfflinePanel({
             </div>
             <div className="h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
               <div
-                className="h-full bg-sky-600 transition-all duration-150"
+                className={`h-full transition-all duration-150 ${uiTheme.progressBar}`}
                 style={{
                   width: `${
                     offlineScanStats && offlineScanStats.total > 0
@@ -1344,13 +1356,15 @@ export const OfflinePanel = memo(function OfflinePanel({
           >
             <div className="tnhac-landscape-offline-search relative z-30 shrink-0 px-3.5 sm:px-6 pt-1.5 pb-2 border-b border-white/45 bg-white/55 backdrop-blur-sm flex items-center gap-2">
               <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search
+                  className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${uiTheme.searchIcon}`}
+                />
                 <input
                   type="search"
                   value={searchQuery}
                   onChange={(e) => onSearchQueryChange(e.target.value)}
                   placeholder="Tìm bài hát theo tên, ca sĩ..."
-                  className="w-full pl-9 pr-3 py-1.5 sm:py-2 text-sm rounded-xl tnhac-glass-3d-sub bg-white/85 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-sky-600"
+                  className={`w-full pl-9 pr-3 py-1.5 sm:py-2 text-sm rounded-xl tnhac-glass-3d-sub bg-white/85 focus:outline-none ${uiTheme.searchInput}`}
                 />
               </div>
 
@@ -1365,12 +1379,10 @@ export const OfflinePanel = memo(function OfflinePanel({
                     setSortMenuOpen((prev) => !prev);
                   }}
                   className={`tnhac-btn-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 sm:py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
-                    sortMenuOpen
-                      ? 'border border-sky-500 bg-sky-50/95 text-sky-700 shadow-xs'
-                      : 'tnhac-glass-3d-sub bg-white/85 text-slate-800 hover:text-sky-700'
+                    sortMenuOpen ? uiTheme.sortBtnOpen : uiTheme.sortBtnIdle
                   }`}
                 >
-                  <ArrowUpDown className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                  <ArrowUpDown className={`w-3.5 h-3.5 shrink-0 ${uiTheme.accentText}`} />
                   <span>
                     {sortBy === 'recent'
                       ? 'Gần đây'
@@ -1379,8 +1391,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                         : 'Tên'}
                   </span>
                   <ChevronDown
-                    className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-150 ${
-                      sortMenuOpen ? 'rotate-180 text-sky-600' : ''
+                    className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                      sortMenuOpen ? uiTheme.chevronOpen : uiTheme.chevronIdle
                     }`}
                   />
                 </button>
@@ -1411,13 +1423,13 @@ export const OfflinePanel = memo(function OfflinePanel({
                             setSortMenuOpen(false);
                           }}
                           className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-left transition-colors ${
-                            active
-                              ? 'bg-sky-50 text-sky-700 font-semibold'
-                              : 'text-slate-700 hover:bg-slate-100/90 hover:text-slate-950'
+                            active ? uiTheme.sortMenuItemActive : uiTheme.sortMenuItemIdle
                           }`}
                         >
                           <span className="truncate">{opt.label}</span>
-                          {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                          {active && (
+                            <Check className={`w-3.5 h-3.5 shrink-0 ${uiTheme.menuIconActive}`} />
+                          )}
                         </button>
                       );
                     })}
@@ -1629,8 +1641,8 @@ export const OfflinePanel = memo(function OfflinePanel({
 
             <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-800">Bộ lọc định dạng tệp</span>
-                <span className="font-mono text-slate-600 tabular-nums">
+                <span className={`font-semibold ${uiTheme.heading}`}>Bộ lọc định dạng tệp</span>
+                <span className={`font-mono tabular-nums ${uiTheme.muted}`}>
                   {filteredOfflineTracks.length} / {offlineTracks.length} bài
                 </span>
               </div>
@@ -1649,9 +1661,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                           onFormatFilterChange(fmt.id);
                         }}
                         className={`tnhac-btn-press flex-1 min-w-0 px-1.5 py-2 text-[11px] sm:text-xs font-medium rounded-lg text-center whitespace-nowrap truncate ${
-                          formatFilter === fmt.id
-                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700 font-semibold shadow-2xs'
-                            : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
+                          formatFilter === fmt.id ? `${uiTheme.chipActive} shadow-2xs` : uiTheme.chipIdle
                         }`}
                       >
                         {fmt.label}
@@ -1667,7 +1677,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                     playUiSound('tap');
                     setOfflineSubTab('list');
                   }}
-                  className="tnhac-btn-press w-full py-2.5 px-3 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700 shadow-xs"
+                  className={`tnhac-btn-press w-full py-2.5 px-3 rounded-xl text-white text-xs font-semibold shadow-xs ${uiTheme.solidBtn}`}
                 >
                   Xem {listTabLabel} ({filteredOfflineTracks.length} bài)
                 </button>
@@ -1715,22 +1725,20 @@ export const OfflinePanel = memo(function OfflinePanel({
                           }}
                           title={group.name}
                           className={`tnhac-btn-press tnhac-landscape-folder-card shrink-0 w-[112px] sm:w-[126px] rounded-xl p-1.5 text-left flex flex-col gap-1.5 ${
-                            isSelected
-                              ? 'border border-sky-500 bg-sky-50/85 shadow-sm ring-1 ring-sky-300/60'
-                              : 'tnhac-glass-3d-sub hover:border-sky-300'
+                            isSelected ? uiTheme.folderCardSelected : uiTheme.folderCardIdle
                           }`}
                         >
                           <div className="tnhac-landscape-folder-thumb w-full flex flex-col">
                             <div
                               className={`h-2.5 w-[44%] rounded-t-[6px] border-x-2 border-t-2 transition-colors ${
                                 isSelected
-                                  ? 'bg-sky-500 border-sky-500'
+                                  ? uiTheme.folderTabSelected
                                   : 'bg-amber-400/90 border-amber-400/90'
                               }`}
                             />
                             <div
                               className={`relative w-full aspect-[10/9] rounded-b-lg rounded-tr-lg rounded-tl-none overflow-hidden border-2 bg-white/75 shadow-2xs transition-colors ${
-                                isSelected ? 'border-sky-500' : 'border-amber-400/90'
+                                isSelected ? uiTheme.folderBorderSelected : 'border-amber-400/90'
                               }`}
                             >
                               <TrackCoverImage
@@ -1749,7 +1757,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                                 aria-hidden="true"
                                 className={`pointer-events-none absolute bottom-1 right-1 inline-flex items-center justify-center rounded-md p-1 shadow-xs ${
                                   isSelected
-                                    ? 'bg-sky-600/90 text-white'
+                                    ? uiTheme.folderBadgeSelected
                                     : 'bg-amber-500/90 text-white'
                                 }`}
                               >
@@ -1764,12 +1772,12 @@ export const OfflinePanel = memo(function OfflinePanel({
                           <div className="min-w-0 px-0.5 space-y-0.5">
                             <p
                               className={`text-[11px] font-semibold truncate ${
-                                isSelected ? 'text-sky-800' : 'text-slate-900'
+                                isSelected ? uiTheme.folderTitleSelected : uiTheme.heading
                               }`}
                             >
                               {group.name}
                             </p>
-                            <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            <p className={`text-[10px] font-mono tabular-nums ${uiTheme.muted}`}>
                               {group.tracks.length} bài
                             </p>
                           </div>
@@ -1783,8 +1791,10 @@ export const OfflinePanel = memo(function OfflinePanel({
                   <div className="tnhac-landscape-folder-header shrink-0 px-3.5 sm:px-6 py-2 border-b border-white/45 flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-2.5">
                       <div className="w-8 shrink-0 flex flex-col">
-                        <div className="h-1.5 w-[46%] rounded-t-[3px] bg-sky-500" />
-                        <div className="relative w-8 h-7 rounded-b-md rounded-tr-md rounded-tl-none overflow-hidden border-[1.5px] border-sky-500 bg-white/75">
+                        <div className={`h-1.5 w-[46%] rounded-t-[3px] ${uiTheme.folderStripHeaderTab}`} />
+                        <div
+                          className={`relative w-8 h-7 rounded-b-md rounded-tr-md rounded-tl-none overflow-hidden border-[1.5px] bg-white/75 ${uiTheme.folderStripHeaderBorder}`}
+                        >
                           <TrackCoverImage
                             track={activeFolderGroup.coverTrack}
                             appearance={appearance}
@@ -1795,11 +1805,11 @@ export const OfflinePanel = memo(function OfflinePanel({
                           />
                         </div>
                       </div>
-                      <span className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                      <span className={`text-xs sm:text-sm font-semibold truncate ${uiTheme.heading}`}>
                         {activeFolderGroup.name}
                       </span>
                     </div>
-                    <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
+                    <span className={`text-[11px] font-mono tabular-nums shrink-0 ${uiTheme.muted}`}>
                       {activeFolderGroup.tracks.length} bài
                     </span>
                   </div>
@@ -1823,7 +1833,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                             playUiSound('tap');
                             setFolderTracksLimit((prev) => prev + 60);
                           }}
-                          className="tnhac-btn-press text-xs font-semibold text-sky-700 hover:underline px-3 py-1"
+                          className={`tnhac-btn-press text-xs font-semibold hover:underline px-3 py-1 ${uiTheme.accentLink}`}
                         >
                           Tải thêm (
                           {(activeFolderGroup?.tracks.length || 0) - folderTracksLimit} bài còn lại)

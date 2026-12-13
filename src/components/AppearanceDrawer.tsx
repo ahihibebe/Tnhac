@@ -32,9 +32,6 @@ import type { AppearanceSettings, B2ConfigStatus, Track } from '../types/music';
 import {
   KnittedPlayerWidget,
   KnittedYarnBallIcon,
-  resolveWidgetWidth,
-  WIDGET_SIZE_WIDTHS,
-  type WidgetSizePreset,
 } from './KnittedPlayerWidget';
 import { SeekbarRunnerIcon, SEEKBAR_MARIO_OPTIONS } from './MarioSeekbar';
 import {
@@ -46,6 +43,12 @@ import {
   PlaylistScrollbarIcon,
 } from './PlaylistCuteScrollbar';
 import { BUILTIN_DEFAULT_COVER, getDefaultCoverStyle } from './TrackCoverImage';
+import {
+  getUiThemePalette,
+  resolveUiColor,
+  UI_THEME_COLOR_OPTIONS,
+  type UiThemeColor,
+} from '../utils/themeColors';
 import { playUiSound, setUiSoundsEnabled } from '../utils/uiSounds';
 
 interface AppearanceDrawerProps {
@@ -649,7 +652,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
         onClick={(e) => e.stopPropagation()}
         aria-label="Cài đặt TNhac"
       >
-        <div className="shrink-0 flex items-center justify-between px-4 sm:px-5 py-2.5 border-b border-white/50">
+        <div className="shrink-0 flex items-center justify-between px-4 sm:px-5 py-2.5 border-b-2 border-slate-300/80">
           <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
             Cài đặt TNhac
           </h2>
@@ -700,7 +703,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate max-w-full">Hiệu ứng</span>
+              <span className="truncate max-w-full">Hiển thị</span>
             </button>
             <button
               type="button"
@@ -792,7 +795,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Upload custom image */}
-              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+              <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-900">Ảnh cá nhân</h3>
                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-dashed border-sky-400/80 bg-sky-50/40 hover:bg-sky-50 cursor-pointer transition-colors text-[11px] font-semibold text-sky-700 shrink-0">
@@ -853,7 +856,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Transparency & Glass Sliders */}
-              <section className="space-y-2.5 pt-3 border-t border-slate-200/70">
+              <section className="space-y-2.5 pt-4 border-t-2 border-slate-300/85">
                 <h3 className="text-xs font-semibold text-slate-900">Độ trong suốt &amp; Kính mờ</h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
@@ -939,35 +942,59 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
             <>
               {/* 3D Clear Glass & Button Sound Effects Toggles */}
               <section className="grid grid-cols-1 gap-2">
-                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900">Kính trong 3D</p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      Viền kính nổi trong suốt cho giao diện
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.glass3dEnabled !== false}
-                    aria-label="Bật tắt hiệu ứng kính trong 3D"
-                    onClick={() => {
-                      playUiSound('toggle');
-                      onChange({
-                        ...settings,
-                        glass3dEnabled: settings.glass3dEnabled === false,
-                      });
-                    }}
-                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
-                      settings.glass3dEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        settings.glass3dEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
+                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">Kính trong 3D</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Viền kính nổi trong suốt cho giao diện
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.glass3dEnabled !== false}
+                      aria-label="Bật tắt hiệu ứng kính trong 3D"
+                      onClick={() => {
+                        playUiSound('toggle');
+                        onChange({
+                          ...settings,
+                          glass3dEnabled: settings.glass3dEnabled === false,
+                        });
+                      }}
+                      className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                        settings.glass3dEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
                       }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                          settings.glass3dEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="space-y-1 pt-2 border-t border-slate-300/80">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Độ đục kính mini bar</span>
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {settings.miniBarGlassOpacity ?? 24}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={95}
+                      value={settings.miniBarGlassOpacity ?? 24}
+                      onChange={(e) =>
+                        onChange({
+                          ...settings,
+                          miniBarGlassOpacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full ttpod-range"
                     />
-                  </button>
+                  </div>
                 </div>
 
                 <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2 flex items-center justify-between gap-3">
@@ -1006,21 +1033,21 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 </div>
               </section>
 
-              {/* 3D Transparent Glass Widget Preview, Resizer & Mini Bar */}
-              <section className="space-y-2.5 pt-3 border-t border-slate-200/70">
+              {/* Widget: compact preview + background opacity only */}
+              <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <KnittedYarnBallIcon className="w-4 h-4 shrink-0" />
                     <h3 className="text-xs font-semibold text-slate-900 truncate">
-                      Widget &amp; Thanh phát thu nhỏ
+                      Widget
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono font-semibold text-sky-700 shrink-0 tabular-nums">
-                    {resolveWidgetWidth(settings)}px · {settings.widgetGlassOpacity ?? 22}%
+                    {settings.widgetGlassOpacity ?? 22}%
                   </span>
                 </div>
 
-                {/* Live Interactive Widget Preview Stage */}
+                {/* Compact Live Interactive Widget Preview */}
                 <div
                   style={
                     settings.wallpaperUrl
@@ -1031,178 +1058,51 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         }
                       : undefined
                   }
-                  className={`tnhac-widget-preview-3d relative rounded-xl border border-slate-200/80 p-3 flex items-center justify-center overflow-hidden min-h-[146px] ${
+                  className={`tnhac-widget-preview-3d relative rounded-xl border border-slate-200/80 px-2 py-1.5 flex items-center justify-center overflow-hidden min-h-[96px] ${
                     settings.wallpaperUrl ? '' : 'tnhac-glass-preview-stage'
                   }`}
                 >
-                  <KnittedPlayerWidget
-                    variant="preview"
-                    track={currentTrack}
-                    appearance={settings}
-                    isPlaying={isPlaying}
-                    currentTime={previewCurrentTime}
-                    duration={duration}
-                    onTogglePlay={onTogglePlay ?? (() => {})}
-                    onPrev={onPrev ?? (() => {})}
-                    onNext={onNext ?? (() => {})}
-                    onCycleSize={() => {
-                      const curW = resolveWidgetWidth(settings);
-                      const nextPreset: WidgetSizePreset =
-                        curW <= 240 ? 'medium' : curW <= 290 ? 'large' : 'compact';
+                  <div className="scale-[0.86] origin-center">
+                    <KnittedPlayerWidget
+                      variant="preview"
+                      track={currentTrack}
+                      appearance={settings}
+                      isPlaying={isPlaying}
+                      currentTime={previewCurrentTime}
+                      duration={duration}
+                      onTogglePlay={onTogglePlay ?? (() => {})}
+                      onPrev={onPrev ?? (() => {})}
+                      onNext={onNext ?? (() => {})}
+                    />
+                  </div>
+                </div>
+
+                {/* Widget Background Opacity Slider */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-700">Mờ nền widget</span>
+                    <span className="font-mono text-slate-600 tabular-nums">
+                      {settings.widgetGlassOpacity ?? 22}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={6}
+                    max={75}
+                    value={settings.widgetGlassOpacity ?? 22}
+                    onChange={(e) =>
                       onChange({
                         ...settings,
-                        widgetSize: nextPreset,
-                        widgetWidth: WIDGET_SIZE_WIDTHS[nextPreset],
-                      });
-                    }}
+                        widgetGlassOpacity: Number(e.target.value),
+                      })
+                    }
+                    className="w-full ttpod-range"
                   />
-                </div>
-
-                {/* Widget Size Presets */}
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'compact', label: 'Siêu gọn', width: WIDGET_SIZE_WIDTHS.compact },
-                      { id: 'medium', label: 'Gọn vừa', width: WIDGET_SIZE_WIDTHS.medium },
-                      { id: 'large', label: 'Tiêu chuẩn', width: WIDGET_SIZE_WIDTHS.large },
-                    ] as const
-                  ).map((preset) => {
-                    const activeWidth = resolveWidgetWidth(settings);
-                    const isSelected =
-                      settings.widgetSize === preset.id &&
-                      Math.abs(activeWidth - preset.width) <= 8;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() =>
-                          onChange({
-                            ...settings,
-                            widgetSize: preset.id,
-                            widgetWidth: preset.width,
-                          })
-                        }
-                        className={`px-2 py-1.5 rounded-lg border text-center transition-colors ${
-                          isSelected
-                            ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className="text-[11px]">{preset.label}</span>
-                        <span className="ml-1 text-[10px] font-mono text-slate-400">
-                          {preset.width}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Widget Width + Glass Opacity Sliders */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-slate-700">Rộng widget</span>
-                      <span className="font-mono text-slate-600 tabular-nums">
-                        {resolveWidgetWidth(settings)}px
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={200}
-                      max={360}
-                      step={4}
-                      value={resolveWidgetWidth(settings)}
-                      onChange={(e) => {
-                        const nextW = Number(e.target.value);
-                        const nextSize: WidgetSizePreset =
-                          nextW <= 242 ? 'compact' : nextW <= 290 ? 'medium' : 'large';
-                        onChange({
-                          ...settings,
-                          widgetSize: nextSize,
-                          widgetWidth: nextW,
-                        });
-                      }}
-                      className="w-full ttpod-range"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-slate-700">Mờ nền widget</span>
-                      <span className="font-mono text-slate-600 tabular-nums">
-                        {settings.widgetGlassOpacity ?? 22}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={6}
-                      max={75}
-                      value={settings.widgetGlassOpacity ?? 22}
-                      onChange={(e) =>
-                        onChange({
-                          ...settings,
-                          widgetGlassOpacity: Number(e.target.value),
-                        })
-                      }
-                      className="w-full ttpod-range"
-                    />
-                  </div>
-                </div>
-
-                {/* Mini Bar Toggle + Glass Opacity Slider */}
-                <div className="rounded-xl border border-slate-200/90 bg-slate-50/80 px-3 py-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-semibold text-slate-800 truncate">
-                      Thanh phát thu nhỏ kính 3D
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={settings.knittedWidgetEnabled !== false}
-                      onClick={() =>
-                        onChange({
-                          ...settings,
-                          knittedWidgetEnabled: settings.knittedWidgetEnabled === false,
-                        })
-                      }
-                      className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
-                        settings.knittedWidgetEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                          settings.knittedWidgetEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div className="space-y-1 pt-1.5 border-t border-slate-200/70">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-slate-700">Độ đục kính mini bar</span>
-                      <span className="font-mono text-slate-600 tabular-nums">
-                        {settings.miniBarGlassOpacity ?? 24}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={95}
-                      value={settings.miniBarGlassOpacity ?? 24}
-                      onChange={(e) =>
-                        onChange({
-                          ...settings,
-                          miniBarGlassOpacity: Number(e.target.value),
-                        })
-                      }
-                      className="w-full ttpod-range"
-                    />
-                  </div>
                 </div>
               </section>
 
               {/* Spectrum Bar Color & Opacity */}
-              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+              <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-900">Sóng cột trên ảnh bìa</h3>
                   <button
@@ -1283,13 +1183,13 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 </div>
               </section>
 
-              {/* Seekbar & Scrollbar Mario Character Style Picker */}
-              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+              {/* Seekbar & Scrollbar Character Style Picker */}
+              <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <h3 className="text-xs font-semibold text-slate-900">
                   Nhân vật thanh trượt &amp; cuộn
                 </h3>
 
-                <div className="grid grid-cols-5 gap-1">
+                <div className="grid grid-cols-3 gap-1.5">
                   {SEEKBAR_MARIO_OPTIONS.map((opt) => {
                     const activeId = settings.seekbarMarioStyle || 'pixel-mario';
                     const isSelected = activeId === opt.id;
@@ -1297,17 +1197,18 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() =>
-                          onChange({ ...settings, seekbarMarioStyle: opt.id })
-                        }
-                        className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-center transition-colors ${
+                        onClick={() => {
+                          playUiSound('tap');
+                          onChange({ ...settings, seekbarMarioStyle: opt.id });
+                        }}
+                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-colors ${
                           isSelected
                             ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
                             : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        <SeekbarRunnerIcon styleId={opt.id} size={20} />
-                        <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
+                        <SeekbarRunnerIcon styleId={opt.id} size={22} />
+                        <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
                           {opt.label}
                         </span>
                       </button>
@@ -1317,7 +1218,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Cute Playlist Scrollbar Style Picker */}
-              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+              <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <h3 className="text-xs font-semibold text-slate-900">
                   Thanh cuộn danh sách bài hát
                 </h3>
@@ -1340,7 +1241,11 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                             : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        <PlaylistScrollbarIcon styleId={opt.id} size={20} />
+                        <PlaylistScrollbarIcon
+                          styleId={opt.id}
+                          marioStyle={settings.seekbarMarioStyle}
+                          size={20}
+                        />
                         <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
                           {opt.label}
                         </span>
@@ -1350,42 +1255,98 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 </div>
               </section>
 
-              {/* Play / Pause Button Style Picker */}
-              <section className="space-y-2 pt-3 border-t border-slate-200/70">
-                <h3 className="text-xs font-semibold text-slate-900">
-                  Nút Play / Tạm dừng
-                </h3>
+              {/* Interface Style & Color Theme ("Giao diện") */}
+              <section className="space-y-2.5 pt-4 border-t-2 border-slate-300/85">
+                <h3 className="text-xs font-semibold text-slate-900">Giao diện</h3>
 
-                <div className="grid grid-cols-2 gap-1.5">
-                  {PLAY_BUTTON_OPTIONS.map((opt) => {
-                    const activeId = settings.playButtonStyle || 'cat-paw';
-                    const isSelected = activeId === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('tap');
-                          onChange({ ...settings, playButtonStyle: opt.id });
-                        }}
-                        className={`flex items-center justify-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
-                          isSelected
-                            ? opt.id === 'cat-paw'
-                              ? 'border-pink-500 bg-pink-50 text-pink-700 font-semibold'
-                              : 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        <PlayButtonStylePreviewIcon styleId={opt.id} className="w-5 h-5 shrink-0" />
-                        <span className="truncate">{opt.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium text-slate-500">Kiểu nút phát</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PLAY_BUTTON_OPTIONS.map((opt) => {
+                      const activeId = settings.playButtonStyle || 'cat-paw';
+                      const isSelected = activeId === opt.id;
+                      const resolvedPalette = getUiThemePalette(resolveUiColor(settings));
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tap');
+                            onChange({ ...settings, playButtonStyle: opt.id });
+                          }}
+                          className={`flex items-center justify-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors whitespace-nowrap ${
+                            isSelected
+                              ? resolvedPalette.swatchRing
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                          }`}
+                        >
+                          <PlayButtonStylePreviewIcon styleId={opt.id} className="w-5 h-5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-medium text-slate-500">Màu giao diện</p>
+                    <span className="text-[10px] text-slate-400">
+                      {(settings.uiThemeColor || 'auto') === 'auto'
+                        ? (settings.playButtonStyle || 'cat-paw') === 'cat-paw'
+                          ? 'Đang dùng: Hồng phấn'
+                          : 'Đang dùng: Xanh dương'
+                        : UI_THEME_COLOR_OPTIONS.find((o) => o.id === settings.uiThemeColor)?.label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {UI_THEME_COLOR_OPTIONS.map((opt) => {
+                      const activeColor: UiThemeColor = settings.uiThemeColor || 'auto';
+                      const isSelected = activeColor === opt.id;
+                      const swatchDotClass =
+                        opt.id === 'auto'
+                          ? 'bg-gradient-to-tr from-pink-500 to-sky-500'
+                          : opt.id === 'pink'
+                            ? 'bg-pink-500'
+                            : opt.id === 'sky'
+                              ? 'bg-sky-600'
+                              : opt.id === 'violet'
+                                ? 'bg-violet-600'
+                                : opt.id === 'emerald'
+                                  ? 'bg-emerald-600'
+                                  : 'bg-amber-600';
+                      const activeBtnClass =
+                        opt.id === 'auto'
+                          ? getUiThemePalette(resolveUiColor(settings)).swatchRing
+                          : getUiThemePalette(opt.id).swatchRing;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            playUiSound('tap');
+                            onChange({ ...settings, uiThemeColor: opt.id });
+                          }}
+                          className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] transition-colors whitespace-nowrap ${
+                            isSelected
+                              ? activeBtnClass
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`w-3 h-3 rounded-full shrink-0 border border-white shadow-2xs ${swatchDotClass}`}
+                          />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </section>
 
               {/* Header Scrolling Ticker (.txt file or manual input) */}
-              <section className="space-y-2 pt-3 border-t border-slate-200/70">
+              <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-slate-900">
                     Chữ chạy tiêu đề (.txt / Tự nhập)
@@ -1526,7 +1487,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
               </section>
 
               {/* Cover Opacity Slider + Upload button */}
-              <section className="space-y-2.5 pt-3 border-t border-slate-200/70">
+              <section className="space-y-2.5 pt-4 border-t-2 border-slate-300/85">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-slate-800">Độ hiển thị ảnh cover</span>
@@ -1692,7 +1653,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-200/70 space-y-2">
+              <div className="pt-3.5 border-t-2 border-slate-300/85 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600">
                     <HeartHandshake className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -1741,7 +1702,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
           )}
         </div>
 
-        <div className="px-4 py-2.5 border-t border-slate-100 flex items-center justify-center bg-slate-50/70">
+        <div className="px-4 py-2.5 border-t-2 border-slate-300/80 flex items-center justify-center bg-slate-50/70">
           <p className="text-[11px] font-medium text-slate-400 tracking-wide">
             Desided by Trường
           </p>

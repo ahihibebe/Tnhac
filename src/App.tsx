@@ -45,10 +45,10 @@ import {
   type ChangeEvent,
   type CSSProperties,
 } from 'react';
-import { CatPawPlayIcon } from './components/CatPawPlayButton';
+import { CatPawPlayIcon, CatPawStepIcon } from './components/CatPawPlayButton';
 import { KnittedPlayerWidget, MiniPlayerWaveform } from './components/KnittedPlayerWidget';
 import { MarioSeekbar } from './components/MarioSeekbar';
-import { MarqueeText } from './components/MarqueeText';
+import { MarqueeText, type MarqueeLine } from './components/MarqueeText';
 import { TrackCoverImage } from './components/TrackCoverImage';
 import { TTPodVisualizer, type VisualizerLyricsSearchState } from './components/TTPodVisualizer';
 import { flyCoverToMiniPlayerWithGlow, triggerSpringGlowTap } from './utils/tapEffects';
@@ -137,6 +137,7 @@ import {
   type OfflineScanProgress,
   type SystemVolumeInfo,
 } from './utils/offlineScanner';
+import { getUiThemePalette, isValidUiThemeColor, resolveUiColor } from './utils/themeColors';
 import { playUiSound, setUiSoundsEnabled } from './utils/uiSounds';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
@@ -164,6 +165,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   seekbarMarioStyle: 'pixel-mario',
   playlistScrollbarStyle: 'cute-cat',
   playButtonStyle: 'cat-paw',
+  uiThemeColor: 'auto',
   glass3dEnabled: true,
   buttonSoundsEnabled: true,
 };
@@ -493,6 +495,7 @@ function loadSavedAppearance(): AppearanceSettings {
           ? Math.max(10, Math.min(100, parsed.visualizerBarOpacity))
           : 72,
       seekbarMarioStyle:
+        parsed.seekbarMarioStyle === 'cat-yarn' ||
         parsed.seekbarMarioStyle === 'pixel-mario' ||
         parsed.seekbarMarioStyle === 'fire-mario' ||
         parsed.seekbarMarioStyle === 'ice-mario' ||
@@ -512,6 +515,7 @@ function loadSavedAppearance(): AppearanceSettings {
         parsed.playButtonStyle === 'cat-paw' || parsed.playButtonStyle === 'classic'
           ? parsed.playButtonStyle
           : 'cat-paw',
+      uiThemeColor: isValidUiThemeColor(parsed.uiThemeColor) ? parsed.uiThemeColor : 'auto',
       glass3dEnabled:
         typeof parsed.glass3dEnabled === 'boolean' ? parsed.glass3dEnabled : true,
       buttonSoundsEnabled:
@@ -3858,21 +3862,33 @@ export default function App() {
     } as CSSProperties;
   }, [appearance.barOpacity, appearance.blurAmount, glass3dEnabled, hasWallpaper]);
 
-  const headerTickerLines = useMemo<string[]>(() => {
+  const headerTickerLines = useMemo<MarqueeLine[]>(() => {
     if (chromecast.activeDevice?.name) {
       return [`Đang kết nối ${chromecast.activeDevice.name}`];
     }
     if (sync.connected && sync.roomCode) {
       return [`Đang nghe chung ${sync.roomCode}`];
     }
+    const btLine: MarqueeLine | null = systemVolumeInfo?.isBluetooth
+      ? {
+          prefixText: 'Đang kết nối',
+          icon: 'bluetooth',
+          text: systemVolumeInfo.deviceName?.trim() || 'Bluetooth',
+        }
+      : null;
     if (appearance.marqueeTxtLines && appearance.marqueeTxtLines.length > 0) {
-      return appearance.marqueeTxtLines;
+      return btLine ? [btLine, ...appearance.marqueeTxtLines] : appearance.marqueeTxtLines;
+    }
+    if (btLine) {
+      return [btLine];
     }
     return ['Chúc các thầy nghe nhạc vui vẻ sinh đẻ nhiều'];
   }, [
     chromecast.activeDevice?.name,
     sync.connected,
     sync.roomCode,
+    systemVolumeInfo?.isBluetooth,
+    systemVolumeInfo?.deviceName,
     appearance.marqueeTxtLines,
   ]);
 
@@ -3949,6 +3965,9 @@ export default function App() {
 
   const onlineQuotaBytes = b2Status.storage?.quotaBytes || 10 * 1024 * 1024 * 1024;
   const onlineRemainingBytes = Math.max(0, onlineQuotaBytes - onlineUsedBytes);
+  const isCatPawButton = (appearance.playButtonStyle || 'cat-paw') === 'cat-paw';
+  const resolvedUiColor = resolveUiColor(appearance);
+  const uiTheme = getUiThemePalette(resolvedUiColor);
 
   return (
     <div
@@ -3957,8 +3976,10 @@ export default function App() {
       style={{
         ...surfaceStyle,
         ...barSurfaceStyle,
-      }}
-      className="relative min-h-screen text-slate-900 bg-gradient-to-br from-sky-50/70 via-white to-indigo-50/70"
+        '--tnhac-accent-hex': uiTheme.accentHex,
+        '--tnhac-accent-shadow': uiTheme.accentShadowRgba,
+      } as CSSProperties}
+      className={`relative min-h-screen ${uiTheme.appShell}`}
     >
       {/* Custom Background Wallpaper & White Veil Layer (static blur on img for 60fps UI) */}
       {appearance.wallpaperUrl && (
@@ -4059,7 +4080,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('player')}
-                className="inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base lg:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 hover:text-sky-700 transition-colors"
+                className={`inline-flex items-center gap-1.5 sm:gap-2 text-sm sm:text-base lg:text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 transition-colors ${uiTheme.brandBtn}`}
               >
                 <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full overflow-hidden bg-[#F5EFE2] border border-amber-200/80 shadow-xs flex items-center justify-center shrink-0">
                   <img
@@ -4076,7 +4097,7 @@ export default function App() {
                 <MarqueeText
                   lines={headerTickerLines}
                   alwaysScroll
-                  className="text-xs sm:text-[13px] font-medium text-sky-700"
+                  className={`text-xs sm:text-[13px] font-medium ${uiTheme.tickerText}`}
                 />
               </div>
             </div>
@@ -4093,9 +4114,7 @@ export default function App() {
                   setActiveTab('player');
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'player' && !settingsOpen
-                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
-                    : 'text-slate-600 hover:text-slate-900'
+                  activeTab === 'player' && !settingsOpen ? uiTheme.navTabActive : uiTheme.navTabIdle
                 }`}
               >
                 <Disc3
@@ -4110,9 +4129,7 @@ export default function App() {
                   setActiveTab('library');
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'library' && !settingsOpen
-                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
-                    : 'text-slate-600 hover:text-slate-900'
+                  activeTab === 'library' && !settingsOpen ? uiTheme.navTabActive : uiTheme.navTabIdle
                 }`}
               >
                 <ListMusic className="w-3.5 h-3.5" />
@@ -4125,9 +4142,7 @@ export default function App() {
                   setActiveTab('offline');
                 }}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'offline' && !settingsOpen
-                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
-                    : 'text-slate-600 hover:text-slate-900'
+                  activeTab === 'offline' && !settingsOpen ? uiTheme.navTabActive : uiTheme.navTabIdle
                 }`}
               >
                 <ListOrdered className="w-3.5 h-3.5" />
@@ -4137,9 +4152,7 @@ export default function App() {
                 type="button"
                 onClick={() => setSettingsOpen(true)}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  settingsOpen || activeTab === 'admin'
-                    ? 'bg-white/85 text-sky-700 shadow-xs border border-white/80'
-                    : 'text-slate-600 hover:text-slate-900'
+                  settingsOpen || activeTab === 'admin' ? uiTheme.navTabActive : uiTheme.navTabIdle
                 }`}
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -4154,21 +4167,21 @@ export default function App() {
                 onClick={() => setCastModalOpen(true)}
                 className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
                   sync.connected || chromecast.activeDevice
-                    ? 'border border-sky-400/80 bg-sky-50/90 text-sky-700 shadow-xs'
-                    : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
+                    ? uiTheme.castBtnActive
+                    : uiTheme.castBtnIdle
                 }`}
                 title="Phát Chromecast hoặc đồng bộ nhiều thiết bị"
               >
                 {sync.connected ? (
                   <>
-                    <Users className="w-3.5 h-3.5 text-sky-600" />
+                    <Users className={`w-3.5 h-3.5 ${uiTheme.castIcon}`} />
                     <span className="hidden md:inline">
                       Phòng {sync.roomCode} ({sync.peers.length})
                     </span>
                   </>
                 ) : (
                   <>
-                    <Cast className="w-3.5 h-3.5 text-sky-600" />
+                    <Cast className={`w-3.5 h-3.5 ${uiTheme.castIcon}`} />
                     <span
                       className={
                         chromecast.activeDevice
@@ -4224,9 +4237,7 @@ export default function App() {
                       aria-label="Cuộn về danh sách phát"
                       title="Cuộn về danh sách phát"
                       className={`tnhac-btn-press inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 ${
-                        playerDragY >= 58
-                          ? 'border border-sky-500 bg-sky-50 text-sky-700'
-                          : 'tnhac-glass-3d-sub text-slate-600 hover:text-sky-700'
+                        playerDragY >= 58 ? uiTheme.toolbarBtnOpen : uiTheme.toolbarBtnIdle
                       }`}
                     >
                       <ChevronDown className="w-4 h-4 stroke-[2.25]" />
@@ -4246,21 +4257,23 @@ export default function App() {
                         }}
                         className={`tnhac-btn-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
                           openToolbarMenu === 'visualizer'
-                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
-                            : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
+                            ? uiTheme.toolbarBtnOpen
+                            : uiTheme.toolbarBtnIdle
                         }`}
                       >
                         <VisualizerModeIcon
                           mode={visualizerMode}
-                          className="w-3.5 h-3.5 text-sky-600 shrink-0"
+                          className={`w-3.5 h-3.5 shrink-0 ${uiTheme.toolbarIcon}`}
                         />
                         <span>
                           {VISUALIZER_OPTIONS.find((opt) => opt.id === visualizerMode)?.label ||
                             'Sóng cột'}
                         </span>
                         <ChevronDown
-                          className={`w-3 h-3 text-slate-400 transition-transform ${
-                            openToolbarMenu === 'visualizer' ? 'rotate-180 text-sky-600' : ''
+                          className={`w-3 h-3 transition-transform ${
+                            openToolbarMenu === 'visualizer'
+                              ? uiTheme.chevronOpen
+                              : uiTheme.chevronIdle
                           }`}
                         />
                       </button>
@@ -4285,21 +4298,21 @@ export default function App() {
                                 setOpenToolbarMenu(null);
                               }}
                               className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                                active
-                                  ? 'bg-sky-50 text-sky-700 font-semibold'
-                                  : 'text-slate-700 hover:bg-slate-50'
+                                active ? uiTheme.menuItemActive : uiTheme.menuItemIdle
                               }`}
                             >
                               <span className="inline-flex items-center gap-2">
                                 <VisualizerModeIcon
                                   mode={opt.id}
                                   className={`w-3.5 h-3.5 shrink-0 ${
-                                    active ? 'text-sky-600' : 'text-slate-400'
+                                    active ? uiTheme.menuIconActive : uiTheme.menuIconIdle
                                   }`}
                                 />
                                 <span>{opt.label}</span>
                               </span>
-                              {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                              {active && (
+                                <Check className={`w-3.5 h-3.5 shrink-0 ${uiTheme.menuIconActive}`} />
+                              )}
                             </button>
                           );
                         })}
@@ -4343,20 +4356,20 @@ export default function App() {
                         }}
                         className={`tnhac-btn-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
                           openToolbarMenu === 'eq'
-                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
-                            : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
+                            ? uiTheme.toolbarBtnOpen
+                            : uiTheme.toolbarBtnIdle
                         }`}
                       >
                         <EqPresetIcon
                           preset={eqPreset}
                           className={`w-3.5 h-3.5 shrink-0 ${
-                            eqPreset === 'flat' ? 'text-slate-500' : 'text-sky-600'
+                            eqPreset === 'flat' ? uiTheme.menuIconIdle : uiTheme.toolbarIcon
                           }`}
                         />
                         <span>{EQ_PRESETS[eqPreset].label}</span>
                         <ChevronDown
-                          className={`w-3 h-3 text-slate-400 transition-transform ${
-                            openToolbarMenu === 'eq' ? 'rotate-180 text-sky-600' : ''
+                          className={`w-3 h-3 transition-transform ${
+                            openToolbarMenu === 'eq' ? uiTheme.chevronOpen : uiTheme.chevronIdle
                           }`}
                         />
                       </button>
@@ -4385,21 +4398,21 @@ export default function App() {
                                   setOpenToolbarMenu(null);
                                 }}
                                 className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                                  active
-                                    ? 'bg-sky-50 text-sky-700 font-semibold'
-                                    : 'text-slate-700 hover:bg-slate-50'
+                                  active ? uiTheme.menuItemActive : uiTheme.menuItemIdle
                                 }`}
                               >
                                 <span className="inline-flex items-center gap-2">
                                   <EqPresetIcon
                                     preset={id}
                                     className={`w-3.5 h-3.5 shrink-0 ${
-                                      active ? 'text-sky-600' : 'text-slate-400'
+                                      active ? uiTheme.menuIconActive : uiTheme.menuIconIdle
                                     }`}
                                   />
                                   <span>{preset.label}</span>
                                 </span>
-                                {active && <Check className="w-3.5 h-3.5 text-sky-600 shrink-0" />}
+                                {active && (
+                                  <Check className={`w-3.5 h-3.5 shrink-0 ${uiTheme.menuIconActive}`} />
+                                )}
                               </button>
                             );
                           })}
@@ -4422,8 +4435,8 @@ export default function App() {
                         }}
                         className={`tnhac-btn-press relative inline-flex items-center justify-center w-8 h-8 rounded-lg ${
                           openToolbarMenu === 'trackMore'
-                            ? 'border border-sky-500 bg-sky-50/90 text-sky-700'
-                            : 'tnhac-glass-3d-sub text-slate-600 hover:text-slate-900'
+                            ? uiTheme.toolbarBtnOpen
+                            : uiTheme.toolbarBtnIdle
                         }`}
                       >
                         <MoreVertical className="w-4 h-4" />
@@ -4599,18 +4612,18 @@ export default function App() {
                           }
                           className={`tnhac-btn-press relative w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                             showVolumePopover || muted
-                              ? 'text-sky-700 bg-sky-50'
+                              ? uiTheme.speakerBtnActive
                               : systemVolumeInfo?.isBluetooth
-                                ? 'text-sky-700 hover:bg-sky-50'
-                                : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                                ? uiTheme.speakerBtnBluetooth
+                                : uiTheme.speakerBtnIdle
                           }`}
                         >
                           {muted || volume === 0 ? (
-                            <VolumeX className="w-4 h-4" />
+                            <VolumeX className={`w-4 h-4 ${uiTheme.speakerIconMuted}`} />
                           ) : systemVolumeInfo?.isBluetooth ? (
-                            <Bluetooth className="w-4 h-4 text-sky-600" />
+                            <Bluetooth className={`w-4 h-4 ${uiTheme.speakerIcon}`} />
                           ) : (
-                            <Volume2 className="w-4 h-4" />
+                            <Volume2 className={`w-4 h-4 ${uiTheme.speakerIcon}`} />
                           )}
                         </button>
 
@@ -4621,8 +4634,8 @@ export default function App() {
                                 <span className="inline-flex items-center gap-1 font-medium truncate max-w-[125px]">
                                   {systemVolumeInfo?.isBluetooth ? (
                                     <>
-                                      <Bluetooth className="w-3 h-3 text-sky-600 shrink-0" />
-                                      <span className="truncate text-sky-700">
+                                      <Bluetooth className={`w-3 h-3 shrink-0 ${uiTheme.speakerIcon}`} />
+                                      <span className={`truncate ${uiTheme.accentLink}`}>
                                         {systemVolumeInfo.deviceName || 'Bluetooth'}
                                       </span>
                                     </>
@@ -4643,14 +4656,14 @@ export default function App() {
                                   handleToggleMute();
                                 }}
                                 aria-label={muted ? 'Bật tiếng' : 'Tắt tiếng'}
-                                className="text-slate-500 hover:text-sky-700 shrink-0"
+                                className={`${uiTheme.speakerPopoverToggle} shrink-0`}
                               >
                                 {muted || volume === 0 ? (
-                                  <VolumeX className="w-4 h-4" />
+                                  <VolumeX className={`w-4 h-4 ${uiTheme.speakerIconMuted}`} />
                                 ) : systemVolumeInfo?.isBluetooth ? (
-                                  <Bluetooth className="w-4 h-4 text-sky-600" />
+                                  <Bluetooth className={`w-4 h-4 ${uiTheme.speakerIcon}`} />
                                 ) : (
-                                  <Volume2 className="w-4 h-4" />
+                                  <Volume2 className={`w-4 h-4 ${uiTheme.speakerIcon}`} />
                                 )}
                               </button>
                               <input
@@ -4694,7 +4707,7 @@ export default function App() {
                         <MarqueeText
                           text={currentTrack.title}
                           center
-                          className="tnhac-landscape-track-title text-lg sm:text-2xl font-bold text-slate-900 leading-tight"
+                          className={`tnhac-landscape-track-title text-lg sm:text-2xl font-bold leading-tight ${uiTheme.heading}`}
                         />
                         {(() => {
                           const sourceLabel =
@@ -4721,10 +4734,10 @@ export default function App() {
                                 <MarqueeText
                                   text={displayArtist}
                                   center
-                                  className="text-xs sm:text-sm font-medium text-slate-600"
+                                  className={`text-xs sm:text-sm font-medium ${uiTheme.subtitle}`}
                                 />
                               )}
-                              <p className="text-xs text-slate-500 truncate">
+                              <p className={`text-xs truncate ${uiTheme.muted}`}>
                                 {sourceLabel}
                                 <span aria-hidden="true"> · </span>
                                 <span className="font-mono">
@@ -4736,7 +4749,7 @@ export default function App() {
                         })()}
                       </div>
                     ) : (
-                      <div className="py-2 text-center text-sm text-slate-500">
+                      <div className={`py-2 text-center text-sm ${uiTheme.muted}`}>
                         Chưa có bài hát nào trong thư viện.
                       </div>
                     )}
@@ -4749,7 +4762,7 @@ export default function App() {
                     data-no-player-swipe="true"
                     className="flex items-end gap-2.5 sm:gap-3 pt-0.5"
                   >
-                    <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 text-right pb-0.5 tabular-nums">
+                    <span className={`text-xs font-mono w-10 sm:w-11 text-right pb-0.5 tabular-nums ${uiTheme.timeText}`}>
                       {formatTime(currentTime)}
                     </span>
                     <MarioSeekbar
@@ -4759,9 +4772,10 @@ export default function App() {
                       isEnded={trackEnded}
                       hasTrack={Boolean(currentTrack)}
                       seekbarStyle={appearance.seekbarMarioStyle}
+                      uiColor={resolvedUiColor}
                       onSeek={handleSeek}
                     />
-                    <span className="text-xs font-mono text-slate-500 w-10 sm:w-11 pb-0.5 tabular-nums">
+                    <span className={`text-xs font-mono w-10 sm:w-11 pb-0.5 tabular-nums ${uiTheme.timeText}`}>
                       {formatTime(duration)}
                     </span>
                   </div>
@@ -4776,9 +4790,7 @@ export default function App() {
                       }}
                       aria-label="Phát ngẫu nhiên"
                       className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
-                        shuffle
-                          ? 'text-sky-700 bg-sky-50 shadow-2xs'
-                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                        shuffle ? uiTheme.ctrlActive : uiTheme.ctrlIdle
                       }`}
                     >
                       <Shuffle className="w-4 h-4" />
@@ -4792,9 +4804,7 @@ export default function App() {
                       }}
                       aria-label="Chế độ lặp lại"
                       className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
-                        repeatMode !== 'off'
-                          ? 'text-sky-700 bg-sky-50 shadow-2xs'
-                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                        repeatMode !== 'off' ? uiTheme.ctrlActive : uiTheme.ctrlIdle
                       }`}
                       title={
                         repeatMode === 'all'
@@ -4818,9 +4828,17 @@ export default function App() {
                         handlePrev();
                       }}
                       aria-label="Bài trước"
-                      className="tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                      className={
+                        isCatPawButton
+                          ? 'tnhac-btn-paw-ctrl-press tnhac-landscape-ctrl-btn w-9 h-9 sm:w-11 sm:h-11 shrink-0 aspect-square rounded-full border border-pink-200/95 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-3px_rgba(244,114,182,0.34)] overflow-hidden p-0'
+                          : 'tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100'
+                      }
                     >
-                      <SkipBack className="w-5 h-5" />
+                      {isCatPawButton ? (
+                        <CatPawStepIcon direction="prev" />
+                      ) : (
+                        <SkipBack className="w-5 h-5" />
+                      )}
                     </button>
 
                     <button
@@ -4832,12 +4850,12 @@ export default function App() {
                       aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
                       disabled={!currentTrack}
                       className={
-                        (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                        isCatPawButton
                           ? 'tnhac-btn-paw-press tnhac-landscape-play-btn w-12 h-12 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full border border-pink-300/90 bg-rose-50 disabled:opacity-50 flex items-center justify-center shadow-[0_4px_14px_-3px_rgba(244,114,182,0.42)] mx-0.5 sm:mx-1 overflow-hidden p-0'
-                          : 'tnhac-btn-play-press tnhac-landscape-play-btn w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1'
+                          : `tnhac-btn-play-press tnhac-landscape-play-btn w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full ${uiTheme.solidBtn} text-white disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1`
                       }
                     >
-                      {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+                      {isCatPawButton ? (
                         <CatPawPlayIcon isPlaying={isPlaying} />
                       ) : isPlaying ? (
                         <Pause className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -4853,9 +4871,17 @@ export default function App() {
                         handleNext();
                       }}
                       aria-label="Bài tiếp theo"
-                      className="tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100"
+                      className={
+                        isCatPawButton
+                          ? 'tnhac-btn-paw-ctrl-press tnhac-landscape-ctrl-btn w-9 h-9 sm:w-11 sm:h-11 shrink-0 aspect-square rounded-full border border-pink-200/95 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-3px_rgba(244,114,182,0.34)] overflow-hidden p-0'
+                          : 'tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100'
+                      }
                     >
-                      <SkipForward className="w-5 h-5" />
+                      {isCatPawButton ? (
+                        <CatPawStepIcon direction="next" />
+                      ) : (
+                        <SkipForward className="w-5 h-5" />
+                      )}
                     </button>
 
                     <button
@@ -4876,7 +4902,7 @@ export default function App() {
                       className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center disabled:opacity-40 ${
                         currentTrack && favorites.includes(currentTrack.id)
                           ? 'text-rose-600 bg-rose-50 shadow-2xs'
-                          : 'text-slate-500 hover:text-rose-600 hover:bg-slate-100'
+                          : uiTheme.favIdle
                       }`}
                     >
                       <Heart
@@ -4897,7 +4923,7 @@ export default function App() {
                       }}
                       aria-label="Danh sách đang phát"
                       title="Mở bài đang phát trong Danh sách"
-                      className="tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-500 hover:text-sky-700 hover:bg-sky-50"
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${uiTheme.ctrlIdle}`}
                     >
                       <ListMusic className="w-4 h-4" />
                     </button>
@@ -5060,12 +5086,16 @@ export default function App() {
                           className="w-full h-full object-cover"
                         />
                       </span>
-                      <p className="text-sm font-semibold text-slate-900 truncate">
+                      <p className={`text-sm font-semibold truncate ${uiTheme.heading}`}>
                         {currentTrack.title}
                       </p>
-                      <MiniPlayerWaveform active={isPlaying} className="ml-0.5" />
+                      <MiniPlayerWaveform
+                        active={isPlaying}
+                        activeColorClass={uiTheme.miniWaveActive}
+                        className="ml-0.5"
+                      />
                     </div>
-                    <p className="text-xs text-slate-500 truncate">
+                    <p className={`text-xs truncate ${uiTheme.muted}`}>
                       {!currentTrack.artist?.trim() ||
                       /^(nhạc trên máy|nghệ sĩ chưa rõ|không rõ|unknown|unknown artist|thư mục download|tệp trên máy)$/i.test(
                         currentTrack.artist.trim()
@@ -5077,7 +5107,7 @@ export default function App() {
                 </button>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="hidden sm:inline text-xs font-mono text-slate-500 mr-2">
+                  <span className={`hidden sm:inline text-xs font-mono mr-2 ${uiTheme.muted}`}>
                     {formatTime(currentTime)} / {formatTime(duration)}
                   </span>
                   <button
@@ -5088,9 +5118,17 @@ export default function App() {
                       handlePrev();
                     }}
                     aria-label="Bài trước"
-                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
+                    className={
+                      isCatPawButton
+                        ? 'tnhac-btn-paw-ctrl-press w-8 h-8 shrink-0 aspect-square rounded-full border border-pink-300/85 bg-rose-50/90 flex items-center justify-center shadow-[0_2px_7px_-2px_rgba(244,114,182,0.34)] overflow-hidden p-0'
+                        : 'tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950'
+                    }
                   >
-                    <SkipBack className="w-4 h-4" />
+                    {isCatPawButton ? (
+                      <CatPawStepIcon direction="prev" />
+                    ) : (
+                      <SkipBack className="w-4 h-4" />
+                    )}
                   </button>
                   <button
                     type="button"
@@ -5101,12 +5139,12 @@ export default function App() {
                     }}
                     aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
                     className={
-                      (appearance.playButtonStyle || 'cat-paw') === 'cat-paw'
+                      isCatPawButton
                         ? 'tnhac-btn-paw-press w-10 h-10 shrink-0 aspect-square rounded-full border border-pink-300/90 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-2px_rgba(244,114,182,0.4)] overflow-hidden p-0'
-                        : 'tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full bg-sky-600 text-white hover:bg-sky-700 flex items-center justify-center shadow-sm'
+                        : `tnhac-btn-play-press w-9 h-9 shrink-0 aspect-square rounded-full ${uiTheme.solidBtn} text-white flex items-center justify-center shadow-sm`
                     }
                   >
-                    {(appearance.playButtonStyle || 'cat-paw') === 'cat-paw' ? (
+                    {isCatPawButton ? (
                       <CatPawPlayIcon isPlaying={isPlaying} />
                     ) : isPlaying ? (
                       <Pause className="w-4 h-4" />
@@ -5122,9 +5160,17 @@ export default function App() {
                       handleNext();
                     }}
                     aria-label="Bài tiếp theo"
-                    className="tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950"
+                    className={
+                      isCatPawButton
+                        ? 'tnhac-btn-paw-ctrl-press w-8 h-8 shrink-0 aspect-square rounded-full border border-pink-300/85 bg-rose-50/90 flex items-center justify-center shadow-[0_2px_7px_-2px_rgba(244,114,182,0.34)] overflow-hidden p-0'
+                        : 'tnhac-btn-press p-2 rounded-xl text-slate-700 hover:text-slate-950'
+                    }
                   >
-                    <SkipForward className="w-4 h-4" />
+                    {isCatPawButton ? (
+                      <CatPawStepIcon direction="next" />
+                    ) : (
+                      <SkipForward className="w-4 h-4" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -5143,7 +5189,7 @@ export default function App() {
             style={{ transform: `translate3d(${activeBottomTabIdx * 100}%, 0, 0)` }}
             className="pointer-events-none absolute top-0 left-0 w-1/4 flex justify-center transition-transform duration-300 ease-[cubic-bezier(0.34,1.35,0.64,1)]"
           >
-            <span className="h-[2.5px] w-10 rounded-b-full bg-sky-600/90" />
+            <span className={`h-[2.5px] w-10 rounded-b-full ${uiTheme.bottomTabIndicator}`} />
           </span>
           <button
             type="button"
@@ -5154,7 +5200,9 @@ export default function App() {
               setActiveTab('player');
             }}
             className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              activeTab === 'player' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              activeTab === 'player' && !settingsOpen
+                ? uiTheme.bottomTabActive
+                : uiTheme.bottomTabIdle
             }`}
           >
             <span
@@ -5185,7 +5233,9 @@ export default function App() {
               setActiveTab('library');
             }}
             className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              activeTab === 'library' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              activeTab === 'library' && !settingsOpen
+                ? uiTheme.bottomTabActive
+                : uiTheme.bottomTabIdle
             }`}
           >
             <span
@@ -5214,7 +5264,9 @@ export default function App() {
               setActiveTab('offline');
             }}
             className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              activeTab === 'offline' && !settingsOpen ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              activeTab === 'offline' && !settingsOpen
+                ? uiTheme.bottomTabActive
+                : uiTheme.bottomTabIdle
             }`}
           >
             <span
@@ -5242,7 +5294,9 @@ export default function App() {
               setSettingsOpen((prev) => !prev);
             }}
             className={`[-webkit-tap-highlight-color:transparent] transition-colors flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-              settingsOpen || activeTab === 'admin' ? 'text-sky-700 font-semibold' : 'text-slate-500'
+              settingsOpen || activeTab === 'admin'
+                ? uiTheme.bottomTabActive
+                : uiTheme.bottomTabIdle
             }`}
           >
             <span

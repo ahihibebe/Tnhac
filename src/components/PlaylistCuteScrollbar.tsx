@@ -1,5 +1,6 @@
-import { memo, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { memo, useEffect, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import type { PlaylistScrollbarStyle, SeekbarMarioStyle } from '../types/music';
+import { SeekbarRunnerArtwork, SeekbarRunnerIcon } from './MarioSeekbar';
 
 export const PLAYLIST_SCROLLBAR_OPTIONS: Array<{
   id: PlaylistScrollbarStyle;
@@ -9,14 +10,16 @@ export const PLAYLIST_SCROLLBAR_OPTIONS: Array<{
   { id: 'yarn-roll', label: 'Cuộn len' },
   { id: 'cat-paw', label: 'Chân mèo' },
   { id: 'music-cloud', label: 'Mây nhạc' },
-  { id: 'mario', label: 'Mario' },
+  { id: 'mario', label: 'Nhân vật' },
 ];
 
 export function PlaylistScrollbarIcon({
   styleId = 'cute-cat',
+  marioStyle = 'cat-yarn',
   size = 20,
 }: {
   styleId?: PlaylistScrollbarStyle;
+  marioStyle?: SeekbarMarioStyle;
   size?: number;
 }) {
   if (styleId === 'yarn-roll') {
@@ -68,13 +71,7 @@ export function PlaylistScrollbarIcon({
     );
   }
   if (styleId === 'mario') {
-    return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="17" y="4" width="2.2" height="17" rx="1" fill="#CBD5E1" stroke="#64748B" strokeWidth="0.8" />
-        <path d="M17 5L7 8.5L17 12.5Z" fill="#22C55E" stroke="#15803D" strokeWidth="1" />
-        <circle cx="18.1" cy="3.5" r="2.2" fill="#FACC15" stroke="#B45309" strokeWidth="0.9" />
-      </svg>
-    );
+    return <SeekbarRunnerIcon styleId={marioStyle} size={size} />;
   }
   // cute-cat
   return (
@@ -156,6 +153,22 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
 }: PlaylistCuteScrollbarProps) {
   const isBonked = edgeBonk !== 'none';
   const showLetterBubble = (isDragging || showBubble) && totalCount > 0;
+
+  // Keep bubble letter and counter spans childless in JSX so imperative 60fps
+  // scroll updates (.textContent) never remove React-owned Text nodes.
+  useEffect(() => {
+    const letterEl = railBubbleLetterElRef.current;
+    if (letterEl && !letterEl.textContent) {
+      letterEl.textContent = styleId === 'mario' ? '#' : '♪';
+    }
+    const badgeEl = railBadgeTextElRef.current;
+    if (badgeEl) {
+      const prev = badgeEl.textContent || '';
+      const slashIdx = prev.indexOf('/');
+      const rowPart = slashIdx > 0 ? prev.slice(0, slashIdx) : '1';
+      badgeEl.textContent = `${rowPart}/${totalCount}`;
+    }
+  }, [styleId, totalCount, railBubbleLetterElRef, railBadgeTextElRef]);
 
   const trackLineClass =
     styleId === 'cute-cat'
@@ -427,39 +440,40 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
           }`}
         >
           {styleId === 'music-cloud' ? (
-            <div className="relative flex items-center gap-1.5 rounded-2xl border border-sky-300 bg-gradient-to-br from-white via-sky-50 to-indigo-50 px-2.5 py-1 shadow-md">
+            <div
+              key="cloud-bubble"
+              className="relative flex items-center gap-1.5 rounded-2xl border border-sky-300 bg-gradient-to-br from-white via-sky-50 to-indigo-50 px-2.5 py-1 shadow-md"
+            >
               <span className="pointer-events-none absolute -top-2 left-2 w-3.5 h-2.5 rounded-full bg-white border-t border-l border-sky-300" />
               <span className="pointer-events-none absolute -top-2.5 left-5 w-4 h-3 rounded-full bg-white border-t border-sky-300" />
               <span
                 ref={railBubbleLetterElRef}
                 className="relative z-10 text-sm font-black text-sky-700 leading-none"
-              >
-                ♪
-              </span>
+              />
               <span
                 ref={railBadgeTextElRef}
                 className="relative z-10 text-[10px] font-mono font-bold text-slate-600 whitespace-nowrap tabular-nums"
-              >
-                1/{totalCount}
-              </span>
+              />
             </div>
           ) : styleId === 'mario' ? (
-            <div className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white/95 px-2 py-0.5 shadow-sm">
+            <div
+              key="mario-bubble"
+              className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white/95 px-2 py-0.5 shadow-sm"
+            >
               <span
                 ref={railBubbleLetterElRef}
                 className="text-xs font-extrabold text-sky-700 leading-none"
-              >
-                #
-              </span>
+              />
               <span
                 ref={railBadgeTextElRef}
                 className="text-[11px] font-mono font-bold text-sky-700 whitespace-nowrap tabular-nums"
-              >
-                1/{totalCount}
-              </span>
+              />
             </div>
           ) : (
-            <div className="relative flex items-center gap-1.5 rounded-2xl border border-pink-300/90 bg-gradient-to-br from-rose-50 via-amber-50/95 to-pink-50 px-2.5 py-1 shadow-md">
+            <div
+              key="cat-bubble"
+              className="relative flex items-center gap-1.5 rounded-2xl border border-pink-300/90 bg-gradient-to-br from-rose-50 via-amber-50/95 to-pink-50 px-2.5 py-1 shadow-md"
+            >
               {/* Cute Cat Ears Perched on Top of Letter Bubble */}
               <svg
                 width="26"
@@ -488,15 +502,11 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
               <span
                 ref={railBubbleLetterElRef}
                 className="text-sm font-black text-rose-600 leading-none"
-              >
-                ♪
-              </span>
+              />
               <span
                 ref={railBadgeTextElRef}
                 className="text-[10px] font-mono font-bold text-rose-700/85 whitespace-nowrap tabular-nums"
-              >
-                1/{totalCount}
-              </span>
+              />
             </div>
           )}
         </div>
@@ -704,120 +714,26 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
             </svg>
           )}
 
-          {styleId === 'mario' && (() => {
-            if (marioStyle === 'star-mario') {
-              return (
-                <svg
-                  ref={railSwingElRef}
-                  width="32"
-                  height="42"
-                  viewBox="0 0 32 42"
-                  fill="none"
-                  style={{ transformOrigin: '21px 16px' }}
-                  className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(202,138,4,0.35)]"
-                >
-                  <path
-                    d="M21 6.5L24.1 13L31 14L25.9 18.9L27.2 25.8L21 22.5L14.8 25.8L16.1 18.9L11 14L17.9 13L21 6.5Z"
-                    fill="#FACC15"
-                    stroke="#B45309"
-                    strokeWidth="1.5"
-                    strokeLinejoin="round"
-                  />
-                  <path d="M21 8.8L22.9 12.8L27.1 13.4L24.1 16.3L24.8 20.5L21 18.5" fill="#FEF08A" opacity="0.65" />
-                  <rect x="18.3" y="15.1" width="1.6" height="3.2" rx="0.8" fill="#0F172A" />
-                  <rect x="22.1" y="15.1" width="1.6" height="3.2" rx="0.8" fill="#0F172A" />
-                  <circle cx="18.8" cy="15.8" r="0.5" fill="#FFFFFF" />
-                  <circle cx="22.6" cy="15.8" r="0.5" fill="#FFFFFF" />
-                </svg>
-              );
-            }
-
-            const pal =
-              marioStyle === 'fire-mario'
-                ? {
-                    cap: '#FFFFFF',
-                    capShade: '#E2E8F0',
-                    badge: '#DC2626',
-                    shirt: '#F8FAFC',
-                    overalls: '#DC2626',
-                    overallsDark: '#991B1B',
-                    button: '#FACC15',
-                    shoe: '#92400E',
-                  }
-                : marioStyle === 'ice-mario'
-                  ? {
-                      cap: '#38BDF8',
-                      capShade: '#0284C7',
-                      badge: '#0284C7',
-                      shirt: '#E0F2FE',
-                      overalls: '#0284C7',
-                      overallsDark: '#0369A1',
-                      button: '#FFFFFF',
-                      shoe: '#1E3A8A',
-                    }
-                  : marioStyle === 'luigi'
-                    ? {
-                        cap: '#16A34A',
-                        capShade: '#15803D',
-                        badge: '#16A34A',
-                        shirt: '#22C55E',
-                        overalls: '#1D4ED8',
-                        overallsDark: '#1E3A8A',
-                        button: '#FACC15',
-                        shoe: '#78350F',
-                      }
-                    : {
-                        cap: '#EF4444',
-                        capShade: '#B91C1C',
-                        badge: '#EF4444',
-                        shirt: '#EF4444',
-                        overalls: '#2563EB',
-                        overallsDark: '#1E40AF',
-                        button: '#FACC15',
-                        shoe: '#78350F',
-                      };
-
-            return (
-              <svg
-                ref={railSwingElRef}
-                width="32"
-                height="42"
-                viewBox="0 0 32 42"
-                fill="none"
-                style={{ transformOrigin: '21px 5px' }}
-                className="transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(15,23,42,0.24)]"
-              >
-                <path d="M16.5 16.5L21 6.5" stroke={pal.shirt} strokeWidth="3.2" strokeLinecap="round" />
-                <path d="M16.5 16.5L21 6.5" stroke="#0F172A" strokeOpacity="0.22" strokeWidth="3.2" strokeLinecap="round" />
-                <circle cx="21.2" cy="5.8" r="2.35" fill="#FFFFFF" stroke="#475569" strokeWidth="0.85" />
-                <path d="M16 25.5L20 28.5L17.6 33" stroke={pal.overallsDark} strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
-                <rect x="15.8" y="32" width="4.2" height="2.4" rx="1.1" fill={pal.shoe} stroke="#0F172A" strokeWidth="0.65" />
-                <path d="M12.6 25.5L11.5 31.8L12.6 36" stroke={pal.overalls} strokeWidth="3.3" strokeLinecap="round" strokeLinejoin="round" />
-                <rect x="11" y="35" width="4.5" height="2.5" rx="1.2" fill={pal.shoe} stroke="#0F172A" strokeWidth="0.65" />
-                <rect x="10.2" y="15.2" width="8.4" height="5.4" rx="1.8" fill={pal.shirt} stroke="#0F172A" strokeWidth="0.7" />
-                <rect x="10.6" y="17.2" width="7.8" height="8.6" rx="1.6" fill={pal.overalls} stroke="#0F172A" strokeWidth="0.7" />
-                <rect x="11.6" y="15.3" width="1.6" height="3" fill={pal.overalls} />
-                <rect x="15.6" y="15.3" width="1.6" height="3" fill={pal.overalls} />
-                <circle cx="12.4" cy="19.2" r="0.9" fill={pal.button} />
-                <circle cx="16.4" cy="19.2" r="0.9" fill={pal.button} />
-                <path d="M15.4 18.6L20.4 20.5" stroke={pal.shirt} strokeWidth="3" strokeLinecap="round" />
-                <circle cx="20.8" cy="20.6" r="2.15" fill="#FFFFFF" stroke="#475569" strokeWidth="0.8" />
-                <rect x="9.8" y="10.2" width="9" height="5.4" rx="2" fill="#FDBA74" stroke="#0F172A" strokeWidth="0.7" />
-                <rect x="9.1" y="10.3" width="2.2" height="3.2" rx="0.8" fill="#78350F" />
-                <rect x="17.8" y="11.8" width="2.6" height="2.2" rx="1.1" fill="#FB923C" stroke="#0F172A" strokeWidth="0.6" />
-                <rect x="15.7" y="10.9" width="1.35" height="2" rx="0.65" fill="#0F172A" />
-                <rect x="14.5" y="13.6" width="4.4" height="1.35" rx="0.65" fill="#451A03" />
-                <path d="M8.8 9.8C8.8 6.4 11.4 4.6 14.6 4.6C17.8 4.6 19.8 6.5 19.8 9.8H8.8Z" fill={pal.cap} stroke="#0F172A" strokeWidth="0.7" />
-                <rect x="13.8" y="8.4" width="7.4" height="2" rx="1" fill={pal.capShade} stroke="#0F172A" strokeWidth="0.65" />
-                <circle cx="14.7" cy="7" r="1.75" fill="#FFFFFF" stroke={pal.capShade} strokeWidth="0.4" />
-                {marioStyle === 'luigi' ? (
-                  <path d="M14.2 6.2V7.8H15.4" stroke={pal.badge} strokeWidth="0.85" strokeLinecap="round" strokeLinejoin="round" />
-                ) : (
-                  <path d="M13.8 7.7V6.4L14.7 7.2L15.6 6.4V7.7" stroke={pal.badge} strokeWidth="0.8" strokeLinecap="round" strokeLinejoin="round" />
-                )}
-              </svg>
-            );
-          })()}
+          {styleId === 'mario' && (
+            <svg
+              ref={railSwingElRef}
+              width="32"
+              height="42"
+              viewBox="0 0 32 42"
+              fill="none"
+              style={{ transformOrigin: '16px 14px' }}
+              className="overflow-visible transition-transform duration-150 ease-out drop-shadow-[0_2px_4px_rgba(15,23,42,0.22)]"
+            >
+              <g transform="translate(2, 8) scale(1.16)">
+                <SeekbarRunnerArtwork
+                  styleId={marioStyle}
+                  isRunning={isDragging}
+                  isJumpingPause={isBonked}
+                  isSeeking={isDragging && marioStyle === 'cat-yarn'}
+                />
+              </g>
+            </svg>
+          )}
         </div>
       </div>
     </div>

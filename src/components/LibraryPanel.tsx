@@ -5,6 +5,7 @@ import type { AppearanceSettings, B2ConfigStatus, FormatFilter, Track } from '..
 import { formatBitAndKhz, formatFileSize, formatGb, formatMbAndGb } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
 import { triggerListRowTapGlow } from '../utils/tapEffects';
+import { getUiThemePalette, resolveUiColor } from '../utils/themeColors';
 import { TrackCoverImage } from './TrackCoverImage';
 
 export type LibrarySourceTab = 'all' | 'online' | 'offline';
@@ -81,6 +82,7 @@ export const LibraryPanel = memo(function LibraryPanel({
   onSelectTrackToPlay,
 }: LibraryPanelProps) {
   const isDesktop = useIsDesktop();
+  const uiTheme = getUiThemePalette(resolveUiColor(appearance));
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
     filteredLibraryTracks.length,
     `${librarySourceTab}:${formatFilter}:${searchQuery}`,
@@ -97,12 +99,12 @@ export const LibraryPanel = memo(function LibraryPanel({
       <div className="px-4 sm:px-6 py-3.5 sm:py-5 border-b border-white/50 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">Kho nhạc cá nhân</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h1 className={`text-xl font-bold ${uiTheme.heading}`}>Kho nhạc cá nhân</h1>
+            <p className={`text-xs mt-0.5 ${uiTheme.muted}`}>
               Nhạc Online: {onlineTracksCount} bài · Nhạc Offline: {offlineTracksCount} bài
               {b2Status.configured ? ` · Backblaze B2 (${b2Status.bucketName})` : ''}
             </p>
-            <p className="text-xs font-mono text-sky-700 mt-1">
+            <p className={`text-xs font-mono mt-1 ${uiTheme.accentLink}`}>
               Lưu trữ Nhạc Online: Đã dùng {formatMbAndGb(onlineUsedBytes)} /{' '}
               {formatGb(onlineQuotaBytes)} · Còn trống {formatGb(onlineRemainingBytes)}
             </p>
@@ -114,9 +116,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               type="button"
               onClick={() => onLibrarySourceTabChange('all')}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                librarySourceTab === 'all'
-                  ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
-                  : 'text-slate-600 hover:text-slate-900'
+                librarySourceTab === 'all' ? uiTheme.subTabActive : uiTheme.subTabIdle
               }`}
             >
               Tất cả ({allTracksCount})
@@ -125,9 +125,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               type="button"
               onClick={() => onLibrarySourceTabChange('online')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                librarySourceTab === 'online'
-                  ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
-                  : 'text-slate-600 hover:text-slate-900'
+                librarySourceTab === 'online' ? uiTheme.subTabActive : uiTheme.subTabIdle
               }`}
             >
               <Cloud className="w-3.5 h-3.5" />
@@ -137,9 +135,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               type="button"
               onClick={() => onLibrarySourceTabChange('offline')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                librarySourceTab === 'offline'
-                  ? 'bg-white/90 text-sky-700 shadow-xs border border-white/85'
-                  : 'text-slate-600 hover:text-slate-900'
+                librarySourceTab === 'offline' ? uiTheme.subTabActive : uiTheme.subTabIdle
               }`}
             >
               <HardDrive className="w-3.5 h-3.5" />
@@ -151,27 +147,27 @@ export const LibraryPanel = memo(function LibraryPanel({
         {/* Search Input + Format Filter Menu underneath */}
         <div className="space-y-2.5">
           <div className="relative max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search
+              className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${uiTheme.searchIcon}`}
+            />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
               placeholder="Tìm kiếm bài hát, ca sĩ, album..."
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-xl tnhac-glass-3d-sub text-slate-900 focus:outline-none focus:border-sky-600"
+              className={`w-full pl-9 pr-3 py-2 text-sm rounded-xl tnhac-glass-3d-sub focus:outline-none ${uiTheme.searchInput}`}
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-slate-500 mr-1">Định dạng:</span>
+            <span className={`text-xs mr-1 ${uiTheme.muted}`}>Định dạng:</span>
             {(librarySourceTab === 'offline' ? offlineFormatOptions : formatOptions).map((fmt) => (
               <button
                 key={fmt.id}
                 type="button"
                 onClick={() => onFormatFilterChange(fmt.id)}
                 className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  formatFilter === fmt.id
-                    ? 'border border-sky-500 bg-sky-50/90 text-sky-700 font-semibold'
-                    : 'tnhac-glass-3d-sub text-slate-700 hover:text-sky-700'
+                  formatFilter === fmt.id ? uiTheme.chipActive : uiTheme.chipIdle
                 }`}
               >
                 {fmt.label}
@@ -185,10 +181,10 @@ export const LibraryPanel = memo(function LibraryPanel({
           <div className="rounded-xl tnhac-glass-3d-sub p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
-                <p className="text-sm font-semibold text-slate-900">
+                <p className={`text-sm font-semibold ${uiTheme.heading}`}>
                   Quét nhạc Offline trên máy
                 </p>
-                <p className="text-xs text-slate-500">
+                <p className={`text-xs ${uiTheme.muted}`}>
                   {offlineMessage ||
                     'Quét nhanh nhạc trên thiết bị để phát trực tiếp không cần tải lên mạng.'}
                 </p>
@@ -199,7 +195,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                   type="button"
                   disabled={scanningOffline}
                   onClick={onScanDownloadsFolder}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 ${uiTheme.solidBtn}`}
                 >
                   <FolderSearch className="w-3.5 h-3.5" />
                   <span>{scanningOffline ? 'Đang quét nhạc...' : 'Quét nhạc'}</span>
@@ -220,7 +216,9 @@ export const LibraryPanel = memo(function LibraryPanel({
 
             {scanningOffline && offlineScanStats && (
               <div className="space-y-1.5 pt-1 border-t border-slate-200/70">
-                <div className="flex items-center justify-between text-xs text-sky-800 font-medium">
+                <div
+                  className={`flex items-center justify-between text-xs font-medium ${uiTheme.scanTextStrong}`}
+                >
                   <span className="truncate">
                     {offlineScanStats.phase === 'discovering'
                       ? `Đang dò tệp trong ${offlineScanStats.folderName} (${offlineScanStats.scanned})...`
@@ -235,7 +233,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
                   <div
-                    className="h-full bg-sky-600 transition-all duration-150"
+                    className={`h-full transition-all duration-150 ${uiTheme.progressBar}`}
                     style={{
                       width: `${
                         offlineScanStats.total > 0
@@ -256,8 +254,8 @@ export const LibraryPanel = memo(function LibraryPanel({
 
       {filteredLibraryTracks.length === 0 ? (
         <div className="p-12 text-center space-y-3">
-          <Music2 className="w-8 h-8 text-slate-300 mx-auto" />
-          <p className="text-sm text-slate-500">
+          <Music2 className={`w-8 h-8 mx-auto ${uiTheme.emptyIcon}`} />
+          <p className={`text-sm ${uiTheme.muted}`}>
             {librarySourceTab === 'offline'
               ? 'Chưa có bài hát Offline nào. Bấm "Quét nhạc" ở trên để quét nhạc trên máy.'
               : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
@@ -278,10 +276,12 @@ export const LibraryPanel = memo(function LibraryPanel({
                   onSelectTrackToPlay(track);
                 }}
                 className={`tnhac-list-row tnhac-row-press w-full pl-1.5 pr-3 py-3 flex items-center gap-2 text-left ${
-                  isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
+                  isActive ? uiTheme.rowActiveBg : 'hover:bg-slate-50/80'
                 }`}
               >
-                <span className="min-w-[18px] text-[11px] font-mono text-slate-400 text-center tabular-nums shrink-0">
+                <span
+                  className={`min-w-[18px] text-[11px] font-mono text-center tabular-nums shrink-0 ${uiTheme.muted}`}
+                >
                   {String(idx + 1).padStart(2, '0')}
                 </span>
                 <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
@@ -297,19 +297,21 @@ export const LibraryPanel = memo(function LibraryPanel({
                 <div className="min-w-0 flex-1">
                   <p
                     className={`text-sm truncate ${
-                      isActive ? 'text-sky-700 font-semibold' : 'text-slate-900 font-medium'
+                      isActive
+                        ? `${uiTheme.titleActive} font-semibold`
+                        : `${uiTheme.heading} font-medium`
                     }`}
                   >
                     {track.title}
                   </p>
-                  <p className="text-xs text-slate-500 truncate">
+                  <p className={`text-xs truncate ${uiTheme.muted}`}>
                     {track.artist}
                     <span aria-hidden="true"> · </span>
                     <span className="font-mono">{track.format}</span>
                     {bitKhz ? (
                       <>
                         <span aria-hidden="true"> · </span>
-                        <span className="font-mono text-sky-700">{bitKhz}</span>
+                        <span className={`font-mono ${uiTheme.accentText}`}>{bitKhz}</span>
                       </>
                     ) : null}
                     <span aria-hidden="true"> · </span>
@@ -322,7 +324,7 @@ export const LibraryPanel = memo(function LibraryPanel({
                     </span>
                   </p>
                 </div>
-                <span className="text-xs font-mono text-slate-400 shrink-0">
+                <span className={`text-xs font-mono shrink-0 ${uiTheme.muted}`}>
                   {formatFileSize(track.fileSize)}
                 </span>
               </button>
@@ -333,7 +335,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               <button
                 type="button"
                 onClick={showMore}
-                className="text-xs font-semibold text-sky-700 hover:underline"
+                className={`text-xs font-semibold hover:underline ${uiTheme.accentLink}`}
               >
                 Tải thêm ({filteredLibraryTracks.length - visibleCount} bài còn lại)
               </button>
@@ -344,7 +346,7 @@ export const LibraryPanel = memo(function LibraryPanel({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-100 text-xs font-semibold text-slate-500">
+              <tr className={`border-b border-slate-100 text-xs font-semibold ${uiTheme.tableHeader}`}>
                 <th className="py-3 pl-2.5 pr-1.5 w-8">#</th>
                 <th className="py-3 pl-1.5 pr-3">Bài hát</th>
                 <th className="py-3 px-3">Ca sĩ</th>
@@ -374,13 +376,13 @@ export const LibraryPanel = memo(function LibraryPanel({
                       onSelectTrackToPlay(track);
                     }}
                     className={`tnhac-list-row tnhac-row-press cursor-pointer ${
-                      isActive ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'
+                      isActive ? uiTheme.rowActiveBg : 'hover:bg-slate-50/80'
                     }`}
                   >
-                    <td className="py-3 pl-2.5 pr-1.5 font-mono text-xs text-slate-400 tabular-nums">
+                    <td className={`py-3 pl-2.5 pr-1.5 font-mono text-xs tabular-nums ${uiTheme.muted}`}>
                       {String(idx + 1).padStart(2, '0')}
                     </td>
-                    <td className="py-3 pl-1.5 pr-3 font-medium text-slate-900">
+                    <td className={`py-3 pl-1.5 pr-3 font-medium ${uiTheme.heading}`}>
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 shrink-0 bg-white">
                           <TrackCoverImage
@@ -392,25 +394,27 @@ export const LibraryPanel = memo(function LibraryPanel({
                             className="w-full h-full object-cover"
                           />
                         </div>
-                        <span className={isActive ? 'text-sky-700 font-semibold' : ''}>
+                        <span className={isActive ? `${uiTheme.titleActive} font-semibold` : ''}>
                           {track.title}
                         </span>
                       </div>
                     </td>
-                    <td className="py-3 px-3 text-slate-600">{track.artist}</td>
-                    <td className="py-3 px-3 text-slate-500 hidden md:table-cell">{track.album}</td>
-                    <td className="py-3 px-3 text-xs text-slate-500 hidden sm:table-cell">
+                    <td className={`py-3 px-3 ${uiTheme.muted}`}>{track.artist}</td>
+                    <td className={`py-3 px-3 hidden md:table-cell ${uiTheme.muted}`}>
+                      {track.album}
+                    </td>
+                    <td className={`py-3 px-3 text-xs hidden sm:table-cell ${uiTheme.muted}`}>
                       {track.source === 'b2'
                         ? 'Online · Backblaze B2'
                         : track.source === 'offline'
                           ? 'Offline · Trên máy'
                           : 'Online · Máy chủ'}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono text-xs text-slate-500">
+                    <td className={`py-3 px-3 text-right font-mono text-xs ${uiTheme.accentText}`}>
                       {track.format}
                       {bitKhz ? ` · ${bitKhz}` : ''}
                     </td>
-                    <td className="py-3 pl-3 pr-6 text-right font-mono text-xs text-slate-500">
+                    <td className={`py-3 pl-3 pr-6 text-right font-mono text-xs ${uiTheme.muted}`}>
                       {formatFileSize(track.fileSize)}
                     </td>
                   </tr>
@@ -423,7 +427,7 @@ export const LibraryPanel = memo(function LibraryPanel({
               <button
                 type="button"
                 onClick={showMore}
-                className="text-xs font-semibold text-sky-700 hover:underline"
+                className={`text-xs font-semibold hover:underline ${uiTheme.accentLink}`}
               >
                 Tải thêm ({filteredLibraryTracks.length - visibleCount} bài còn lại)
               </button>
