@@ -135,9 +135,18 @@ export const MarqueeText = memo(function MarqueeText({
 
     const raf = requestAnimationFrame(measure);
     const unsub = subscribeResize(measure);
+    const containerEl = containerRef.current;
+    let ro: ResizeObserver | null = null;
+    if (containerEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        measure();
+      });
+      ro.observe(containerEl);
+    }
     return () => {
       cancelAnimationFrame(raf);
       unsub();
+      ro?.disconnect();
     };
   }, [activeSignature, alwaysScroll, isMultiLine]);
 
@@ -173,7 +182,7 @@ export const MarqueeText = memo(function MarqueeText({
     return (
       <div
         ref={containerRef}
-        className={`overflow-hidden whitespace-nowrap min-w-0 ${center ? 'text-center' : ''} ${className}`}
+        className={`overflow-hidden whitespace-nowrap min-w-0 max-w-full ${center ? 'text-center' : ''} ${className}`}
       >
         <span ref={textRef} className="inline-flex items-center whitespace-nowrap">
           {renderMarqueeItem(activeItem)}
@@ -188,7 +197,7 @@ export const MarqueeText = memo(function MarqueeText({
   return (
     <div
       ref={containerRef}
-      className={`relative overflow-hidden whitespace-nowrap min-w-0 text-left ${className}`}
+      className={`relative overflow-hidden whitespace-nowrap min-w-0 max-w-full text-left ${className}`}
       style={{
         maskImage:
           'linear-gradient(to right, transparent 0%, black 5%, black 95%, transparent 100%)',

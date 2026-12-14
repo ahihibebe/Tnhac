@@ -6,7 +6,8 @@ export type UiSoundKind =
   | 'next'
   | 'toggle'
   | 'favorite'
-  | 'select';
+  | 'select'
+  | 'dice';
 
 let uiAudioCtx: AudioContext | null = null;
 let uiSoundsEnabled = true;
@@ -161,6 +162,13 @@ export function playUiSound(kind: UiSoundKind = 'tap'): void {
       case 'select': {
         scheduleTone(ctx, t, 0.046, 587.33, 880.0, 0.065, 'sine');
         scheduleTone(ctx, t + 0.02, 0.05, 880.0, 1046.5, 0.035, 'triangle');
+        break;
+      }
+      case 'dice': {
+        scheduleTone(ctx, t, 0.026, 740, 520, 0.055, 'triangle');
+        scheduleTone(ctx, t + 0.045, 0.026, 860, 620, 0.052, 'triangle');
+        scheduleTone(ctx, t + 0.09, 0.03, 980, 760, 0.048, 'triangle');
+        scheduleTone(ctx, t + 0.135, 0.08, 783.99, 1174.66, 0.058, 'sine');
         break;
       }
       case 'tap':

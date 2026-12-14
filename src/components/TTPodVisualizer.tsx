@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Mouse
 import { AudioWaveform, Check, Clock3, Copy, FileText, Loader2, Pause, Pencil, Play, Plus, RotateCcw, Save, Search, SkipBack, SkipForward, Trash2, Undo2, X } from 'lucide-react';
 import type { AppearanceSettings, Track, VisualizerMode } from '../types/music';
 import { alignLyricsWithAi, cleanTitleAndArtistForSearch } from '../utils/lyricsOnline';
+import { detectVocalPhraseTimestampsOffline } from '../utils/offlineLyricsAlign';
 import { buildLineKaraokeTokens, parseLyrics } from '../utils/format';
 import { getUiThemePalette, resolveUiColor } from '../utils/themeColors';
 import { TrackCoverImage } from './TrackCoverImage';
@@ -749,7 +750,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     alignAbortRef.current = controller;
     setAutoAnalyzingAll(true);
     setAutoSyncIsError(false);
-    setAutoSyncNotice('AI đang nghe giọng hát & căn chuẩn nhịp từng câu...');
+    setAutoSyncNotice('Đang phân tích nhịp giọng hát trên máy (không cần mạng)...');
     setCreatorTab('sync');
 
     try {
@@ -772,9 +773,69 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       setStudioLines(timedLines);
       setLyricsDraft(serializeStudioLines(timedLines));
       setActiveSyncIdx(0);
-      await autoSaveCompletedLyrics(
-        timedLines,
-        `AI đã căn chuẩn nhịp ${timedLines.length} dòng & tự động lưu (.lrc)!`
+      const noticeMsg = result.usedAudioAnalysis
+        ? `Đã phân tích âm thanh trên máy & bắt nhịp ${timedLines.length} dòng (.lrc)!`
+        : `Đã ước lượng nhịp ${timedLines.length} dòng offline & tự lưu (.lrc)!`;
+      await autoSaveCompletedLyrics(timedLines, noticeMsg);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setAutoSyncIsError(true);
+      setAutoSyncNotice(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tự bắt nhịp lúc này. Bạn có thể nhấn Space hoặc nút Gắn để chấm tay.'
+      );
+    } finally {
+      if (alignAbortRef.current === controller) {
+        alignAbortRef.current = null;
+      }
+      setAutoAnalyzingAll(false);
+    }
+  };
+
+  const handleGenerateOfflineVocalSlots = async () => {
+    if (!track) return;
+    if (autoAnalyzingAll) {
+      cancelAiAlign();
+      setAutoSyncIsError(false);
+      setAutoSyncNotice('Đã dừng dò nhịp giọng hát.');
+      return;
+    }
+    clearAutoCloseTimer();
+    cancelAiAlign();
+
+    const controller = new AbortController();
+    alignAbortRef.current = controller;
+    setAutoAnalyzingAll(true);
+    setAutoSyncIsError(false);
+    setAutoSyncNotice('Đang dò các đoạn giọng hát trên máy (không cần mạng)...');
+    setCreatorTab('sync');
+
+    try {
+      const result = await detectVocalPhraseTimestampsOffline({
+        track,
+        duration: durationRef.current,
+        resolveAudioUrl: onResolveAudioUrl,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+
+      const slotLines: StudioLyricLine[] = result.timestamps.map((ts, idx) => {
+        studioLineIdRef.current += 1;
+        return {
+          id: studioLineIdRef.current,
+          time: ts,
+          text: `Câu hát ${idx + 1}`,
+        };
+      });
+      setStudioLines(slotLines);
+      setLyricsDraft(serializeStudioLines(slotLines));
+      setActiveSyncIdx(0);
+      setAutoSyncIsError(false);
+      setAutoSyncNotice(
+        result.usedAudioAnalysis
+          ? `Đã dò ${slotLines.length} mốc giọng hát offline! Chuyển Soạn chữ để điền lời rồi Lưu.`
+          : `Đã tạo ${slotLines.length} mốc thời gian offline! Chuyển Soạn chữ để điền lời rồi Lưu.`
       );
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -782,7 +843,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       setAutoSyncNotice(
         err instanceof Error
           ? err.message
-          : 'Không thể AI bắt nhịp lúc này. Bạn có thể nhấn Space hoặc nút Gắn để chấm tay.'
+          : 'Không thể dò giọng hát lúc này. Bạn có thể thêm dòng thủ công.'
       );
     } finally {
       if (alignAbortRef.current === controller) {
@@ -941,7 +1002,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
     if (autoAnalyzingAll) {
       cancelAiAlign();
       setAutoSyncIsError(false);
-      setAutoSyncNotice('Đã dừng AI bắt nhịp. Bạn có thể nhấn Space hoặc Gắn để chấm tay.');
+      setAutoSyncNotice('Đã dừng bắt nhịp tự động. Bạn có thể nhấn Space hoặc Gắn để chấm tay.');
       return;
     }
     const sourceLines =
@@ -1604,16 +1665,45 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                         Chưa có dòng lời để chấm nhịp khi nghe
                       </p>
                       <p className="text-[11px] text-slate-400 max-w-xs leading-snug">
-                        Nhập từng dòng bên dưới hoặc chuyển sang tab Soạn chữ để dán toàn bộ lời bài hát.
+                        Dán lời ở Soạn chữ để tự bắt nhịp offline, hoặc dò sẵn mốc giọng hát ngay từ bài nhạc.
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => switchCreatorTab('text')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-sky-500 text-white hover:bg-sky-400 transition-colors"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>Nhập hoặc dán lời bài hát</span>
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => switchCreatorTab('text')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-sky-500 text-white hover:bg-sky-400 transition-colors whitespace-nowrap"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Nhập hoặc dán lời</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!track}
+                          onClick={handleGenerateOfflineVocalSlots}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-400/45 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/35 disabled:opacity-45 transition-colors whitespace-nowrap"
+                        >
+                          {autoAnalyzingAll ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <AudioWaveform className="w-3.5 h-3.5" />
+                          )}
+                          <span>{autoAnalyzingAll ? 'Dừng dò' : 'Tạo mốc từ nhạc (offline)'}</span>
+                        </button>
+                      </div>
+                      {autoSyncNotice && (
+                        <div
+                          className={`mt-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium max-w-full ${
+                            autoSyncIsError
+                              ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                              : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                          }`}
+                        >
+                          {autoAnalyzingAll && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          )}
+                          <span className="min-w-0 truncate">{autoSyncNotice}</span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -1758,7 +1848,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                         <button
                           type="button"
                           onClick={handleAutoSyncAllTrack}
-                          title="AI nghe trực tiếp giọng hát để tự bắt chuẩn nhịp từng câu & tự lưu"
+                          title="Phân tích âm thanh trực tiếp trên máy (không cần mạng) để tự bắt nhịp từng câu & tự lưu"
                           className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-all whitespace-nowrap shrink-0 ${
                             autoAnalyzingAll
                               ? 'border-emerald-300 bg-emerald-500 text-white shadow-[0_0_12px_rgba(16,185,129,0.5)]'
@@ -1770,7 +1860,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                           ) : (
                             <AudioWaveform className="w-3.5 h-3.5 shrink-0" />
                           )}
-                          <span>{autoAnalyzingAll ? 'Dừng AI' : 'Tự bắt nhịp'}</span>
+                          <span>{autoAnalyzingAll ? 'Dừng' : 'Tự bắt nhịp'}</span>
                         </button>
                       </div>
                     </>
@@ -1793,9 +1883,23 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                         void runAiAutoAlign(parsed);
                       }
                     }}
-                    placeholder={'Nhập hoặc dán lời bài hát tại đây...\nKhi dán lời vào, AI sẽ nghe giọng hát để tự bắt nhịp chuẩn từng câu và tự lưu khi xong!'}
+                    placeholder={'Nhập hoặc dán lời bài hát tại đây...\nKhi dán lời vào, ứng dụng tự phân tích nhịp hát trực tiếp trên máy (không cần mạng / máy chủ) và tự lưu!'}
                     className="flex-1 min-h-0 w-full resize-none rounded-xl border border-white/25 bg-slate-900/80 px-3 py-2 text-xs font-mono text-white placeholder:text-slate-400 focus:outline-none focus:border-sky-400 leading-relaxed"
                   />
+                  {autoSyncNotice && (
+                    <div
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium shrink-0 ${
+                        autoSyncIsError
+                          ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                          : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                      }`}
+                    >
+                      {autoAnalyzingAll && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      )}
+                      <span className="min-w-0 truncate">{autoSyncNotice}</span>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
                     <button
                       type="button"
@@ -1821,8 +1925,17 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={!lyricsDraft.trim() || autoAnalyzingAll}
-                        onClick={handleAutoSyncAllTrack}
+                        disabled={!track || autoAnalyzingAll}
+                        onClick={
+                          lyricsDraft.trim()
+                            ? handleAutoSyncAllTrack
+                            : handleGenerateOfflineVocalSlots
+                        }
+                        title={
+                          lyricsDraft.trim()
+                            ? 'Phân tích âm thanh trên máy để bắt nhịp lời đã nhập (offline)'
+                            : 'Dò giọng hát trên máy để tạo sẵn khung mốc thời gian (offline)'
+                        }
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border border-emerald-400/50 bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/40 disabled:opacity-40 transition-colors whitespace-nowrap"
                       >
                         {autoAnalyzingAll ? (
@@ -1830,7 +1943,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                         ) : (
                           <AudioWaveform className="w-3 h-3" />
                         )}
-                        <span>Tự bắt nhịp</span>
+                        <span>
+                          {lyricsDraft.trim() ? 'Tự bắt nhịp' : 'Tạo mốc từ nhạc'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -2169,7 +2284,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border border-emerald-400/50 bg-emerald-500/25 text-emerald-100 hover:bg-emerald-500/40 disabled:opacity-45 shadow-sm transition-colors whitespace-nowrap"
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  <span>Tự tạo lời khi nghe</span>
+                  <span>Tự tạo lời (offline)</span>
                 </button>
 
                 {!editingSearch && !lyricsSearchState?.error && (

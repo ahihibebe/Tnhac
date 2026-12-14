@@ -168,6 +168,7 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   uiThemeColor: 'auto',
   glass3dEnabled: true,
   buttonSoundsEnabled: true,
+  shakeToNextEnabled: true,
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
@@ -520,6 +521,8 @@ function loadSavedAppearance(): AppearanceSettings {
         typeof parsed.glass3dEnabled === 'boolean' ? parsed.glass3dEnabled : true,
       buttonSoundsEnabled:
         typeof parsed.buttonSoundsEnabled === 'boolean' ? parsed.buttonSoundsEnabled : true,
+      shakeToNextEnabled:
+        typeof parsed.shakeToNextEnabled === 'boolean' ? parsed.shakeToNextEnabled : true,
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -744,6 +747,8 @@ export default function App() {
   const playerSectionRef = useRef<HTMLElement | null>(null);
   const [playerDragY, setPlayerDragY] = useState(0);
   const [isPlayerDragging, setIsPlayerDragging] = useState(false);
+  const [diceShaking, setDiceShaking] = useState(false);
+  const diceShakeTimerRef = useRef<number | null>(null);
 
   // Settings & Cast Modal
   const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
@@ -2507,6 +2512,38 @@ export default function App() {
     playTrack(playbackQueue[nextIdx]);
   }, [playbackQueue, currentTrack, shuffle, playTrack]);
 
+  const triggerDiceVisualShake = useCallback(() => {
+    setDiceShaking(false);
+    if (diceShakeTimerRef.current !== null) {
+      window.clearTimeout(diceShakeTimerRef.current);
+      diceShakeTimerRef.current = null;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate([38, 32, 62]);
+      } catch {
+        // Ignore vibration errors when blocked by device/browser policy
+      }
+    }
+    window.requestAnimationFrame(() => {
+      setDiceShaking(true);
+      diceShakeTimerRef.current = window.setTimeout(() => {
+        diceShakeTimerRef.current = null;
+        setDiceShaking(false);
+      }, 600);
+    });
+  }, []);
+
+  const handleShakeRandomNext = useCallback(() => {
+    if (playbackQueue.length === 0) return;
+    triggerDiceVisualShake();
+    playUiSound('dice');
+    handleNext();
+  }, [playbackQueue.length, triggerDiceVisualShake, handleNext]);
+
+  const handleShakeRandomNextRef = useRef(handleShakeRandomNext);
+  handleShakeRandomNextRef.current = handleShakeRandomNext;
+
   const handleSeek = useCallback(
     (timeSec: number) => {
       if (chromecast.activeDevice) {
@@ -3826,6 +3863,77 @@ export default function App() {
     setUiSoundsEnabled(appearance.buttonSoundsEnabled !== false);
   }, [appearance.buttonSoundsEnabled]);
 
+  useEffect(() => {
+    return () => {
+      if (diceShakeTimerRef.current !== null) {
+        window.clearTimeout(diceShakeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const shakeToNextEnabled = appearance.shakeToNextEnabled !== false;
+  useEffect(() => {
+    if (!shakeToNextEnabled || isAppHidden || typeof window === 'undefined') return;
+    if (!('DeviceMotionEvent' in window)) return;
+
+    let gx = 0;
+    let gy = 0;
+    let gz = 0;
+    let initialized = false;
+    let hitCount = 0;
+    let firstHitAt = 0;
+    let lastTriggeredAt = 0;
+
+    const onDeviceMotion = (e: DeviceMotionEvent) => {
+      const acc = e.accelerationIncludingGravity || e.acceleration;
+      if (!acc) return;
+      const x = Number(acc.x) || 0;
+      const y = Number(acc.y) || 0;
+      const z = Number(acc.z) || 0;
+
+      if (!initialized) {
+        gx = x;
+        gy = y;
+        gz = z;
+        initialized = true;
+        return;
+      }
+
+      if (e.accelerationIncludingGravity) {
+        gx = 0.8 * gx + 0.2 * x;
+        gy = 0.8 * gy + 0.2 * y;
+        gz = 0.8 * gz + 0.2 * z;
+      } else {
+        gx = 0;
+        gy = 0;
+        gz = 0;
+      }
+
+      const mag = Math.hypot(x - gx, y - gy, z - gz);
+      const now = performance.now();
+      if (now - lastTriggeredAt < 1500) return;
+
+      if (mag > 14.5) {
+        if (now - firstHitAt > 480) {
+          hitCount = 1;
+          firstHitAt = now;
+        } else {
+          hitCount += 1;
+        }
+        if (hitCount >= 2) {
+          hitCount = 0;
+          lastTriggeredAt = now;
+          handleShakeRandomNextRef.current();
+        }
+      }
+    };
+
+    window.addEventListener('devicemotion', onDeviceMotion);
+    return () => {
+      window.removeEventListener('devicemotion', onDeviceMotion);
+    };
+  }, [shakeToNextEnabled, isAppHidden]);
+
   const hasWallpaper = Boolean(appearance.wallpaperUrl);
 
   const surfaceStyle: CSSProperties = useMemo(() => {
@@ -4211,7 +4319,15 @@ export default function App() {
           }`}
         >
           {/* Keep player mounted (hidden off-tab) for instant 0ms switch-back */}
-          <div className={activeTab === 'player' ? 'tnhac-landscape-player-wrap max-w-3xl mx-auto w-full flex-1 flex flex-col min-h-0' : 'hidden'}>
+          <div
+            className={
+              activeTab === 'player'
+                ? `tnhac-landscape-player-wrap max-w-3xl mx-auto w-full flex-1 flex flex-col min-h-0 ${
+                    diceShaking ? 'animate-tnhac-player-shake' : ''
+                  }`
+                : 'hidden'
+            }
+          >
               {/* Focal Stage: TTPod Spectrum & Player Controls */}
               <section
                 ref={playerSectionRef}
@@ -4226,21 +4342,74 @@ export default function App() {
               >
                 {/* Top Compact Visualizer & EQ Single-Row Toolbar */}
                 <div ref={toolbarRef} className="tnhac-landscape-player-toolbar flex items-center justify-between gap-2">
-                  {/* Left Group: Collapse-to-playlist Chevron + Compact Visualizer Mode Selector */}
+                  {/* Left Group: TTPod Single-Die Shake + Visualizer Mode */}
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
+                      disabled={playbackQueue.length === 0}
                       onClick={() => {
-                        playUiSound('tap');
-                        handleJumpToPlayingInList();
+                        if (shakeToNextEnabled && typeof window !== 'undefined') {
+                          const dm = window.DeviceMotionEvent as unknown as {
+                            requestPermission?: () => Promise<'granted' | 'denied'>;
+                          };
+                          if (typeof dm?.requestPermission === 'function') {
+                            dm.requestPermission().catch(() => {});
+                          }
+                        }
+                        handleShakeRandomNext();
                       }}
-                      aria-label="Cuộn về danh sách phát"
-                      title="Cuộn về danh sách phát"
-                      className={`tnhac-btn-press inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 ${
-                        playerDragY >= 58 ? uiTheme.toolbarBtnOpen : uiTheme.toolbarBtnIdle
+                      aria-label="Lắc xúc xắc chuyển bài tiếp theo"
+                      title={
+                        shakeToNextEnabled
+                          ? 'Lắc máy hoặc bấm xúc xắc để chuyển bài tiếp theo (TTPod)'
+                          : 'Bấm xúc xắc để chuyển bài tiếp theo (đang tắt cảm biến lắc)'
+                      }
+                      className={`relative tnhac-btn-press inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 disabled:opacity-45 ${
+                        diceShaking ? uiTheme.toolbarBtnOpen : uiTheme.toolbarBtnIdle
                       }`}
                     >
-                      <ChevronDown className="w-4 h-4 stroke-[2.25]" />
+                      {diceShaking && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute inset-0 rounded-lg border-2 border-current animate-tnhac-shake-ring ${uiTheme.toolbarIcon}`}
+                        />
+                      )}
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        aria-hidden="true"
+                        className={`w-[18px] h-[18px] ${uiTheme.toolbarIcon} ${
+                          diceShaking ? 'animate-tnhac-dice-shake' : ''
+                        }`}
+                      >
+                        <g transform="rotate(-12 9.8 13.5)">
+                          <rect
+                            x="3.8"
+                            y="7.5"
+                            width="12"
+                            height="12"
+                            rx="2.6"
+                            stroke="currentColor"
+                            strokeWidth="1.9"
+                          />
+                          <circle cx="7.2" cy="10.9" r="1.05" fill="currentColor" />
+                          <circle cx="9.8" cy="13.5" r="1.05" fill="currentColor" />
+                          <circle cx="12.4" cy="16.1" r="1.05" fill="currentColor" />
+                        </g>
+                        <path
+                          d="M13.2 4.3a8.2 8.2 0 0 1 7.3 7.6"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M18.1 10.1l2.4 2.3 2.1-2.5"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
                     </button>
 
                     <div className="relative">
@@ -4502,7 +4671,7 @@ export default function App() {
                             className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 disabled:opacity-40 disabled:pointer-events-none transition-colors text-left"
                           >
                             <Captions className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>Tự tạo lời khi nghe</span>
+                            <span>Tự tạo lời (offline)</span>
                           </button>
 
                           <div className="my-1 border-t border-slate-200/70" />
@@ -5055,7 +5224,7 @@ export default function App() {
                     triggerSpringGlowTap(e.currentTarget, 'bar');
                     setActiveTab('player');
                   }}
-                  className="tnhac-mini-info-press flex items-center gap-3 min-w-0 text-left rounded-xl px-1.5 py-1 -ml-1.5"
+                  className="tnhac-mini-info-press flex items-center gap-3 min-w-0 flex-1 text-left rounded-xl px-1.5 py-1 -ml-1.5"
                 >
                   <div
                     data-mini-player-cover="true"
@@ -5070,7 +5239,7 @@ export default function App() {
                       className="w-full h-full object-cover rounded-lg"
                     />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         data-mini-disc="true"
@@ -5086,13 +5255,14 @@ export default function App() {
                           className="w-full h-full object-cover"
                         />
                       </span>
-                      <p className={`text-sm font-semibold truncate ${uiTheme.heading}`}>
-                        {currentTrack.title}
-                      </p>
+                      <MarqueeText
+                        text={currentTrack.title}
+                        className={`min-w-0 text-sm font-semibold ${uiTheme.heading}`}
+                      />
                       <MiniPlayerWaveform
                         active={isPlaying}
                         activeColorClass={uiTheme.miniWaveActive}
-                        className="ml-0.5"
+                        className="ml-0.5 shrink-0"
                       />
                     </div>
                     <p className={`text-xs truncate ${uiTheme.muted}`}>

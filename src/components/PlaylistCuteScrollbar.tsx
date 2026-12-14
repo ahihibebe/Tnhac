@@ -154,21 +154,14 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
   const isBonked = edgeBonk !== 'none';
   const showLetterBubble = (isDragging || showBubble) && totalCount > 0;
 
-  // Keep bubble letter and counter spans childless in JSX so imperative 60fps
+  // Keep bubble letter span childless in JSX so imperative 60fps
   // scroll updates (.textContent) never remove React-owned Text nodes.
   useEffect(() => {
     const letterEl = railBubbleLetterElRef.current;
     if (letterEl && !letterEl.textContent) {
-      letterEl.textContent = styleId === 'mario' ? '#' : '♪';
+      letterEl.textContent = '♪';
     }
-    const badgeEl = railBadgeTextElRef.current;
-    if (badgeEl) {
-      const prev = badgeEl.textContent || '';
-      const slashIdx = prev.indexOf('/');
-      const rowPart = slashIdx > 0 ? prev.slice(0, slashIdx) : '1';
-      badgeEl.textContent = `${rowPart}/${totalCount}`;
-    }
-  }, [styleId, totalCount, railBubbleLetterElRef, railBadgeTextElRef]);
+  }, [styleId, railBubbleLetterElRef]);
 
   const trackLineClass =
     styleId === 'cute-cat'
@@ -431,9 +424,9 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
           height: `${thumbHeight}px`,
         }}
       >
-        {/* Cat-Ear / Cloud / Cozy Letter & Track Counter Bubble */}
+        {/* Cat-Ear / Cloud / Cozy Letter Speech Bubble */}
         <div
-          className={`absolute right-full mr-2 top-1/2 -translate-y-1/2 transition-all duration-150 origin-right ${
+          className={`absolute right-full mr-2.5 top-1/2 -translate-y-1/2 transition-all duration-150 origin-right ${
             showLetterBubble
               ? 'opacity-100 scale-100 translate-x-0'
               : 'opacity-0 scale-75 translate-x-2 pointer-events-none'
@@ -442,70 +435,61 @@ export const PlaylistCuteScrollbar = memo(function PlaylistCuteScrollbar({
           {styleId === 'music-cloud' ? (
             <div
               key="cloud-bubble"
-              className="relative flex items-center gap-1.5 rounded-2xl border border-sky-300 bg-gradient-to-br from-white via-sky-50 to-indigo-50 px-2.5 py-1 shadow-md"
+              className="relative min-w-[40px] h-9 flex items-center justify-center rounded-full border border-sky-300 bg-gradient-to-br from-white via-sky-50 to-indigo-50 px-3 shadow-md"
             >
               <span className="pointer-events-none absolute -top-2 left-2 w-3.5 h-2.5 rounded-full bg-white border-t border-l border-sky-300" />
-              <span className="pointer-events-none absolute -top-2.5 left-5 w-4 h-3 rounded-full bg-white border-t border-sky-300" />
+              <span className="pointer-events-none absolute -top-2.5 left-4.5 w-4 h-3 rounded-full bg-white border-t border-sky-300" />
+              <span className="pointer-events-none absolute -right-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 rounded-[2px] bg-indigo-50 border-t border-r border-sky-300" />
               <span
                 ref={railBubbleLetterElRef}
-                className="relative z-10 text-sm font-black text-sky-700 leading-none"
-              />
-              <span
-                ref={railBadgeTextElRef}
-                className="relative z-10 text-[10px] font-mono font-bold text-slate-600 whitespace-nowrap tabular-nums"
+                className="relative z-10 text-base font-black text-sky-700 leading-none"
               />
             </div>
           ) : styleId === 'mario' ? (
             <div
               key="mario-bubble"
-              className="flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white/95 px-2 py-0.5 shadow-sm"
+              className="relative min-w-[38px] h-9 flex items-center justify-center rounded-full border border-sky-300/90 bg-gradient-to-br from-white via-sky-50/95 to-cyan-50 px-3 shadow-md"
             >
+              <span className="pointer-events-none absolute -right-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 rounded-[2px] bg-cyan-50 border-t border-r border-sky-300/90" />
               <span
                 ref={railBubbleLetterElRef}
-                className="text-xs font-extrabold text-sky-700 leading-none"
-              />
-              <span
-                ref={railBadgeTextElRef}
-                className="text-[11px] font-mono font-bold text-sky-700 whitespace-nowrap tabular-nums"
+                className="relative z-10 text-base font-black text-sky-700 leading-none"
               />
             </div>
           ) : (
             <div
               key="cat-bubble"
-              className="relative flex items-center gap-1.5 rounded-2xl border border-pink-300/90 bg-gradient-to-br from-rose-50 via-amber-50/95 to-pink-50 px-2.5 py-1 shadow-md"
+              className="relative min-w-[40px] h-9 flex items-center justify-center rounded-full border border-pink-300/90 bg-gradient-to-br from-rose-50 via-amber-50/95 to-pink-50 px-3 shadow-md"
             >
               {/* Cute Cat Ears Perched on Top of Letter Bubble */}
               <svg
-                width="26"
-                height="9"
-                viewBox="0 0 26 9"
+                width="28"
+                height="10"
+                viewBox="0 0 28 10"
                 fill="none"
-                className="pointer-events-none absolute -top-[8px] left-2.5"
+                className="pointer-events-none absolute -top-[8px] left-1/2 -translate-x-1/2"
               >
                 <path
-                  d="M2 8.5L5.2 1L9.5 8.5Z"
+                  d="M2.5 9L5.8 1.2L10.2 9Z"
                   fill="#FFF1F2"
                   stroke="#F472B6"
                   strokeWidth="1.2"
                   strokeLinejoin="round"
                 />
-                <path d="M4.2 7.8L5.4 3.4L7.4 7.8Z" fill="#F9A8D4" />
+                <path d="M4.8 8.2L6 3.6L8 8.2Z" fill="#F9A8D4" />
                 <path
-                  d="M16.5 8.5L20.8 1L24 8.5Z"
+                  d="M17.8 9L22.2 1.2L25.5 9Z"
                   fill="#FFF1F2"
                   stroke="#F472B6"
                   strokeWidth="1.2"
                   strokeLinejoin="round"
                 />
-                <path d="M18.6 7.8L20.6 3.4L21.8 7.8Z" fill="#F9A8D4" />
+                <path d="M20 8.2L22 3.6L23.2 8.2Z" fill="#F9A8D4" />
               </svg>
+              <span className="pointer-events-none absolute -right-1.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 rounded-[2px] bg-pink-50 border-t border-r border-pink-300/90" />
               <span
                 ref={railBubbleLetterElRef}
-                className="text-sm font-black text-rose-600 leading-none"
-              />
-              <span
-                ref={railBadgeTextElRef}
-                className="text-[10px] font-mono font-bold text-rose-700/85 whitespace-nowrap tabular-nums"
+                className="relative z-10 text-base font-black text-rose-600 leading-none"
               />
             </div>
           )}

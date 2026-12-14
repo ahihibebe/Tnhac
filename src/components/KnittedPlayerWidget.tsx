@@ -314,15 +314,14 @@ export const KnittedPlayerWidget = memo(function KnittedPlayerWidget({
                     className="w-full h-full object-cover"
                   />
                 </span>
-                <p
-                  className={`text-sm font-bold truncate drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)] ${uiTheme.heading}`}
-                >
-                  {titleText}
-                </p>
+                <MarqueeText
+                  text={titleText}
+                  className={`min-w-0 text-sm font-bold leading-tight drop-shadow-[0_1px_1px_rgba(255,255,255,0.8)] ${uiTheme.heading}`}
+                />
                 <MiniPlayerWaveform
                   active={waveActive}
                   activeColorClass={uiTheme.miniWaveActive}
-                  className="ml-0.5"
+                  className="ml-0.5 shrink-0"
                 />
               </div>
               <p

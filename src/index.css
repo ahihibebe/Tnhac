@@ -1046,6 +1046,81 @@ input[type="range"].ttpod-range::-moz-range-thumb {
   animation: tnhac-heart-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+@keyframes tnhac-dice-shake {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  15% {
+    transform: rotate(-22deg) scale(1.16) translate(-1px, -1px);
+  }
+  30% {
+    transform: rotate(24deg) scale(1.18) translate(1.5px, -1.5px);
+  }
+  45% {
+    transform: rotate(-20deg) scale(1.14) translate(-1.5px, 1px);
+  }
+  62% {
+    transform: rotate(16deg) scale(1.1) translate(1px, -0.5px);
+  }
+  80% {
+    transform: rotate(-8deg) scale(1.04);
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+.animate-tnhac-dice-shake {
+  animation: tnhac-dice-shake 560ms cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+@keyframes tnhac-player-shake {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  12% {
+    transform: translate3d(-5px, -1.5px, 0) rotate(-0.75deg);
+  }
+  24% {
+    transform: translate3d(5px, 1px, 0) rotate(0.75deg);
+  }
+  36% {
+    transform: translate3d(-4px, 1.5px, 0) rotate(-0.55deg);
+  }
+  48% {
+    transform: translate3d(4px, -1px, 0) rotate(0.5deg);
+  }
+  62% {
+    transform: translate3d(-2.5px, 0.5px, 0) rotate(-0.3deg);
+  }
+  78% {
+    transform: translate3d(1.5px, -0.5px, 0) rotate(0.15deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+.animate-tnhac-player-shake {
+  animation: tnhac-player-shake 480ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  will-change: transform;
+}
+
+@keyframes tnhac-shake-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+.animate-tnhac-shake-ring {
+  animation: tnhac-shake-ring 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 /* High-contrast focus ring for TV D-pad remotes and keyboard navigation */
 button:focus-visible,
 a:focus-visible,
@@ -1274,6 +1349,9 @@ tr.tnhac-list-row:focus-visible {
   .animate-tnhac-disc-oscillate,
   .animate-tnhac-mini-wave,
   .animate-tnhac-heart-pop,
+  .animate-tnhac-dice-shake,
+  .animate-tnhac-player-shake,
+  .animate-tnhac-shake-ring,
   .animate-cat-tail-wag,
   .animate-cat-tail-wag-fast,
   .animate-cat-pounce-jump,

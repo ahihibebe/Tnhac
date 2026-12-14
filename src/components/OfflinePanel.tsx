@@ -43,8 +43,11 @@ import { TrackCoverImage } from './TrackCoverImage';
 
 function extractBubbleLetter(title?: string): string {
   if (!title) return '♪';
-  const match = title.trim().match(/[\p{L}\p{N}]/u);
-  return match ? match[0].toUpperCase() : '♪';
+  const trimmed = title.trim();
+  const letterMatch = trimmed.match(/\p{L}/u);
+  if (letterMatch) return letterMatch[0].toUpperCase();
+  const numMatch = trimmed.match(/\p{N}/u);
+  return numMatch ? numMatch[0] : '♪';
 }
 
 interface FormatOption {

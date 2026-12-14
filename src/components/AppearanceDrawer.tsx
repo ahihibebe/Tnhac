@@ -3,7 +3,7 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
-  Disc3,
+  Dices,
   ExternalLink,
   FileText,
   HeartHandshake,
@@ -14,9 +14,11 @@ import {
   Palette,
   RotateCcw,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   UserRound,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -227,7 +229,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
   onPrev,
   onNext,
 }: AppearanceDrawerProps) {
-  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'cover' | 'utilities' | 'admin' | 'info'>('wallpaper');
+  const [drawerTab, setDrawerTab] = useState<'wallpaper' | 'effects' | 'utilities' | 'admin' | 'info'>('wallpaper');
   const [presetsReady, setPresetsReady] = useState(false);
   const [previewCurrentTime, setPreviewCurrentTime] = useState(() =>
     getLiveCurrentTime ? getLiveCurrentTime() : 0
@@ -301,7 +303,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
   }, [open, drawerTab, isPlaying, getLiveCurrentTime]);
 
   useEffect(() => {
-    if (!open || drawerTab !== 'cover') return;
+    if (!open || drawerTab !== 'wallpaper') return;
     const handleWindowMouseMove = (e: MouseEvent) => {
       if (gestureRef.current.mode !== 'drag') return;
       const frame = coverFrameRef.current;
@@ -333,7 +335,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
   }, [open, drawerTab, onChange]);
 
   useEffect(() => {
-    if (!open || drawerTab !== 'cover') return;
+    if (!open || drawerTab !== 'wallpaper') return;
     const frame = coverFrameRef.current;
     if (!frame) return;
 
@@ -683,15 +685,15 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
             </button>
             <button
               type="button"
-              onClick={() => setDrawerTab('cover')}
+              onClick={() => setDrawerTab('effects')}
               className={`min-w-0 overflow-hidden flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 py-1.5 px-1 text-[10px] sm:text-[11px] leading-tight font-semibold rounded-lg transition-colors ${
-                drawerTab === 'cover'
+                drawerTab === 'effects'
                   ? 'bg-white text-sky-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Disc3 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate max-w-full">Cover</span>
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-full">Hiệu ứng</span>
             </button>
             <button
               type="button"
@@ -702,7 +704,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate max-w-full">Hiển thị</span>
             </button>
             <button
@@ -855,18 +857,15 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 {uploadError && <p className="text-[11px] text-red-600">{uploadError}</p>}
               </section>
 
-              {/* Transparency & Glass Sliders */}
+              {/* Transparency & Glass Sliders (single-line rows) */}
               <section className="space-y-2.5 pt-4 border-t-2 border-slate-300/85">
                 <h3 className="text-xs font-semibold text-slate-900">Độ trong suốt &amp; Kính mờ</h3>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-medium text-slate-700 truncate">Phủ trắng nền</span>
-                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
-                        {settings.whiteVeilOpacity}%
-                      </span>
-                    </div>
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2.5 text-[11px]">
+                    <span className="font-medium text-slate-700 w-[108px] shrink-0 whitespace-nowrap">
+                      Phủ trắng nền
+                    </span>
                     <input
                       type="range"
                       min={0}
@@ -875,17 +874,17 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       onChange={(e) =>
                         onChange({ ...settings, whiteVeilOpacity: Number(e.target.value) })
                       }
-                      className="w-full ttpod-range"
+                      className="flex-1 min-w-0 ttpod-range"
                     />
+                    <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                      {settings.whiteVeilOpacity}%
+                    </span>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-medium text-slate-700 truncate">Khung trình phát</span>
-                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
-                        {settings.surfaceOpacity}%
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-2.5 text-[11px]">
+                    <span className="font-medium text-slate-700 w-[108px] shrink-0 whitespace-nowrap">
+                      Khung trình phát
+                    </span>
                     <input
                       type="range"
                       min={35}
@@ -894,17 +893,17 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       onChange={(e) =>
                         onChange({ ...settings, surfaceOpacity: Number(e.target.value) })
                       }
-                      className="w-full ttpod-range"
+                      className="flex-1 min-w-0 ttpod-range"
                     />
+                    <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                      {settings.surfaceOpacity}%
+                    </span>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-medium text-slate-700 truncate">Tab &amp; Mini bar</span>
-                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
-                        {settings.barOpacity}%
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-2.5 text-[11px]">
+                    <span className="font-medium text-slate-700 w-[108px] shrink-0 whitespace-nowrap">
+                      Tab &amp; Mini bar
+                    </span>
                     <input
                       type="range"
                       min={0}
@@ -913,17 +912,17 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       onChange={(e) =>
                         onChange({ ...settings, barOpacity: Number(e.target.value) })
                       }
-                      className="w-full ttpod-range"
+                      className="flex-1 min-w-0 ttpod-range"
                     />
+                    <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                      {settings.barOpacity}%
+                    </span>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-medium text-slate-700 truncate">Độ mờ kính</span>
-                      <span className="font-mono text-slate-600 shrink-0 tabular-nums">
-                        {settings.blurAmount}px
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-2.5 text-[11px]">
+                    <span className="font-medium text-slate-700 w-[108px] shrink-0 whitespace-nowrap">
+                      Độ mờ kính
+                    </span>
                     <input
                       type="range"
                       min={0}
@@ -932,15 +931,224 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       onChange={(e) =>
                         onChange({ ...settings, blurAmount: Number(e.target.value) })
                       }
-                      className="w-full ttpod-range"
+                      className="flex-1 min-w-0 ttpod-range"
                     />
+                    <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                      {settings.blurAmount}px
+                    </span>
                   </div>
+                </div>
+              </section>
+
+              {/* Default Cover moved to bottom of Ảnh nền tab */}
+              <section className="space-y-2.5 pt-4 border-t-2 border-slate-300/85">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-semibold text-slate-900">Ảnh cover mặc định</h3>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      Dùng khi bài hát chưa có ảnh cover nhúng
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetDefaultCover}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Mặc định</span>
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                      <Move className="w-3 h-3 text-sky-600" />
+                      <span>Kéo / chụm 2 ngón để căn</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-slate-600 tabular-nums">
+                        {settings.defaultCoverScale}%
+                      </span>
+                      {(settings.defaultCoverScale !== 100 ||
+                        settings.defaultCoverOffsetX !== 0 ||
+                        settings.defaultCoverOffsetY !== 0) && (
+                        <button
+                          type="button"
+                          onClick={resetCoverPositionOnly}
+                          className="text-[11px] font-medium text-sky-700 hover:underline"
+                        >
+                          Căn giữa
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Fixed interactive frame */}
+                  <div
+                    ref={coverFrameRef}
+                    onTouchStart={handleCoverTouchStart}
+                    onTouchMove={handleCoverTouchMove}
+                    onTouchEnd={handleCoverTouchEnd}
+                    onTouchCancel={handleCoverTouchEnd}
+                    onMouseDown={handleCoverMouseDown}
+                    className="relative w-full h-40 sm:h-44 rounded-xl overflow-hidden border border-white/80 bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%),linear-gradient(-45deg,#e2e8f0_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e2e8f0_75%),linear-gradient(-45deg,transparent_75%,#e2e8f0_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white shadow-[0_12px_24px_-8px_rgba(15,23,42,0.28)] touch-none select-none cursor-grab active:cursor-grabbing"
+                  >
+                    <img
+                      src={previewCoverSrc}
+                      alt="Xem trước ảnh cover mặc định"
+                      loading="lazy"
+                      decoding="async"
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      style={previewCoverStyle}
+                      className="w-full h-full pointer-events-none select-none"
+                    />
+                    <div className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-slate-900/10" />
+                  </div>
+
+                  {coverFileName && (
+                    <p className="text-[11px] text-slate-600 truncate">
+                      Tệp: <span className="font-medium">{coverFileName}</span>
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5 text-[11px]">
+                  <span className="font-medium text-slate-700 w-[114px] shrink-0 whitespace-nowrap">
+                    Độ hiển thị cover
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={settings.defaultCoverOpacity}
+                    onChange={(e) =>
+                      onChange({ ...settings, defaultCoverOpacity: Number(e.target.value) })
+                    }
+                    className="flex-1 min-w-0 ttpod-range"
+                  />
+                  <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                    {settings.defaultCoverOpacity}%
+                  </span>
+                </div>
+
+                <label className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-xs font-semibold text-slate-700">
+                  <ImagePlus className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>Chọn ảnh cover từ máy</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleDefaultCoverUpload}
+                    className="sr-only"
+                  />
+                </label>
+
+                {coverNotice && (
+                  <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{coverNotice}</span>
+                  </p>
+                )}
+
+                {coverError && <p className="text-[11px] text-red-600">{coverError}</p>}
+              </section>
+            </>
+          ) : drawerTab === 'effects' ? (
+            <>
+              <section className="space-y-2.5">
+                <h3 className="text-xs font-semibold text-slate-900">Âm thanh &amp; Cảm biến</h3>
+
+                {/* Button tap sound toggle */}
+                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-sky-50 border border-sky-200/80 flex items-center justify-center text-sky-600 shrink-0">
+                      <Volume2 className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">Âm thanh bấm nút</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Tiếng chạm nhẹ khi bấm nút và chọn bài
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.buttonSoundsEnabled !== false}
+                    aria-label="Bật tắt âm thanh bấm nút"
+                    onClick={() => {
+                      const nextEnabled = settings.buttonSoundsEnabled === false;
+                      setUiSoundsEnabled(nextEnabled);
+                      if (nextEnabled) {
+                        playUiSound('toggle');
+                      }
+                      onChange({
+                        ...settings,
+                        buttonSoundsEnabled: nextEnabled,
+                      });
+                    }}
+                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                      settings.buttonSoundsEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.buttonSoundsEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Shake-to-next-track toggle */}
+                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-pink-50 border border-pink-200/80 flex items-center justify-center text-pink-600 shrink-0">
+                      <Dices className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">Lắc chuyển bài</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Lắc thiết bị để chuyển bài tiếp theo như TTPod
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.shakeToNextEnabled !== false}
+                    aria-label="Bật tắt lắc chuyển bài"
+                    onClick={() => {
+                      const nextEnabled = settings.shakeToNextEnabled === false;
+                      playUiSound('toggle');
+                      if (nextEnabled && typeof window !== 'undefined') {
+                        const dm = window.DeviceMotionEvent as unknown as {
+                          requestPermission?: () => Promise<'granted' | 'denied'>;
+                        };
+                        if (typeof dm?.requestPermission === 'function') {
+                          dm.requestPermission().catch(() => {});
+                        }
+                      }
+                      onChange({
+                        ...settings,
+                        shakeToNextEnabled: nextEnabled,
+                      });
+                    }}
+                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                      settings.shakeToNextEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.shakeToNextEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
                 </div>
               </section>
             </>
           ) : drawerTab === 'utilities' ? (
             <>
-              {/* 3D Clear Glass & Button Sound Effects Toggles */}
+              {/* 3D Clear Glass */}
               <section className="grid grid-cols-1 gap-2">
                 <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
@@ -974,13 +1182,10 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                     </button>
                   </div>
 
-                  <div className="space-y-1 pt-2 border-t border-slate-300/80">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-slate-700">Độ đục kính mini bar</span>
-                      <span className="font-mono text-slate-600 tabular-nums">
-                        {settings.miniBarGlassOpacity ?? 24}%
-                      </span>
-                    </div>
+                  <div className="pt-2 border-t border-slate-300/80 flex items-center gap-2.5 text-[11px]">
+                    <span className="font-medium text-slate-700 shrink-0 whitespace-nowrap">
+                      Độ đục kính mini bar
+                    </span>
                     <input
                       type="range"
                       min={0}
@@ -992,48 +1197,16 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                           miniBarGlassOpacity: Number(e.target.value),
                         })
                       }
-                      className="w-full ttpod-range"
+                      className="flex-1 min-w-0 ttpod-range"
                     />
+                    <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                      {settings.miniBarGlassOpacity ?? 24}%
+                    </span>
                   </div>
-                </div>
-
-                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-900">Âm thanh bấm nút</p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      Tiếng chạm nhẹ khi bấm nút và chọn bài
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.buttonSoundsEnabled !== false}
-                    aria-label="Bật tắt âm thanh bấm nút"
-                    onClick={() => {
-                      const nextEnabled = settings.buttonSoundsEnabled === false;
-                      setUiSoundsEnabled(nextEnabled);
-                      if (nextEnabled) {
-                        playUiSound('toggle');
-                      }
-                      onChange({
-                        ...settings,
-                        buttonSoundsEnabled: nextEnabled,
-                      });
-                    }}
-                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
-                      settings.buttonSoundsEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                        settings.buttonSoundsEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
                 </div>
               </section>
 
-              {/* Widget: compact preview + background opacity only */}
+              {/* Widget: compact preview + single-line background opacity */}
               <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -1042,9 +1215,6 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       Widget
                     </h3>
                   </div>
-                  <span className="text-[11px] font-mono font-semibold text-sky-700 shrink-0 tabular-nums">
-                    {settings.widgetGlassOpacity ?? 22}%
-                  </span>
                 </div>
 
                 {/* Compact Live Interactive Widget Preview */}
@@ -1078,13 +1248,10 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 </div>
 
                 {/* Widget Background Opacity Slider */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-medium text-slate-700">Mờ nền widget</span>
-                    <span className="font-mono text-slate-600 tabular-nums">
-                      {settings.widgetGlassOpacity ?? 22}%
-                    </span>
-                  </div>
+                <div className="flex items-center gap-2.5 text-[11px]">
+                  <span className="font-medium text-slate-700 w-[96px] shrink-0 whitespace-nowrap">
+                    Mờ nền widget
+                  </span>
                   <input
                     type="range"
                     min={6}
@@ -1096,8 +1263,11 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         widgetGlassOpacity: Number(e.target.value),
                       })
                     }
-                    className="w-full ttpod-range"
+                    className="flex-1 min-w-0 ttpod-range"
                   />
+                  <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                    {settings.widgetGlassOpacity ?? 22}%
+                  </span>
                 </div>
               </section>
 
@@ -1160,13 +1330,10 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                   </label>
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-medium text-slate-700">Độ đục sóng cột</span>
-                    <span className="font-mono text-slate-600 tabular-nums">
-                      {settings.visualizerBarOpacity ?? 72}%
-                    </span>
-                  </div>
+                <div className="flex items-center gap-2.5 text-[11px]">
+                  <span className="font-medium text-slate-700 w-[104px] shrink-0 whitespace-nowrap">
+                    Độ đục sóng cột
+                  </span>
                   <input
                     type="range"
                     min={10}
@@ -1178,18 +1345,21 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         visualizerBarOpacity: Number(e.target.value),
                       })
                     }
-                    className="w-full ttpod-range"
+                    className="flex-1 min-w-0 ttpod-range"
                   />
+                  <span className="font-mono text-slate-600 w-9 text-right shrink-0 tabular-nums">
+                    {settings.visualizerBarOpacity ?? 72}%
+                  </span>
                 </div>
               </section>
 
-              {/* Seekbar & Scrollbar Character Style Picker */}
+              {/* Seekbar Character Style Picker: single horizontal row, single-line text */}
               <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <h3 className="text-xs font-semibold text-slate-900">
                   Nhân vật thanh trượt &amp; cuộn
                 </h3>
 
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto tnhac-hide-scrollbar pb-0.5">
                   {SEEKBAR_MARIO_OPTIONS.map((opt) => {
                     const activeId = settings.seekbarMarioStyle || 'pixel-mario';
                     const isSelected = activeId === opt.id;
@@ -1201,29 +1371,27 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                           playUiSound('tap');
                           onChange({ ...settings, seekbarMarioStyle: opt.id });
                         }}
-                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-colors ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] transition-colors whitespace-nowrap shrink-0 ${
                           isSelected
                             ? 'border-sky-600 bg-sky-50 text-sky-700 font-semibold'
                             : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
                         }`}
                       >
-                        <SeekbarRunnerIcon styleId={opt.id} size={22} />
-                        <span className="text-[10.5px] leading-tight whitespace-nowrap truncate max-w-full">
-                          {opt.label}
-                        </span>
+                        <SeekbarRunnerIcon styleId={opt.id} size={18} />
+                        <span>{opt.label}</span>
                       </button>
                     );
                   })}
                 </div>
               </section>
 
-              {/* Cute Playlist Scrollbar Style Picker */}
+              {/* Cute Playlist Scrollbar Style Picker: single horizontal row, single-line text */}
               <section className="space-y-2 pt-4 border-t-2 border-slate-300/85">
                 <h3 className="text-xs font-semibold text-slate-900">
                   Thanh cuộn danh sách bài hát
                 </h3>
 
-                <div className="grid grid-cols-5 gap-1">
+                <div className="flex items-center gap-1.5 overflow-x-auto tnhac-hide-scrollbar pb-0.5">
                   {PLAYLIST_SCROLLBAR_OPTIONS.map((opt) => {
                     const activeId = settings.playlistScrollbarStyle || 'cute-cat';
                     const isSelected = activeId === opt.id;
@@ -1235,7 +1403,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                           playUiSound('tap');
                           onChange({ ...settings, playlistScrollbarStyle: opt.id });
                         }}
-                        className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-center transition-colors ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] transition-colors whitespace-nowrap shrink-0 ${
                           isSelected
                             ? 'border-pink-500 bg-pink-50 text-pink-700 font-semibold'
                             : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
@@ -1244,11 +1412,9 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                         <PlaylistScrollbarIcon
                           styleId={opt.id}
                           marioStyle={settings.seekbarMarioStyle}
-                          size={20}
+                          size={18}
                         />
-                        <span className="text-[10px] leading-tight whitespace-nowrap truncate max-w-full">
-                          {opt.label}
-                        </span>
+                        <span>{opt.label}</span>
                       </button>
                     );
                   })}
@@ -1410,120 +1576,6 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                 )}
 
                 {txtError && <p className="text-[11px] text-red-600">{txtError}</p>}
-              </section>
-            </>
-          ) : drawerTab === 'cover' ? (
-            <>
-              {/* Fixed-frame Default Cover with Direct 2-Finger Pinch-Zoom & Drag Pan */}
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-semibold text-slate-900">Ảnh cover mặc định</h3>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      Dùng khi bài hát chưa có ảnh cover nhúng
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={resetDefaultCover}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Mặc định</span>
-                  </button>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                      <Move className="w-3 h-3 text-sky-600" />
-                      <span>Kéo / chụm 2 ngón để căn</span>
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-slate-600">{settings.defaultCoverScale}%</span>
-                      {(settings.defaultCoverScale !== 100 ||
-                        settings.defaultCoverOffsetX !== 0 ||
-                        settings.defaultCoverOffsetY !== 0) && (
-                        <button
-                          type="button"
-                          onClick={resetCoverPositionOnly}
-                          className="text-[11px] font-medium text-sky-700 hover:underline"
-                        >
-                          Căn giữa
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Fixed interactive frame */}
-                  <div
-                    ref={coverFrameRef}
-                    onTouchStart={handleCoverTouchStart}
-                    onTouchMove={handleCoverTouchMove}
-                    onTouchEnd={handleCoverTouchEnd}
-                    onTouchCancel={handleCoverTouchEnd}
-                    onMouseDown={handleCoverMouseDown}
-                    className="relative w-full h-40 sm:h-44 rounded-xl overflow-hidden border border-white/80 bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%),linear-gradient(-45deg,#e2e8f0_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e2e8f0_75%),linear-gradient(-45deg,transparent_75%,#e2e8f0_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white shadow-[0_12px_24px_-8px_rgba(15,23,42,0.28)] touch-none select-none cursor-grab active:cursor-grabbing"
-                  >
-                    <img
-                      src={previewCoverSrc}
-                      alt="Xem trước ảnh cover mặc định"
-                      loading="lazy"
-                      decoding="async"
-                      draggable={false}
-                      referrerPolicy="no-referrer"
-                      style={previewCoverStyle}
-                      className="w-full h-full pointer-events-none select-none"
-                    />
-                    <div className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-slate-900/10" />
-                  </div>
-
-                  {coverFileName && (
-                    <p className="text-[11px] text-slate-600 truncate">
-                      Tệp: <span className="font-medium">{coverFileName}</span>
-                    </p>
-                  )}
-                </div>
-              </section>
-
-              {/* Cover Opacity Slider + Upload button */}
-              <section className="space-y-2.5 pt-4 border-t-2 border-slate-300/85">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-slate-800">Độ hiển thị ảnh cover</span>
-                    <span className="font-mono text-slate-600">{settings.defaultCoverOpacity}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={settings.defaultCoverOpacity}
-                    onChange={(e) =>
-                      onChange({ ...settings, defaultCoverOpacity: Number(e.target.value) })
-                    }
-                    className="w-full ttpod-range"
-                  />
-                </div>
-
-                <label className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 hover:bg-sky-50/30 cursor-pointer transition-colors text-xs font-semibold text-slate-700">
-                  <ImagePlus className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span>Chọn ảnh cover từ máy</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleDefaultCoverUpload}
-                    className="sr-only"
-                  />
-                </label>
-
-                {coverNotice && (
-                  <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{coverNotice}</span>
-                  </p>
-                )}
-
-                {coverError && <p className="text-[11px] text-red-600">{coverError}</p>}
               </section>
             </>
           ) : drawerTab === 'admin' ? (

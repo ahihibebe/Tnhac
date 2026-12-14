@@ -114,4 +114,5 @@ export interface AppearanceSettings {
   uiThemeColor?: UiThemeColor;
   glass3dEnabled?: boolean;
   buttonSoundsEnabled?: boolean;
+  shakeToNextEnabled?: boolean;
 }
