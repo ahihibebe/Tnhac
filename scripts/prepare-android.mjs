@@ -1390,6 +1390,69 @@ public class OfflineMusicPlugin extends Plugin {
         return "audio/mpeg";
     }
 
+    private static String sniffAudioMimeFromUri(Context ctx, Uri uri, String fallbackMime) {
+        if (ctx == null || uri == null) return fallbackMime;
+        try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
+            if (is == null) return fallbackMime;
+            byte[] buf = new byte[4096];
+            int total = 0;
+            while (total < buf.length) {
+                int n = is.read(buf, total, buf.length - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            if (total < 4) return fallbackMime;
+
+            int start = 0;
+            if (total >= 10 && buf[0] == 'I' && buf[1] == 'D' && buf[2] == '3') {
+                int tagSize = ((buf[6] & 0x7f) << 21) | ((buf[7] & 0x7f) << 14) | ((buf[8] & 0x7f) << 7) | (buf[9] & 0x7f);
+                if (10 + tagSize + 4 <= total) {
+                    start = 10 + tagSize;
+                } else {
+                    return "audio/mpeg";
+                }
+            }
+
+            if (start + 4 <= total && buf[start] == 'f' && buf[start + 1] == 'L' && buf[start + 2] == 'a' && buf[start + 3] == 'C') {
+                return "audio/flac";
+            }
+            if (start + 4 <= total && buf[start] == 'O' && buf[start + 1] == 'g' && buf[start + 2] == 'g' && buf[start + 3] == 'S') {
+                return "audio/ogg";
+            }
+            if (total >= 12 && buf[0] == 'R' && buf[1] == 'I' && buf[2] == 'F' && buf[3] == 'F'
+                    && buf[8] == 'W' && buf[9] == 'A' && buf[10] == 'V' && buf[11] == 'E') {
+                return "audio/wav";
+            }
+            if ((buf[0] & 0xff) == 0x1a && (buf[1] & 0xff) == 0x45 && (buf[2] & 0xff) == 0xdf && (buf[3] & 0xff) == 0xa3) {
+                return "audio/webm";
+            }
+            if (total >= 12) {
+                String box = new String(buf, 4, 4, StandardCharsets.US_ASCII);
+                if ("ftyp".equals(box) || "moov".equals(box) || "mdat".equals(box) || "free".equals(box) || "wide".equals(box)) {
+                    return "audio/mp4";
+                }
+            }
+            int limit = Math.min(total - 7, start + 2048);
+            for (int i = start; i <= limit; i++) {
+                int b0 = buf[i] & 0xff;
+                int b1 = buf[i + 1] & 0xff;
+                if (b0 == 0xff && (b1 & 0xf6) == 0xf0 && (((buf[i + 2] & 0xff) >>> 2) & 0x0f) < 13) {
+                    return "audio/aac";
+                }
+                if (b0 == 0xff && (b1 & 0xe0) == 0xe0) {
+                    int ver = (b1 >>> 3) & 0x03;
+                    int layer = (b1 >>> 1) & 0x03;
+                    int br = (buf[i + 2] & 0xff) >>> 4;
+                    int sr = ((buf[i + 2] & 0xff) >>> 2) & 0x03;
+                    if (ver != 1 && layer != 0 && br != 0 && br != 15 && sr != 3) {
+                        return "audio/mpeg";
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return fallbackMime;
+    }
+
     private int[] extractAudioSpec(Uri uri, String fileName, long fileSize, double durationSec) {
         // Returns [sampleRate, bitDepth, bitrateKbps, isLossless (0/1)]
         int sampleRate = 0;
@@ -1804,6 +1867,16 @@ public class OfflineMusicPlugin extends Plugin {
             String mime = normalizeAudioMime(name, f.getType());
             allowedContentUris.put(id, fileUri);
             trackMimeByUri.put(id, mime);
+            Context safCtx = getAppCtx();
+            if (safCtx != null) {
+                try {
+                    safCtx.getSharedPreferences("tnhac_saf_uris", Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(id, fileUri.toString())
+                            .putString(id + ":mime", mime)
+                            .apply();
+                } catch (Exception ignored) {}
+            }
 
             String currentFolder = dir.getName() != null && !dir.getName().trim().isEmpty()
                     ? fixMojibake(dir.getName().trim())
@@ -3491,6 +3564,19 @@ public class OfflineMusicPlugin extends Plugin {
                 }
             } catch (Exception ignored) {}
         }
+        if (id.startsWith("offline-saf-")) {
+            try {
+                android.content.SharedPreferences prefs = ctx.getSharedPreferences("tnhac_saf_uris", Context.MODE_PRIVATE);
+                String savedUriStr = prefs.getString(id, null);
+                if (savedUriStr != null && !savedUriStr.isEmpty()) {
+                    Uri safUri = Uri.parse(savedUriStr);
+                    String savedMime = prefs.getString(id + ":mime", "audio/mpeg");
+                    allowedContentUris.put(id, safUri);
+                    trackMimeByUri.put(id, savedMime);
+                    return safUri;
+                }
+            } catch (Exception ignored) {}
+        }
         return null;
     }
 
@@ -3598,6 +3684,13 @@ public class OfflineMusicPlugin extends Plugin {
             return withCors(NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.NOT_FOUND, "text/plain", "Not found"));
         }
         String mime = trackMimeByUri.getOrDefault(id, "audio/mpeg");
+        if ("audio/mp4".equals(mime) || "audio/mpeg".equals(mime)) {
+            String sniffed = sniffAudioMimeFromUri(ctx, uri, mime);
+            if (sniffed != null && !sniffed.equals(mime)) {
+                mime = sniffed;
+                trackMimeByUri.put(id, mime);
+            }
+        }
         ContentResolver cr = ctx.getContentResolver();
 
         long fileSize = -1L;

@@ -1,5 +1,9 @@
 import type { Track } from '../types/music';
 import { isCapacitorNative } from './api';
+import {
+  normalizeCanonicalAudioMime,
+  sniffAudioMimeFromBytes,
+} from './audioFallbackDecoder';
 import { parseAudioTechnicalSpec } from './audioSpec';
 
 const AUDIO_EXTS = new Set(['mp3', 'flac', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus']);
@@ -278,27 +282,40 @@ export function inferAudioMime(fileName?: string, format?: string): string {
   return MIME_BY_EXT[ext] || 'audio/mpeg';
 }
 
-async function ensurePlayableAudioBlob(blob: Blob, track: Track): Promise<Blob | null> {
+export async function ensurePlayableAudioBlob(
+  blob: Blob,
+  track: Pick<Track, 'fileName' | 'title' | 'format'>
+): Promise<Blob | null> {
   if (!blob || blob.size <= 0) return null;
+  let sniffedMime: string | null = null;
   try {
-    const headerBuf = await blob.slice(0, Math.min(32, blob.size)).arrayBuffer();
+    const probeLen = Math.min(4096, blob.size);
+    const headerBuf = await blob.slice(0, probeLen).arrayBuffer();
     if (headerBuf.byteLength === 0) return null;
     const bytes = new Uint8Array(headerBuf);
-    const head = String.fromCharCode(...bytes.slice(0, Math.min(16, bytes.length))).trimStart().toLowerCase();
+    const head = String.fromCharCode(...bytes.slice(0, Math.min(16, bytes.length)))
+      .trimStart()
+      .toLowerCase();
     if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{"error"')) {
       return null;
     }
+    sniffedMime = sniffAudioMimeFromBytes(bytes);
   } catch {
     // Unreadable File/Blob reference (e.g. after app update or revoked permission)
     return null;
   }
 
-  const rawType = (blob.type || '').toLowerCase();
-  if (rawType.startsWith('audio/') || rawType === 'application/ogg') {
+  const rawType = (blob.type || '').split(';')[0].trim().toLowerCase();
+  const extMime = normalizeCanonicalAudioMime('', track.fileName || track.title, track.format);
+  const targetMime =
+    sniffedMime ||
+    normalizeCanonicalAudioMime(rawType, track.fileName || track.title, track.format) ||
+    extMime;
+
+  if (rawType === targetMime) {
     return blob;
   }
-  const normalizedMime = inferAudioMime(track.fileName || track.title, track.format);
-  return blob.slice(0, blob.size, normalizedMime);
+  return blob.slice(0, blob.size, targetMime);
 }
 
 /**
@@ -975,29 +992,23 @@ export async function loadOfflineTracksFromIdb(): Promise<Track[]> {
     const db = await openOfflineDb();
     const tx = db.transaction(OFFLINE_IDB_STORE, 'readonly');
     const store = tx.objectStore(OFFLINE_IDB_STORE);
-    const tracks: Track[] = [];
-    await new Promise<void>((resolve, reject) => {
-      const req = store.openCursor();
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const rec = cursor.value as PersistedOfflineRecord | undefined;
-        if (rec?.track) {
-          const track = { ...rec.track };
-          // Only keep small cover blobs on boot; audio blobs are fetched lazily on play via getOfflineTrackBlob
-          if (rec.coverBlob && !track.coverUrl) {
-            track.coverUrl = URL.createObjectURL(rec.coverBlob);
-          }
-          tracks.push(track);
-        }
-        cursor.continue();
-      };
+    const records = await new Promise<PersistedOfflineRecord[]>((resolve, reject) => {
+      const req = store.getAll();
+      req.onsuccess = () =>
+        resolve(Array.isArray(req.result) ? (req.result as PersistedOfflineRecord[]) : []);
       req.onerror = () => reject(req.error);
     });
     db.close();
+    const tracks: Track[] = [];
+    for (const rec of records) {
+      if (rec?.track) {
+        const track = { ...rec.track };
+        if (rec.coverBlob && !track.coverUrl) {
+          track.coverUrl = URL.createObjectURL(rec.coverBlob);
+        }
+        tracks.push(track);
+      }
+    }
     return tracks;
   } catch {
     return [];
@@ -1214,9 +1225,15 @@ export async function filesToOfflineTracks(
   };
 
   const processOneFile = async (file: File) => {
-    const objectUrl = URL.createObjectURL(file);
     const parsed = parseNameAndArtist(file.name);
     const ext = (file.name.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 6);
+    const normalizedBlob =
+      (await ensurePlayableAudioBlob(file, {
+        fileName: file.name,
+        title: parsed.title,
+        format: ext,
+      })) || file;
+    const objectUrl = URL.createObjectURL(normalizedBlob);
 
     const meta = await extractBrowserMetadata(file);
     let duration = meta.specDurationSec || 0;
@@ -1270,7 +1287,7 @@ export async function filesToOfflineTracks(
     pendingBatch.push(track);
     persistBuffer.push({
       track,
-      audioBlob: file,
+      audioBlob: normalizedBlob,
       coverBlob: meta.coverBlob,
     });
     enqueuePersistChunk(false);

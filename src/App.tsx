@@ -107,6 +107,7 @@ import {
   formatTime,
   isHiResAudio,
   isLosslessAudio,
+  matchesFormatFilter,
   parseLyrics,
   resolveTrackFolderName,
 } from './utils/format';
@@ -116,6 +117,13 @@ import {
   saveLrcToTnhacStorage,
   searchOnlineLyrics,
 } from './utils/lyricsOnline';
+import {
+  decodeAlacMp4ToWavBlob,
+  getAlternativeMimeCandidatesForBlob,
+  inspectMp4Blob,
+  transcodeBlobViaAudioContextToWav,
+  type Mp4InspectionResult,
+} from './utils/audioFallbackDecoder';
 import {
   addNativeMediaControlListener,
   addNativeVolumeChangeListener,
@@ -138,7 +146,14 @@ import {
   type SystemVolumeInfo,
 } from './utils/offlineScanner';
 import { getUiThemePalette, isValidUiThemeColor, resolveUiColor } from './utils/themeColors';
-import { playUiSound, setUiSoundsEnabled } from './utils/uiSounds';
+import {
+  isValidHapticVibrateStyle,
+  playUiSound,
+  setUiHapticStyle,
+  setUiHapticsEnabled,
+  setUiMenuHapticsEnabled,
+  setUiSoundsEnabled,
+} from './utils/uiSounds';
 
 type AppTab = 'player' | 'library' | 'offline' | 'admin';
 
@@ -169,6 +184,9 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   glass3dEnabled: true,
   buttonSoundsEnabled: true,
   shakeToNextEnabled: true,
+  hapticVibrateEnabled: true,
+  menuHapticEnabled: true,
+  hapticVibrateStyle: 'standard',
 };
 
 const APPEARANCE_STORAGE_KEY = 'ttpod_white_appearance_v1';
@@ -242,6 +260,7 @@ const VALID_FORMAT_FILTERS: ReadonlySet<string> = new Set([
   'lossless',
   'wav',
   'flac',
+  'mp3',
   'm4a',
   'ogg',
   '320',
@@ -260,16 +279,19 @@ function loadSavedFormatFilter(): FormatFilter {
   return 'all';
 }
 
+const VI_COLLATOR = new Intl.Collator('vi', { sensitivity: 'base' });
+const EMPTY_PLAY_COUNTS: Record<string, number> = {};
+
 function loadSavedOfflineSortBy(): OfflineSortBy {
   try {
     const raw = localStorage.getItem(OFFLINE_SORT_BY_STORAGE_KEY);
-    if (raw === 'recent' || raw === 'mostPlayed' || raw === 'name') {
+    if (raw === 'mostPlayed' || raw === 'name') {
       return raw;
     }
   } catch {
     // Ignore storage errors
   }
-  return 'recent';
+  return 'name';
 }
 
 function loadSavedPlaybackScope(): PlaybackScope {
@@ -414,6 +436,7 @@ const FORMAT_FILTER_OPTIONS: Array<{ id: FormatFilter; label: string }> = [
   { id: 'all', label: 'Tất cả' },
   { id: 'flac', label: 'FLAC' },
   { id: 'wav', label: 'WAV' },
+  { id: 'mp3', label: 'MP3' },
   { id: 'm4a', label: 'M4A / AAC' },
   { id: 'ogg', label: 'OGG' },
   { id: '320', label: '320k' },
@@ -523,6 +546,13 @@ function loadSavedAppearance(): AppearanceSettings {
         typeof parsed.buttonSoundsEnabled === 'boolean' ? parsed.buttonSoundsEnabled : true,
       shakeToNextEnabled:
         typeof parsed.shakeToNextEnabled === 'boolean' ? parsed.shakeToNextEnabled : true,
+      hapticVibrateEnabled:
+        typeof parsed.hapticVibrateEnabled === 'boolean' ? parsed.hapticVibrateEnabled : true,
+      menuHapticEnabled:
+        typeof parsed.menuHapticEnabled === 'boolean' ? parsed.menuHapticEnabled : true,
+      hapticVibrateStyle: isValidHapticVibrateStyle(parsed.hapticVibrateStyle)
+        ? parsed.hapticVibrateStyle
+        : 'standard',
     };
   } catch {
     return DEFAULT_APPEARANCE;
@@ -538,36 +568,6 @@ function loadSavedFavorites(): string[] {
   } catch {
     return [];
   }
-}
-
-function estimateBitrateKbps(track: Track): number {
-  if (track.bitrateKbps && track.bitrateKbps > 0) return track.bitrateKbps;
-  if (track.duration > 0 && track.fileSize > 0) {
-    return (track.fileSize * 8) / (track.duration * 1000);
-  }
-  return 0;
-}
-
-function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'hires') return isHiResAudio(track);
-  if (filter === 'lossless') return isLosslessAudio(track);
-  const fmt = track.format.toLowerCase();
-  if (filter === 'flac') return fmt === 'flac';
-  if (filter === 'wav') return fmt === 'wav';
-  if (filter === 'm4a') return fmt === 'm4a' || fmt === 'aac' || fmt === 'mp4' || fmt === 'alac';
-  if (filter === 'ogg') return fmt === 'ogg' || fmt === 'opus';
-  if (filter === '320') {
-    if (fmt === 'flac' || fmt === 'wav' || fmt === 'alac') return true;
-    if (/320/.test(track.fileName) || /320/.test(track.title)) return true;
-    return estimateBitrateKbps(track) >= 290;
-  }
-  if (filter === '128') {
-    const kbps = estimateBitrateKbps(track);
-    if (kbps > 0) return kbps <= 160;
-    return /128/.test(track.fileName) || /128/.test(track.title);
-  }
-  return true;
 }
 
 export default function App() {
@@ -722,6 +722,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [librarySourceTab, setLibrarySourceTab] = useState<LibrarySourceTab>('all');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>(loadSavedFormatFilter);
+  const [offlineFormatFilter, setOfflineFormatFilter] = useState<FormatFilter>('all');
   const [offlineSortBy, setOfflineSortBy] = useState<OfflineSortBy>(loadSavedOfflineSortBy);
   const [playbackScope, setPlaybackScope] = useState<PlaybackScope>(loadSavedPlaybackScope);
   const [playbackFolder, setPlaybackFolder] = useState<string>(loadSavedPlaybackFolder);
@@ -851,8 +852,14 @@ export default function App() {
   const suppressingSyncBroadcastRef = useRef(false);
   const useCorsFallbackRef = useRef(useCorsFallback);
   useCorsFallbackRef.current = useCorsFallback;
+  const plainFallbackReasonRef = useRef<'none' | 'background' | 'cors'>('none');
+  const backgroundRestoreInFlightRef = useRef(false);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
   const currentTrackIdRef = useRef(currentTrackId);
   currentTrackIdRef.current = currentTrackId;
   const [isAppHidden, setIsAppHidden] = useState<boolean>(() =>
@@ -970,14 +977,38 @@ export default function App() {
     }
   }, [playbackFolder]);
 
-  // Idle-preload lazy panels/drawer so first menu/settings click never stalls on chunk download
+  // Idle-preload lazy panels/drawer after initial paint settles so startup stays snappy
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    let stepTimer: number | null = null;
+    const scheduleIdle = (cb: () => void, fallbackMs: number): (() => void) => {
+      const win = window as Window & {
+        requestIdleCallback?: (fn: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        const id = win.requestIdleCallback(cb, { timeout: fallbackMs });
+        return () => win.cancelIdleCallback?.(id);
+      }
+      const tid = window.setTimeout(cb, fallbackMs);
+      return () => window.clearTimeout(tid);
+    };
+
+    const cancelIdle = scheduleIdle(() => {
+      if (cancelled) return;
       void import('./components/OfflinePanel');
-      void import('./components/LibraryPanel');
-      void import('./components/AppearanceDrawer');
-    }, 650);
-    return () => window.clearTimeout(timer);
+      stepTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        void import('./components/AppearanceDrawer');
+        void import('./components/LibraryPanel');
+      }, 450);
+    }, 1400);
+
+    return () => {
+      cancelled = true;
+      cancelIdle();
+      if (stepTimer !== null) window.clearTimeout(stepTimer);
+    };
   }, []);
 
   // Load persisted offline tracks from IndexedDB on boot + warm native proxy after app updates
@@ -994,6 +1025,8 @@ export default function App() {
         }
       }
       if (active && hasNativeOfflineScanner()) {
+        // Defer full native MediaStore refresh when cached tracks are already hydrated
+        const refreshDelayMs = saved.length > 0 ? 2600 : 450;
         bgTimer = window.setTimeout(() => {
           if (!active) return;
           void refreshOfflineTracksLibrary()
@@ -1010,7 +1043,7 @@ export default function App() {
               });
             })
             .catch(() => {});
-        }, 450);
+        }, refreshDelayMs);
       }
     });
     return () => {
@@ -1087,8 +1120,18 @@ export default function App() {
       return;
     }
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (cachedDirect.length > 0) {
+        const nextCached = applyTrackMetaOverrides(cachedDirect);
+        setTracks(nextCached);
+        setCurrentTrackId((prev) => prev || nextCached[0].id);
+      }
+      setLoadingTracks(false);
+      return;
+    }
+
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 6000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 3500);
     try {
       const res = await fetch(resolveApiUrl('/api/tracks'), { signal: controller.signal });
       const data = await readJsonResponse<{ tracks?: Track[]; b2Status?: B2ConfigStatus; error?: string }>(res);
@@ -1138,6 +1181,8 @@ export default function App() {
     () => allTracks.find((t) => t.id === currentTrackId) || allTracks[0] || null,
     [allTracks, currentTrackId]
   );
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
 
   const attachLyricsToTrack = useCallback((trackId: string, lyricsText?: string) => {
     const clean = lyricsText?.trim() ? lyricsText : undefined;
@@ -1309,10 +1354,14 @@ export default function App() {
     });
   }, [allTracks, searchQuery, librarySourceTab, formatFilter]);
 
+  const effectivePlayCounts = offlineSortBy === 'mostPlayed' ? playCounts : EMPTY_PLAY_COUNTS;
+
   const filteredOfflineTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = offlineTracks.filter((t) => {
-      if (!matchesFormatFilter(t, formatFilter)) return false;
+      if (offlineFormatFilter !== 'all' && !matchesFormatFilter(t, offlineFormatFilter)) {
+        return false;
+      }
       if (!q) return true;
       return (
         t.title.toLowerCase().includes(q) ||
@@ -1324,48 +1373,39 @@ export default function App() {
 
     if (offlineSortBy === 'mostPlayed') {
       return [...filtered].sort((a, b) => {
-        const diff = (playCounts[b.id] || 0) - (playCounts[a.id] || 0);
+        const diff = (effectivePlayCounts[b.id] || 0) - (effectivePlayCounts[a.id] || 0);
         if (diff !== 0) return diff;
-        const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
-        const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
-        if (tb !== ta) return tb - ta;
-        return a.title.localeCompare(b.title, 'vi', { sensitivity: 'base' });
-      });
-    }
-
-    if (offlineSortBy === 'name') {
-      return [...filtered].sort((a, b) => {
-        const nameCmp = a.title.localeCompare(b.title, 'vi', { sensitivity: 'base' });
+        const nameCmp = VI_COLLATOR.compare(a.title, b.title);
         if (nameCmp !== 0) return nameCmp;
-        return a.artist.localeCompare(b.artist, 'vi', { sensitivity: 'base' });
+        return VI_COLLATOR.compare(a.artist, b.artist);
       });
     }
 
-    // 'recent': preserve newest-first timestamp / native MediaStore DATE_ADDED DESC order
-    const indexMap = new Map<string, number>();
-    offlineTracks.forEach((t, idx) => indexMap.set(t.id, idx));
     return [...filtered].sort((a, b) => {
-      const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
-      const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
-      if (tb !== ta) return tb - ta;
-      return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+      const nameCmp = VI_COLLATOR.compare(a.title, b.title);
+      if (nameCmp !== 0) return nameCmp;
+      return VI_COLLATOR.compare(a.artist, b.artist);
     });
-  }, [offlineTracks, searchQuery, formatFilter, offlineSortBy, playCounts]);
+  }, [offlineTracks, searchQuery, offlineFormatFilter, offlineSortBy, effectivePlayCounts]);
 
   const playbackQueue = useMemo(() => {
+    const hasOfflineSearch = searchQuery.trim().length > 0;
+    const hasOfflineFilter = offlineFormatFilter !== 'all' || hasOfflineSearch;
+    const hasLibraryFilter = formatFilter !== 'all' || hasOfflineSearch;
     if (playbackScope === 'folder' && playbackFolder) {
       const folderTracks = filteredOfflineTracks.filter(
         (t) => resolveTrackFolderName(t) === playbackFolder
       );
-      if (folderTracks.length > 0) return folderTracks;
+      if (folderTracks.length > 0 || hasOfflineFilter) return folderTracks;
     }
     if (playbackScope === 'offline' || playbackScope === 'folder') {
+      if (hasOfflineFilter) return filteredOfflineTracks;
       if (filteredOfflineTracks.length > 0) return filteredOfflineTracks;
       if (offlineTracks.length > 0) return offlineTracks;
       return allTracks;
     }
     if (playbackScope === 'library') {
-      if (filteredLibraryTracks.length > 0) return filteredLibraryTracks;
+      if (hasLibraryFilter || filteredLibraryTracks.length > 0) return filteredLibraryTracks;
       return allTracks;
     }
     return allTracks;
@@ -1373,9 +1413,12 @@ export default function App() {
     allTracks,
     filteredLibraryTracks,
     filteredOfflineTracks,
+    formatFilter,
+    offlineFormatFilter,
     offlineTracks,
     playbackFolder,
     playbackScope,
+    searchQuery,
   ]);
 
   const currentAudioBadge = useMemo(
@@ -1401,9 +1444,9 @@ export default function App() {
     );
   }, []);
 
-  const ensureAudioGraph = useCallback(() => {
+  const ensureAudioGraph = useCallback((allowDuringRestore = false) => {
     const audioEl = audioRef.current;
-    if (!audioEl || useCorsFallback) return;
+    if (!audioEl || (useCorsFallbackRef.current && !allowDuringRestore)) return;
 
     if (!audioCtxRef.current) {
       const AudioCtx =
@@ -1443,17 +1486,21 @@ export default function App() {
       eqNodesRef.current = filters;
       analyserRef.current = analyser;
       setAnalyserState(analyser);
+    } else if (!analyserRef.current) {
+      // Keep analyserState synced if context already exists
+    } else {
+      setAnalyserState((prev) => prev || analyserRef.current);
     }
 
-    if (audioCtxRef.current.state === 'suspended') {
+    if (audioCtxRef.current && audioCtxRef.current.state !== 'running') {
       audioCtxRef.current.resume().catch(() => {});
     }
-  }, [useCorsFallback]);
+  }, []);
 
   useEffect(() => {
     if (isPlaying && !useCorsFallback) {
       if (audioCtxRef.current) {
-        if (audioCtxRef.current.state === 'suspended') {
+        if (audioCtxRef.current.state !== 'running') {
           audioCtxRef.current.resume().catch(() => {});
         }
         return;
@@ -1859,7 +1906,10 @@ export default function App() {
 
         const playOnPlainFallback = async (url: string, trackId = targetTrack.id): Promise<boolean> => {
           if (!plainAudioRef.current || isStaleAttempt()) return false;
+          const prevFallback = useCorsFallbackRef.current;
+          const prevReason = plainFallbackReasonRef.current;
           try {
+            plainFallbackReasonRef.current = 'cors';
             setUseCorsFallback(true);
             useCorsFallbackRef.current = true;
             if (audioRef.current && audioRef.current !== plainAudioRef.current) {
@@ -1875,8 +1925,99 @@ export default function App() {
             setIsPlaying(true);
             return true;
           } catch {
+            if (!isStaleAttempt()) {
+              plainFallbackReasonRef.current = prevReason;
+              setUseCorsFallback(prevFallback);
+              useCorsFallbackRef.current = prevFallback;
+              releaseAudioElement(plainAudioRef.current);
+            }
             return false;
           }
+        };
+
+        const tryPlayUrlOnElements = async (url: string, trackId = targetTrack.id): Promise<boolean> => {
+          if (!url || isStaleAttempt()) return false;
+          if (!isPlainElement && audioRef.current && !(typeof document !== 'undefined' && document.hidden)) {
+            const primaryEl = audioRef.current;
+            try {
+              plainFallbackReasonRef.current = 'none';
+              setUseCorsFallback(false);
+              useCorsFallbackRef.current = false;
+              releaseAudioElement(plainAudioRef.current);
+              primaryEl.dataset.trackId = trackId;
+              primaryEl.src = url;
+              primaryEl.volume = isCapacitorNative() ? 1 : volume;
+              primaryEl.muted = muted;
+              await primaryEl.play();
+              if (isStaleAttempt()) return true;
+              setAudioError('');
+              setIsPlaying(true);
+              return true;
+            } catch {
+              // Fall through to plainAudioRef
+            }
+          }
+          return playOnPlainFallback(url, trackId);
+        };
+
+        const mp4InspectionState: { current: Mp4InspectionResult | null } = { current: null };
+
+        const tryRecoverBlobPlayback = async (blob: Blob, trackObj: Track): Promise<boolean> => {
+          if (!blob || blob.size <= 0 || isStaleAttempt()) return false;
+
+          // 1) Try canonical / sniffed / video-container MIME candidates (fixes ADTS/MP3/video renamed as .m4a)
+          const altMimes = await getAlternativeMimeCandidatesForBlob(blob, trackObj);
+          for (const mime of altMimes) {
+            if (isStaleAttempt()) return false;
+            const remimedBlob = blob.slice(0, blob.size, mime);
+            const remimedUrl = registerRehydratedAudioUrl(
+              trackObj.id,
+              URL.createObjectURL(remimedBlob)
+            );
+            if (await tryPlayUrlOnElements(remimedUrl, trackObj.id)) {
+              return true;
+            }
+          }
+
+          if (isStaleAttempt()) return false;
+          const inspected = await inspectMp4Blob(blob);
+          mp4InspectionState.current = inspected;
+
+          // 2) Pure-TS ALAC-in-M4A -> PCM WAV decoding (Chrome/Android WebView lack native ALAC in <audio>)
+          if (
+            inspected.isAlac ||
+            trackObj.format?.toUpperCase() === 'ALAC' ||
+            (inspected.isMp4 && trackObj.isLossless)
+          ) {
+            const wavBlob = await decodeAlacMp4ToWavBlob(blob);
+            if (isStaleAttempt()) return false;
+            if (wavBlob) {
+              const wavUrl = registerRehydratedAudioUrl(
+                trackObj.id,
+                URL.createObjectURL(wavBlob)
+              );
+              if (await tryPlayUrlOnElements(wavUrl, trackObj.id)) {
+                return true;
+              }
+            }
+          }
+
+          // 3) OS/Browser AudioContext.decodeAudioData -> PCM WAV fallback
+          if (!inspected.isDrmProtected) {
+            const decodedWav = await transcodeBlobViaAudioContextToWav(blob);
+            if (isStaleAttempt()) return false;
+            if (decodedWav) {
+              const decodedUrl = registerRehydratedAudioUrl(
+                trackObj.id,
+                URL.createObjectURL(decodedWav)
+              );
+              if (await tryPlayUrlOnElements(decodedUrl, trackObj.id)) {
+                return true;
+              }
+            }
+          }
+
+          return false;
         };
 
         // 1. Offline track streamed from Host over LAN HTTP failed -> fallback to WebRTC / WS tunnel
@@ -1914,7 +2055,7 @@ export default function App() {
           }
         }
 
-        // 1b. Local offline track recovery: plain <audio>, fallbackObjectUrl, lanStreamUrl, fresh IDB blob, or auto-refresh native proxy
+        // 1b. Local offline track recovery: plain <audio>, fallbackObjectUrl, lanStreamUrl, fresh IDB blob + ALAC/MIME recovery, or auto-refresh native proxy
         if (targetTrack.source === 'offline') {
           if (!isPlainElement) {
             const currentUrl = getTrackAudioUrl(targetTrack);
@@ -1929,20 +2070,13 @@ export default function App() {
           if (targetTrack.lanStreamUrl) candidates.push(targetTrack.lanStreamUrl);
           for (const candidateUrl of candidates) {
             if (failedEl.src === candidateUrl) continue;
-            try {
-              failedEl.dataset.trackId = targetTrack.id;
-              failedEl.src = candidateUrl;
-              await failedEl.play();
-              setAudioError('');
-              setIsPlaying(true);
+            if (await tryPlayUrlOnElements(candidateUrl, targetTrack.id)) {
               return;
-            } catch {
-              // Try next candidate
             }
           }
 
           if (isStaleAttempt()) return;
-          // Rehydrate fresh MIME-normalized blob URL from IndexedDB
+          // Rehydrate fresh MIME-normalized blob URL from IndexedDB or local proxy & run container/ALAC recovery
           try {
             const blob = await getOfflineTrackBlob(targetTrack);
             if (isStaleAttempt()) return;
@@ -1951,17 +2085,12 @@ export default function App() {
                 targetTrack.id,
                 URL.createObjectURL(blob)
               );
-              if (!isPlainElement && (await playOnPlainFallback(freshUrl))) {
+              if (await tryPlayUrlOnElements(freshUrl, targetTrack.id)) {
                 return;
               }
-              failedEl.dataset.trackId = targetTrack.id;
-              failedEl.src = freshUrl;
-              failedEl.volume = isCapacitorNative() ? 1 : volume;
-              failedEl.muted = muted;
-              await failedEl.play();
-              setAudioError('');
-              setIsPlaying(true);
-              return;
+              if (await tryRecoverBlobPlayback(blob, targetTrack)) {
+                return;
+              }
             }
           } catch {
             // Continue to native/library auto-refresh fallback
@@ -2005,20 +2134,8 @@ export default function App() {
                 ].filter((u): u is string => Boolean(u && u.trim()));
 
                 for (const retryUrl of retryUrls) {
-                  if (!isPlainElement && (await playOnPlainFallback(retryUrl, matched.id))) {
+                  if (await tryPlayUrlOnElements(retryUrl, matched.id)) {
                     return;
-                  }
-                  try {
-                    failedEl.dataset.trackId = matched.id;
-                    failedEl.src = retryUrl;
-                    failedEl.volume = isCapacitorNative() ? 1 : volume;
-                    failedEl.muted = muted;
-                    await failedEl.play();
-                    setAudioError('');
-                    setIsPlaying(true);
-                    return;
-                  } catch {
-                    // Try next URL
                   }
                 }
 
@@ -2029,15 +2146,12 @@ export default function App() {
                     matched.id,
                     URL.createObjectURL(matchedBlob)
                   );
-                  if (!isPlainElement && (await playOnPlainFallback(freshMatchedUrl, matched.id))) {
+                  if (await tryPlayUrlOnElements(freshMatchedUrl, matched.id)) {
                     return;
                   }
-                  failedEl.dataset.trackId = matched.id;
-                  failedEl.src = freshMatchedUrl;
-                  await failedEl.play();
-                  setAudioError('');
-                  setIsPlaying(true);
-                  return;
+                  if (await tryRecoverBlobPlayback(matchedBlob, matched)) {
+                    return;
+                  }
                 }
               }
             }
@@ -2048,9 +2162,17 @@ export default function App() {
           if (isStaleAttempt()) return;
           setIsPlaying(false);
           const offlineCode = failedEl.error?.code;
-          setAudioError(
-            `Không thể phát tệp nhạc offline "${targetTrack.fileName || targetTrack.title}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét nhạc" lại.`
-          );
+          const displayName = targetTrack.fileName || targetTrack.title;
+          const lastMp4Inspection = mp4InspectionState.current;
+          let detailMessage = `Không thể phát tệp nhạc offline "${displayName}"${offlineCode ? ` (code=${offlineCode})` : ''}. Hãy thử bấm "Quét nhạc" lại.`;
+          if (lastMp4Inspection?.isDrmProtected) {
+            detailMessage = `Tệp "${displayName}" có khóa bản quyền DRM nên không thể phát ngoại tuyến.`;
+          } else if (lastMp4Inspection?.codecTag === 'ac-3' || lastMp4Inspection?.codecTag === 'ec-3') {
+            detailMessage = `Tệp "${displayName}" dùng âm thanh Dolby (${lastMp4Inspection.codecTag.toUpperCase()}) chưa được trình phát hỗ trợ.`;
+          } else if (lastMp4Inspection?.isAlac) {
+            detailMessage = `Không thể giải mã tệp ALAC "${displayName}" (có thể tệp bị lỗi hoặc quá lớn).`;
+          }
+          setAudioError(detailMessage);
           return;
         }
 
@@ -2171,12 +2293,13 @@ export default function App() {
       }
 
       const isHidden = typeof document !== 'undefined' && document.hidden;
-      const playDirectlyOnPlain = async () => {
+      const playDirectlyOnPlain = async (reason: 'background' | 'cors' = 'background') => {
         const plainEl = plainAudioRef.current;
         if (!plainEl) return;
         if (audioRef.current) {
           releaseAudioElement(audioRef.current);
         }
+        plainFallbackReasonRef.current = reason;
         setUseCorsFallback(true);
         useCorsFallbackRef.current = true;
         plainEl.preload = 'auto';
@@ -2207,13 +2330,16 @@ export default function App() {
         }
       };
 
-      // If screen is off on Android or already using native plain <audio>, route cleanly via plain <audio>
+      // If screen is off on Android or already using native plain <audio> while hidden, route cleanly via plain <audio>
       // to avoid WebAudio AudioContext underrun pops ("bụp") during background playback
       if (isHidden && (useCorsFallbackRef.current || isCapacitorNative()) && plainAudioRef.current) {
-        await playDirectlyOnPlain();
+        await playDirectlyOnPlain(
+          plainFallbackReasonRef.current === 'cors' ? 'cors' : 'background'
+        );
         return;
       }
 
+      plainFallbackReasonRef.current = 'none';
       setUseCorsFallback(false);
       useCorsFallbackRef.current = false;
       releaseAudioElement(plainAudioRef.current);
@@ -2357,6 +2483,7 @@ export default function App() {
 
       if (!useCorsFallbackRef.current && isBgNative && plainAudioRef.current && streamUrl) {
         releaseAudioElement(audioRef.current);
+        plainFallbackReasonRef.current = 'background';
         setUseCorsFallback(true);
         useCorsFallbackRef.current = true;
         const plainEl = plainAudioRef.current;
@@ -2389,11 +2516,27 @@ export default function App() {
         return;
       }
 
+      // If screen is back ON and playback had switched to plainAudio only for background stability,
+      // switch back to primary <audio> so WebAudio AnalyserNode & EQ work again.
+      let targetAudioEl = audioEl;
+      if (
+        !(typeof document !== 'undefined' && document.hidden) &&
+        useCorsFallbackRef.current &&
+        plainFallbackReasonRef.current === 'background' &&
+        audioRef.current
+      ) {
+        releaseAudioElement(plainAudioRef.current);
+        plainFallbackReasonRef.current = 'none';
+        useCorsFallbackRef.current = false;
+        setUseCorsFallback(false);
+        targetAudioEl = audioRef.current;
+      }
+
       if (!useCorsFallbackRef.current) {
         if (needsAudioGraph() || audioCtxRef.current) {
           ensureAudioGraph();
         }
-        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        if (audioCtxRef.current && audioCtxRef.current.state !== 'running') {
           await Promise.race([
             audioCtxRef.current.resume().catch(() => {}),
             new Promise<void>((r) => window.setTimeout(r, 140)),
@@ -2408,6 +2551,7 @@ export default function App() {
             streamUrl
           ) {
             releaseAudioElement(audioRef.current);
+            plainFallbackReasonRef.current = 'background';
             setUseCorsFallback(true);
             useCorsFallbackRef.current = true;
             const plainEl = plainAudioRef.current;
@@ -2442,30 +2586,34 @@ export default function App() {
         }
       }
 
-      audioEl.preload = 'auto';
-      audioEl.dataset.trackId = targetTrack.id;
-      const srcReloaded = Boolean(streamUrl && audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl));
+      targetAudioEl.preload = 'auto';
+      targetAudioEl.dataset.trackId = targetTrack.id;
+      const srcReloaded = Boolean(
+        streamUrl &&
+          targetAudioEl.src !== streamUrl &&
+          !targetAudioEl.src.endsWith(streamUrl)
+      );
       if (streamUrl && srcReloaded) {
-        audioEl.src = streamUrl;
+        targetAudioEl.src = streamUrl;
       }
-      if (resumeTime > 0 && (srcReloaded || audioEl.currentTime < 0.25)) {
-        seekElementSafely(audioEl, resumeTime);
+      if (resumeTime > 0 && (srcReloaded || targetAudioEl.currentTime < 0.25)) {
+        seekElementSafely(targetAudioEl, resumeTime);
       }
-      audioEl
+      targetAudioEl
         .play()
         .then(() => {
           setIsPlaying(true);
           if (sync.connected && !suppressingSyncBroadcastRef.current) {
             sync.broadcastCommand('play', {
               track: targetTrack,
-              currentTime: audioEl.currentTime,
+              currentTime: targetAudioEl.currentTime,
               isPlaying: true,
             });
           }
         })
         .catch((err) => {
           if (err instanceof DOMException && err.name === 'AbortError') return;
-          diagnoseFailureRef.current(audioEl, useCorsFallbackRef.current, targetTrack);
+          diagnoseFailureRef.current(targetAudioEl, useCorsFallbackRef.current, targetTrack);
         });
     } else {
       const pauseAt = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : currentTimeRef.current;
@@ -2517,13 +2665,6 @@ export default function App() {
     if (diceShakeTimerRef.current !== null) {
       window.clearTimeout(diceShakeTimerRef.current);
       diceShakeTimerRef.current = null;
-    }
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      try {
-        navigator.vibrate([38, 32, 62]);
-      } catch {
-        // Ignore vibration errors when blocked by device/browser policy
-      }
     }
     window.requestAnimationFrame(() => {
       setDiceShaking(true);
@@ -2902,8 +3043,112 @@ export default function App() {
   const togglePlayPauseRef = useRef(togglePlayPause);
   togglePlayPauseRef.current = togglePlayPause;
 
+  const restoreAudioElementFromBackgroundPlain = useCallback(async () => {
+    if (!useCorsFallbackRef.current || plainFallbackReasonRef.current !== 'background') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (backgroundRestoreInFlightRef.current) return;
+
+    const plainEl = plainAudioRef.current;
+    const audioEl = audioRef.current;
+    if (!plainEl || !audioEl) return;
+
+    const track = currentTrackRef.current;
+    const trackId = plainEl.dataset.trackId || track?.id || '';
+
+    if (!isPlayingRef.current || plainEl.paused) {
+      if (trackId && Number.isFinite(plainEl.currentTime) && plainEl.currentTime > 0) {
+        pausedResumeSeekRef.current = { trackId, timeSec: plainEl.currentTime };
+      }
+      plainFallbackReasonRef.current = 'none';
+      useCorsFallbackRef.current = false;
+      setUseCorsFallback(false);
+      releaseAudioElement(plainEl);
+      return;
+    }
+
+    backgroundRestoreInFlightRef.current = true;
+    try {
+      const streamUrl =
+        plainEl.currentSrc ||
+        plainEl.src ||
+        (track ? await resolvePlayableStreamUrl(track) : '');
+
+      if (
+        !streamUrl ||
+        (typeof document !== 'undefined' && document.hidden) ||
+        !isPlayingRef.current ||
+        !useCorsFallbackRef.current ||
+        plainFallbackReasonRef.current !== 'background'
+      ) {
+        return;
+      }
+
+      ensureAudioGraph(true);
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'running') {
+        await Promise.race([
+          audioCtxRef.current.resume().catch(() => {}),
+          new Promise<void>((r) => window.setTimeout(r, 180)),
+        ]);
+      }
+
+      audioEl.preload = 'auto';
+      audioEl.volume = isCapacitorNative() ? 1 : volumeRef.current;
+      audioEl.muted = mutedRef.current;
+      audioEl.dataset.trackId = trackId;
+      if (audioEl.src !== streamUrl && !audioEl.src.endsWith(streamUrl)) {
+        audioEl.src = streamUrl;
+      }
+      const initialPos = Number.isFinite(plainEl.currentTime) ? plainEl.currentTime : 0;
+      if (initialPos > 0) {
+        seekElementSafely(audioEl, initialPos);
+      }
+
+      await audioEl.play();
+
+      const activeTrackId = plainEl.dataset.trackId || currentTrackIdRef.current || '';
+      if (
+        (typeof document !== 'undefined' && document.hidden) ||
+        !isPlayingRef.current ||
+        !useCorsFallbackRef.current ||
+        plainFallbackReasonRef.current !== 'background' ||
+        (activeTrackId && audioEl.dataset.trackId !== activeTrackId)
+      ) {
+        releaseAudioElement(audioEl);
+        return;
+      }
+
+      const livePos = Number.isFinite(plainEl.currentTime) ? plainEl.currentTime : initialPos;
+      if (livePos > 0 && Math.abs(audioEl.currentTime - livePos) > 0.28) {
+        seekElementSafely(audioEl, livePos);
+      }
+
+      plainFallbackReasonRef.current = 'none';
+      useCorsFallbackRef.current = false;
+      setUseCorsFallback(false);
+      releaseAudioElement(plainEl);
+
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'running') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      if (analyserRef.current) {
+        setAnalyserState(analyserRef.current);
+      }
+    } catch {
+      releaseAudioElement(audioEl);
+      plainFallbackReasonRef.current = 'cors';
+    } finally {
+      backgroundRestoreInFlightRef.current = false;
+    }
+  }, [ensureAudioGraph, releaseAudioElement, resolvePlayableStreamUrl, seekElementSafely]);
+
   // Trim image caches, release idle decoders & suspend WebAudio on background; recover when visible
   useEffect(() => {
+    let resumeRetryTimers: number[] = [];
+    const clearResumeRetryTimers = () => {
+      resumeRetryTimers.forEach((id) => window.clearTimeout(id));
+      resumeRetryTimers = [];
+    };
+
     const trimCachesNow = () => {
       const keepTrackId = currentTrackIdRef.current || '';
       const keepPrefix = keepTrackId ? `${keepTrackId}|` : '';
@@ -2920,6 +3165,38 @@ export default function App() {
       });
     };
 
+    const wakeAudioGraphAndVisualizer = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!isPlayingRef.current) return;
+
+      if (useCorsFallbackRef.current && plainFallbackReasonRef.current === 'background') {
+        void restoreAudioElementFromBackgroundPlain();
+        return;
+      }
+
+      if (!useCorsFallbackRef.current) {
+        if (!audioCtxRef.current && needsAudioGraph()) {
+          ensureAudioGraph();
+        }
+        const ctx = audioCtxRef.current;
+        if (ctx && ctx.state !== 'running') {
+          ctx.resume().catch(() => {});
+          clearResumeRetryTimers();
+          [160, 520].forEach((delay) => {
+            const id = window.setTimeout(() => {
+              if (!document.hidden && isPlayingRef.current && ctx.state !== 'running') {
+                ctx.resume().catch(() => {});
+              }
+            }, delay);
+            resumeRetryTimers.push(id);
+          });
+        }
+        if (analyserRef.current) {
+          setAnalyserState((prev) => prev || analyserRef.current);
+        }
+      }
+    };
+
     const handleVisibility = () => {
       const hidden = document.hidden;
       setIsAppHidden(hidden);
@@ -2930,6 +3207,7 @@ export default function App() {
       }
 
       if (hidden) {
+        clearResumeRetryTimers();
         const keepTrackId = currentTrackIdRef.current || '';
         if (!isPlayingRef.current) {
           trimCachesNow();
@@ -2954,23 +3232,41 @@ export default function App() {
         return;
       }
 
-      if (isPlayingRef.current && audioCtxRef.current?.state === 'suspended') {
-        audioCtxRef.current.resume().catch(() => {});
-      }
+      wakeAudioGraphAndVisualizer();
       const activeEl = getActiveAudioEl();
       if (activeEl && isPlayingRef.current && activeEl.ended) {
         handleTrackEndedRef.current();
       }
     };
+
+    const handleForegroundWake = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setIsAppHidden(false);
+      wakeAudioGraphAndVisualizer();
+    };
+
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pageshow', handleForegroundWake);
+    window.addEventListener('focus', handleForegroundWake);
+    window.addEventListener('pointerdown', handleForegroundWake, { passive: true });
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pageshow', handleForegroundWake);
+      window.removeEventListener('focus', handleForegroundWake);
+      window.removeEventListener('pointerdown', handleForegroundWake);
+      clearResumeRetryTimers();
       if (backgroundTrimTimerRef.current !== null) {
         window.clearTimeout(backgroundTrimTimerRef.current);
         backgroundTrimTimerRef.current = null;
       }
     };
-  }, [getActiveAudioEl, releaseAudioElement]);
+  }, [
+    ensureAudioGraph,
+    getActiveAudioEl,
+    needsAudioGraph,
+    releaseAudioElement,
+    restoreAudioElementFromBackgroundPlain,
+  ]);
 
   const [widgetCoverSeq, setWidgetCoverSeq] = useState(0);
   const lastSentLyricsKeyRef = useRef<string>('');
@@ -3475,22 +3771,26 @@ export default function App() {
 
   const handleJumpToPlayingInList = useCallback(() => {
     if (currentTrack) {
+      if (
+        offlineFormatFilter !== 'all' &&
+        !matchesFormatFilter(currentTrack, offlineFormatFilter)
+      ) {
+        setOfflineFormatFilter('all');
+      }
       const q = searchQuery.trim().toLowerCase();
-      const matchesCurrent =
-        matchesFormatFilter(currentTrack, formatFilter) &&
-        (!q ||
-          currentTrack.title.toLowerCase().includes(q) ||
-          currentTrack.artist.toLowerCase().includes(q) ||
-          currentTrack.album.toLowerCase().includes(q));
-      if (!matchesCurrent) {
-        setFormatFilter('all');
+      if (
+        q &&
+        !currentTrack.title.toLowerCase().includes(q) &&
+        !currentTrack.artist.toLowerCase().includes(q) &&
+        !currentTrack.album.toLowerCase().includes(q)
+      ) {
         setSearchQuery('');
       }
       setJumpToTrackSignal({ trackId: currentTrack.id, seq: Date.now() });
     }
     setSettingsOpen(false);
     setActiveTab('offline');
-  }, [currentTrack, formatFilter, searchQuery]);
+  }, [currentTrack, offlineFormatFilter, searchQuery]);
 
   const handleJumpToPlayingInListRef = useRef(handleJumpToPlayingInList);
   handleJumpToPlayingInListRef.current = handleJumpToPlayingInList;
@@ -3864,6 +4164,18 @@ export default function App() {
   }, [appearance.buttonSoundsEnabled]);
 
   useEffect(() => {
+    setUiHapticsEnabled(appearance.hapticVibrateEnabled !== false);
+  }, [appearance.hapticVibrateEnabled]);
+
+  useEffect(() => {
+    setUiMenuHapticsEnabled(appearance.menuHapticEnabled !== false);
+  }, [appearance.menuHapticEnabled]);
+
+  useEffect(() => {
+    setUiHapticStyle(appearance.hapticVibrateStyle || 'standard');
+  }, [appearance.hapticVibrateStyle]);
+
+  useEffect(() => {
     return () => {
       if (diceShakeTimerRef.current !== null) {
         window.clearTimeout(diceShakeTimerRef.current);
@@ -4010,12 +4322,6 @@ export default function App() {
     },
     [currentTrackId]
   );
-
-  const handleOfflineFormatFilterChange = useCallback((nextFilter: FormatFilter) => {
-    setFormatFilter(nextFilter);
-    setPlaybackScope('offline');
-    setPlaybackFolder('');
-  }, []);
 
   const handleSelectTrackToPlay = useCallback(
     (track: Track) => {
@@ -5159,8 +5465,8 @@ export default function App() {
                   currentTrackId={currentTrack?.id}
                   searchQuery={searchQuery}
                   onSearchQueryChange={setSearchQuery}
-                  formatFilter={formatFilter}
-                  onFormatFilterChange={handleOfflineFormatFilterChange}
+                  formatFilter={offlineFormatFilter}
+                  onFormatFilterChange={setOfflineFormatFilter}
                   offlineFormatOptions={OFFLINE_FORMAT_FILTER_OPTIONS}
                   sortBy={offlineSortBy}
                   onSortChange={setOfflineSortBy}

@@ -19,6 +19,7 @@ import {
   ListMusic,
   RefreshCw,
   Search,
+  X,
 } from 'lucide-react';
 import { useIsDesktop, useIsLandscapeScroll, useProgressiveSlice } from '../hooks/useViewport';
 import { getUiThemePalette, resolveUiColor } from '../utils/themeColors';
@@ -33,6 +34,7 @@ import {
   formatTime,
   isHiFiTrack,
   isHiResAudio,
+  matchesFormatFilter,
   resolveTrackFolderName,
 } from '../utils/format';
 import { playUiSound } from '../utils/uiSounds';
@@ -50,10 +52,7 @@ function extractBubbleLetter(title?: string): string {
   return numMatch ? numMatch[0] : '♪';
 }
 
-interface FormatOption {
-  id: FormatFilter;
-  label: string;
-}
+const VI_COLLATOR = new Intl.Collator('vi', { sensitivity: 'base' });
 
 interface OfflineScanStatsLite {
   phase: 'discovering' | 'scanning' | 'saving' | 'done';
@@ -66,6 +65,24 @@ interface OfflineScanStatsLite {
 type OfflineSubTab = 'list' | 'stats' | 'folder';
 const SUB_TAB_ORDER: OfflineSubTab[] = ['list', 'stats', 'folder'];
 
+interface FormatOption {
+  id: FormatFilter;
+  label: string;
+}
+
+const DEFAULT_OFFLINE_FORMAT_OPTIONS: FormatOption[] = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'hires', label: 'Hi-Res' },
+  { id: 'lossless', label: 'Lossless' },
+  { id: 'flac', label: 'FLAC' },
+  { id: 'wav', label: 'WAV' },
+  { id: 'mp3', label: 'MP3' },
+  { id: 'm4a', label: 'M4A / AAC' },
+  { id: 'ogg', label: 'OGG' },
+  { id: '320', label: '320k' },
+  { id: '128', label: '128k' },
+];
+
 interface OfflinePanelProps {
   isActive?: boolean;
   surfaceStyle: CSSProperties;
@@ -74,9 +91,9 @@ interface OfflinePanelProps {
   currentTrackId?: string | null;
   searchQuery: string;
   onSearchQueryChange: (q: string) => void;
-  formatFilter: FormatFilter;
-  onFormatFilterChange: (fmt: FormatFilter) => void;
-  offlineFormatOptions: FormatOption[];
+  formatFilter?: FormatFilter;
+  onFormatFilterChange?: (fmt: FormatFilter) => void;
+  offlineFormatOptions?: FormatOption[];
   sortBy: OfflineSortBy;
   onSortChange: (sort: OfflineSortBy) => void;
   offlineMessage: string;
@@ -103,9 +120,9 @@ export const OfflinePanel = memo(function OfflinePanel({
   currentTrackId,
   searchQuery,
   onSearchQueryChange,
-  formatFilter,
+  formatFilter = 'all',
   onFormatFilterChange,
-  offlineFormatOptions,
+  offlineFormatOptions = DEFAULT_OFFLINE_FORMAT_OPTIONS,
   sortBy,
   onSortChange,
   offlineMessage: _offlineMessage,
@@ -193,13 +210,6 @@ export const OfflinePanel = memo(function OfflinePanel({
     grabOffsetPx: number;
   }>({ active: false, pointerId: null, grabOffsetPx: 14 });
 
-  const activeFormatOption = useMemo(
-    () => offlineFormatOptions.find((f) => f.id === formatFilter) || null,
-    [offlineFormatOptions, formatFilter]
-  );
-  const listTabLabel =
-    formatFilter === 'all' || !activeFormatOption ? 'Tất cả' : activeFormatOption.label;
-
   const showStatsTab = offlineSubTab === 'stats' || isTabSwipingX || tabSwipeOffsetX !== 0;
   const showFolderTab = offlineSubTab === 'folder' || isTabSwipingX || tabSwipeOffsetX !== 0;
 
@@ -241,7 +251,7 @@ export const OfflinePanel = memo(function OfflinePanel({
           coverTrack,
         };
       })
-      .sort((a, b) => a.name.localeCompare(b.name, 'vi', { sensitivity: 'base' }));
+      .sort((a, b) => VI_COLLATOR.compare(a.name, b.name));
   }, [filteredOfflineTracks, folderCoverSeed, showFolderTab]);
 
   useEffect(() => {
@@ -268,7 +278,7 @@ export const OfflinePanel = memo(function OfflinePanel({
   const usePagedSlice = isDesktop || useWholePageScroll;
   const { visibleCount, hasMore, sentinelRef, showMore } = useProgressiveSlice(
     usePagedSlice ? filteredOfflineTracks.length : 0,
-    `${formatFilter}:${searchQuery}`,
+    searchQuery,
     useWholePageScroll ? 24 : 18,
     useWholePageScroll ? 32 : 24,
     usePagedSlice && jumpTargetIndex >= 0 ? jumpTargetIndex + 1 : 0,
@@ -509,12 +519,15 @@ export const OfflinePanel = memo(function OfflinePanel({
   useEffect(() => {
     if (!sortMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (sortMenuRef.current && !sortMenuRef.current.contains(target)) {
         setSortMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSortMenuOpen(false);
+      if (e.key === 'Escape') {
+        setSortMenuOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -549,14 +562,14 @@ export const OfflinePanel = memo(function OfflinePanel({
 
   useEffect(() => {
     setFolderTracksLimit(28);
-  }, [selectedFolder, formatFilter, searchQuery]);
+  }, [selectedFolder, searchQuery]);
 
   useEffect(() => {
     setMobileWindow((prev) => ({ start: 0, count: prev.count }));
     if (listScrollRef.current && !isDesktopRef.current) {
       listScrollRef.current.scrollTop = 0;
     }
-  }, [formatFilter, searchQuery, sortBy]);
+  }, [searchQuery, sortBy]);
 
   const handleListScroll = () => {
     const scroller = listScrollRef.current;
@@ -874,6 +887,32 @@ export const OfflinePanel = memo(function OfflinePanel({
     };
   }, [offlineTracks, showStatsTab]);
 
+  const activeFormatOption = useMemo(
+    () =>
+      offlineFormatOptions.find((opt) => opt.id === formatFilter) || {
+        id: 'all' as FormatFilter,
+        label: 'Tất cả',
+      },
+    [offlineFormatOptions, formatFilter]
+  );
+
+  const formatCounts = useMemo(() => {
+    const counts = new Map<FormatFilter, number>();
+    if (!showStatsTab) return counts;
+    for (const opt of offlineFormatOptions) {
+      if (opt.id === 'all') {
+        counts.set(opt.id, offlineTracks.length);
+      } else {
+        let count = 0;
+        for (const t of offlineTracks) {
+          if (matchesFormatFilter(t, opt.id)) count += 1;
+        }
+        counts.set(opt.id, count);
+      }
+    }
+    return counts;
+  }, [offlineTracks, offlineFormatOptions, showStatsTab]);
+
   const activeSubIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
 
   const renderTrackTableOrRows = (
@@ -881,14 +920,30 @@ export const OfflinePanel = memo(function OfflinePanel({
     opts: { withMarioRail: boolean; includeShowMore?: boolean; folderName?: string }
   ) => {
     if (items.length === 0) {
+      const hasActiveFilter = formatFilter !== 'all' || searchQuery.trim().length > 0;
       return (
         <div className="min-h-[180px] h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
           <ListMusic className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm text-slate-600">
             {offlineTracks.length === 0
               ? 'Danh sách chưa có bài hát nào. Bấm biểu tượng Quét nhạc ở góc trên phải để thêm nhạc trên máy.'
-              : 'Không có bài hát nào khớp với bộ lọc hiện tại.'}
+              : formatFilter !== 'all'
+                ? `Không có bài hát định dạng ${activeFormatOption.label}${searchQuery.trim() ? ' khớp từ khóa tìm kiếm' : ''}.`
+                : 'Không tìm thấy bài hát nào phù hợp.'}
           </p>
+          {offlineTracks.length > 0 && hasActiveFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                playUiSound('tap');
+                if (formatFilter !== 'all') onFormatFilterChange?.('all');
+                if (searchQuery.trim().length > 0) onSearchQueryChange('');
+              }}
+              className={`tnhac-btn-press inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs ${uiTheme.solidBtn}`}
+            >
+              <span>Hiển thị tất cả bài hát</span>
+            </button>
+          )}
         </div>
       );
     }
@@ -1235,7 +1290,9 @@ export const OfflinePanel = memo(function OfflinePanel({
             }`}
           >
             <ListMusic className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{listTabLabel}</span>
+            <span className="truncate">
+              {formatFilter === 'all' ? 'Tất cả' : activeFormatOption.label}
+            </span>
             <span className="font-mono text-[10px] sm:text-[11px] opacity-80 tabular-nums shrink-0">
               ({filteredOfflineTracks.length})
             </span>
@@ -1371,6 +1428,21 @@ export const OfflinePanel = memo(function OfflinePanel({
                 />
               </div>
 
+              {formatFilter !== 'all' && onFormatFilterChange && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap');
+                    onFormatFilterChange('all');
+                  }}
+                  title={`Bỏ lọc định dạng ${activeFormatOption.label}`}
+                  className={`tnhac-btn-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 sm:py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${uiTheme.chipActive}`}
+                >
+                  <span>{activeFormatOption.label}</span>
+                  <X className="w-3 h-3 shrink-0" />
+                </button>
+              )}
+
               <div ref={sortMenuRef} data-no-tab-swipe="true" className="relative shrink-0">
                 <button
                   type="button"
@@ -1386,13 +1458,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                   }`}
                 >
                   <ArrowUpDown className={`w-3.5 h-3.5 shrink-0 ${uiTheme.accentText}`} />
-                  <span>
-                    {sortBy === 'recent'
-                      ? 'Gần đây'
-                      : sortBy === 'mostPlayed'
-                        ? 'Nghe nhiều'
-                        : 'Tên'}
-                  </span>
+                  <span>{sortBy === 'mostPlayed' ? 'Nghe nhiều' : 'Tên'}</span>
                   <ChevronDown
                     className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
                       sortMenuOpen ? uiTheme.chevronOpen : uiTheme.chevronIdle
@@ -1408,9 +1474,8 @@ export const OfflinePanel = memo(function OfflinePanel({
                   >
                     {(
                       [
-                        { id: 'recent', label: 'Thêm gần đây' },
-                        { id: 'mostPlayed', label: 'Nghe nhiều' },
                         { id: 'name', label: 'Theo tên' },
+                        { id: 'mostPlayed', label: 'Nghe nhiều' },
                       ] as const
                     ).map((opt) => {
                       const active = sortBy === opt.id;
@@ -1642,48 +1707,55 @@ export const OfflinePanel = memo(function OfflinePanel({
               </div>
             </div>
 
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className={`font-semibold ${uiTheme.heading}`}>Bộ lọc định dạng tệp</span>
-                <span className={`font-mono tabular-nums ${uiTheme.muted}`}>
-                  {filteredOfflineTracks.length} / {offlineTracks.length} bài
-                </span>
+            <div className="rounded-xl tnhac-glass-3d-sub p-3.5 space-y-2.5">
+              <div className="flex items-center justify-end gap-2.5">
+                {formatFilter !== 'all' && onFormatFilterChange && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playUiSound('tap');
+                        onFormatFilterChange('all');
+                      }}
+                      className={`tnhac-btn-press text-[11px] font-medium hover:underline ${uiTheme.muted}`}
+                    >
+                      Bỏ lọc
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('tap');
+                      setOfflineSubTab('list');
+                    }}
+                    className={`tnhac-btn-press text-[11px] font-semibold hover:underline ${uiTheme.accentLink}`}
+                  >
+                    Xem {activeFormatOption.label} ({formatCounts.get(formatFilter) ?? filteredOfflineTracks.length})
+                  </button>
               </div>
-              <div className="space-y-1.5 max-w-lg">
-                {[
-                  offlineFormatOptions.slice(0, Math.ceil(offlineFormatOptions.length / 2)),
-                  offlineFormatOptions.slice(Math.ceil(offlineFormatOptions.length / 2)),
-                ].map((row, rowIdx) => (
-                  <div key={rowIdx} className="flex items-center gap-1.5">
-                    {row.map((fmt) => (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={() => {
-                          playUiSound('tap');
-                          onFormatFilterChange(fmt.id);
-                        }}
-                        className={`tnhac-btn-press flex-1 min-w-0 px-1.5 py-2 text-[11px] sm:text-xs font-medium rounded-lg text-center whitespace-nowrap truncate ${
-                          formatFilter === fmt.id ? `${uiTheme.chipActive} shadow-2xs` : uiTheme.chipIdle
-                        }`}
-                      >
-                        {fmt.label}
-                      </button>
-                    ))}
-                  </div>
-                ))}
-              </div>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiSound('tap');
-                    setOfflineSubTab('list');
-                  }}
-                  className={`tnhac-btn-press w-full py-2.5 px-3 rounded-xl text-white text-xs font-semibold shadow-xs ${uiTheme.solidBtn}`}
-                >
-                  Xem {listTabLabel} ({filteredOfflineTracks.length} bài)
-                </button>
+
+              <div className="flex flex-wrap gap-1.5">
+                {offlineFormatOptions.map((opt) => {
+                  const active = formatFilter === opt.id;
+                  const count = formatCounts.get(opt.id) ?? 0;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        playUiSound('select');
+                        onFormatFilterChange?.(opt.id);
+                      }}
+                      className={`tnhac-btn-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap transition-colors ${
+                        active ? uiTheme.chipActive : uiTheme.chipIdle
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                        ({count})
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
               </>
@@ -1706,7 +1778,7 @@ export const OfflinePanel = memo(function OfflinePanel({
                 <p className="text-sm text-slate-600">
                   {offlineTracks.length === 0
                     ? 'Chưa có thư mục nhạc nào. Hãy quét nhạc trên máy trước.'
-                    : 'Không có thư mục nào khớp với bộ lọc hiện tại.'}
+                    : 'Không tìm thấy thư mục nào phù hợp.'}
                 </p>
               </div>
             ) : (

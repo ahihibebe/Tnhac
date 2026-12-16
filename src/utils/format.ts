@@ -1,4 +1,4 @@
-import type { Track } from '../types/music';
+import type { FormatFilter, Track } from '../types/music';
 
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -291,3 +291,36 @@ export function resolveTrackFolderName(track: Pick<Track, 'folderName' | 'album'
   return 'Thư mục khác';
 }
 
+export function estimateBitrateKbps(
+  track: Pick<Track, 'bitrateKbps' | 'duration' | 'fileSize'>
+): number {
+  if (track.bitrateKbps && track.bitrateKbps > 0) return track.bitrateKbps;
+  if (track.duration > 0 && track.fileSize > 0) {
+    return (track.fileSize * 8) / (track.duration * 1000);
+  }
+  return 0;
+}
+
+export function matchesFormatFilter(track: Track, filter: FormatFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'hires') return isHiResAudio(track);
+  if (filter === 'lossless') return isLosslessAudio(track);
+  const fmt = (track.format || '').toLowerCase();
+  if (filter === 'flac') return fmt === 'flac';
+  if (filter === 'wav') return fmt === 'wav';
+  if (filter === 'mp3') return fmt === 'mp3';
+  if (filter === 'm4a') return fmt === 'm4a' || fmt === 'aac' || fmt === 'mp4' || fmt === 'alac';
+  if (filter === 'ogg') return fmt === 'ogg' || fmt === 'opus';
+  if (filter === '320') {
+    if (isLosslessAudio(track)) return false;
+    if (/320/.test(track.fileName) || /320/.test(track.title)) return true;
+    return estimateBitrateKbps(track) >= 290;
+  }
+  if (filter === '128') {
+    if (isLosslessAudio(track)) return false;
+    const kbps = estimateBitrateKbps(track);
+    if (kbps > 0) return kbps <= 160;
+    return /128/.test(track.fileName) || /128/.test(track.title);
+  }
+  return true;
+}

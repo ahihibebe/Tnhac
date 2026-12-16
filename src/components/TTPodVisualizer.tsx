@@ -143,6 +143,7 @@ interface SpectrumCanvasStageProps {
   mode: 'bars' | 'wave' | 'disc';
   barColor: string;
   barOpacity: number;
+  onRequestAnalyser?: () => void;
 }
 
 const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
@@ -151,6 +152,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
   mode,
   barColor,
   barOpacity,
+  onRequestAnalyser,
 }: SpectrumCanvasStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const peaksRef = useRef<number[]>(new Array(56).fill(0));
@@ -163,6 +165,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
   const analyserRef = useRef<AnalyserNode | null>(analyser);
   const barColorRef = useRef<string>(barColor);
   const barOpacityRef = useRef<number>(barOpacity);
+  const onRequestAnalyserRef = useRef<(() => void) | undefined>(onRequestAnalyser);
   const wakeLoopRef = useRef<((idleFrames?: number) => void) | null>(null);
 
   modeRef.current = mode;
@@ -170,6 +173,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
   analyserRef.current = analyser;
   barColorRef.current = barColor;
   barOpacityRef.current = barOpacity;
+  onRequestAnalyserRef.current = onRequestAnalyser;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -400,6 +404,24 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
     };
 
     let needsResize = true;
+    let lastEnsureCheckAt = 0;
+
+    const ensureLiveAudio = (force = false) => {
+      if (!isPlayingRef.current || (typeof document !== 'undefined' && document.hidden)) return;
+      const now = performance.now();
+      if (!force && now - lastEnsureCheckAt < 700) return;
+      lastEnsureCheckAt = now;
+      const node = analyserRef.current;
+      if (!node) {
+        onRequestAnalyserRef.current?.();
+      } else if (node.context && node.context.state !== 'running') {
+        const audioCtx = node.context as AudioContext;
+        if (typeof audioCtx.resume === 'function') {
+          audioCtx.resume().catch(() => {});
+        }
+      }
+    };
+
     const runTick = () => {
       rafId = 0;
       if (disposed) return;
@@ -408,6 +430,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
         needsResize = false;
         resize();
       }
+      ensureLiveAudio(false);
       drawFrame();
 
       if (isPlayingRef.current) {
@@ -428,12 +451,24 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
 
     wakeLoopRef.current = wakeLoop;
 
+    const handleWakeFromBackground = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      needsResize = true;
+      ensureLiveAudio(true);
+      wakeLoop(isPlayingRef.current ? 0 : 24);
+    };
+
     const observer = new ResizeObserver(() => {
       if (canvas.clientWidth <= 0 || canvas.clientHeight <= 0) return;
       needsResize = true;
       wakeLoop(2);
     });
     observer.observe(canvas);
+    document.addEventListener('visibilitychange', handleWakeFromBackground);
+    window.addEventListener('pageshow', handleWakeFromBackground);
+    window.addEventListener('focus', handleWakeFromBackground);
+    ensureLiveAudio(true);
     wakeLoop(isPlayingRef.current ? 0 : 12);
 
     return () => {
@@ -441,12 +476,23 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
       wakeLoopRef.current = null;
       if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
+      document.removeEventListener('visibilitychange', handleWakeFromBackground);
+      window.removeEventListener('pageshow', handleWakeFromBackground);
+      window.removeEventListener('focus', handleWakeFromBackground);
       canvas.width = 0;
       canvas.height = 0;
     };
   }, []);
 
   useEffect(() => {
+    if (isPlaying && !analyser) {
+      onRequestAnalyserRef.current?.();
+    } else if (isPlaying && analyser?.context && analyser.context.state !== 'running') {
+      const audioCtx = analyser.context as AudioContext;
+      if (typeof audioCtx.resume === 'function') {
+        audioCtx.resume().catch(() => {});
+      }
+    }
     wakeLoopRef.current?.(isPlaying ? 0 : 24);
   }, [mode, isPlaying, analyser, barColor, barOpacity]);
 
@@ -1553,6 +1599,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
             mode={mode}
             barColor={barColor}
             barOpacity={barOpacity}
+            onRequestAnalyser={onRequestAnalyser}
           />
         </div>
       )}

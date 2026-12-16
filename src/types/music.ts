@@ -62,12 +62,13 @@ export type FormatFilter =
   | 'lossless'
   | 'wav'
   | 'flac'
+  | 'mp3'
   | 'm4a'
   | 'ogg'
   | '320'
   | '128';
 
-export type OfflineSortBy = 'recent' | 'mostPlayed' | 'name';
+export type OfflineSortBy = 'mostPlayed' | 'name';
 
 export type SeekbarMarioStyle =
   | 'cat-yarn'
@@ -87,6 +88,8 @@ export type PlaylistScrollbarStyle =
 export type PlayButtonStyle = 'cat-paw' | 'classic';
 
 export type UiThemeColor = 'auto' | 'pink' | 'sky' | 'violet' | 'emerald' | 'amber';
+
+export type HapticVibrateStyle = 'gentle' | 'standard' | 'crisp' | 'strong' | 'heartbeat';
 
 export interface AppearanceSettings {
   wallpaperUrl: string; // empty string = pure crisp white
@@ -115,4 +118,7 @@ export interface AppearanceSettings {
   glass3dEnabled?: boolean;
   buttonSoundsEnabled?: boolean;
   shakeToNextEnabled?: boolean;
+  hapticVibrateEnabled?: boolean;
+  menuHapticEnabled?: boolean;
+  hapticVibrateStyle?: HapticVibrateStyle;
 }

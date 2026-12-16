@@ -18,6 +18,7 @@ import {
   Sparkles,
   Trash2,
   UserRound,
+  Vibrate,
   Volume2,
   X,
 } from 'lucide-react';
@@ -30,7 +31,12 @@ import {
   type MouseEvent as ReactMouseEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
-import type { AppearanceSettings, B2ConfigStatus, Track } from '../types/music';
+import type {
+  AppearanceSettings,
+  B2ConfigStatus,
+  HapticVibrateStyle,
+  Track,
+} from '../types/music';
 import {
   KnittedPlayerWidget,
   KnittedYarnBallIcon,
@@ -51,7 +57,16 @@ import {
   UI_THEME_COLOR_OPTIONS,
   type UiThemeColor,
 } from '../utils/themeColors';
-import { playUiSound, setUiSoundsEnabled } from '../utils/uiSounds';
+import {
+  HAPTIC_STYLE_OPTIONS,
+  playUiSound,
+  previewUiHapticStyle,
+  setUiHapticStyle,
+  setUiHapticsEnabled,
+  setUiMenuHapticsEnabled,
+  setUiSoundsEnabled,
+  triggerUiHaptic,
+} from '../utils/uiSounds';
 
 interface AppearanceDrawerProps {
   open: boolean;
@@ -1143,6 +1158,190 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       }`}
                     />
                   </button>
+                </div>
+
+                {/* Haptic vibration mode toggle */}
+                <div className="rounded-xl tnhac-glass-3d-sub px-3 py-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200/80 flex items-center justify-center text-emerald-600 shrink-0">
+                      <Vibrate className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">Chế độ rung</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Rung phản hồi khi lắc chuyển bài và bấm điều khiển
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.hapticVibrateEnabled !== false}
+                    aria-label="Bật tắt chế độ rung"
+                    onClick={() => {
+                      const nextEnabled = settings.hapticVibrateEnabled === false;
+                      setUiHapticsEnabled(nextEnabled);
+                      if (nextEnabled) {
+                        triggerUiHaptic('toggle');
+                      }
+                      playUiSound('toggle');
+                      onChange({
+                        ...settings,
+                        hapticVibrateEnabled: nextEnabled,
+                      });
+                    }}
+                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                      settings.hapticVibrateEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.hapticVibrateEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Menu & Button Haptic Toggle (allows keeping shake-only vibration) */}
+                <div
+                  className={`rounded-xl tnhac-glass-3d-sub px-3 py-2.5 flex items-center justify-between gap-3 transition-opacity ${
+                    settings.hapticVibrateEnabled === false ? 'opacity-55' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-amber-50 border border-amber-200/80 flex items-center justify-center text-amber-600 shrink-0">
+                      <SlidersHorizontal className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">Rung khi bấm menu</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Tắt để không rung khi mở menu, tab &amp; bấm nút
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.menuHapticEnabled !== false}
+                    aria-label="Bật tắt rung khi bấm menu"
+                    onClick={() => {
+                      const nextEnabled = settings.menuHapticEnabled === false;
+                      setUiMenuHapticsEnabled(nextEnabled);
+                      if (nextEnabled && settings.hapticVibrateEnabled !== false) {
+                        triggerUiHaptic('toggle', { force: true });
+                      }
+                      playUiSound('toggle');
+                      onChange({
+                        ...settings,
+                        menuHapticEnabled: nextEnabled,
+                      });
+                    }}
+                    className={`relative inline-flex h-5 w-10 shrink-0 items-center rounded-full transition-colors ${
+                      settings.menuHapticEnabled !== false ? 'bg-sky-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        settings.menuHapticEnabled !== false ? 'translate-x-5.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </section>
+
+              {/* Vibration Style Picker */}
+              <section
+                className={`space-y-2 pt-4 border-t-2 border-slate-300/85 transition-opacity ${
+                  settings.hapticVibrateEnabled === false ? 'opacity-55' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-semibold text-slate-900">Kiểu rung</h3>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {HAPTIC_STYLE_OPTIONS.find(
+                        (opt) => opt.id === (settings.hapticVibrateStyle || 'standard')
+                      )?.hint || 'Cân bằng'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeStyle: HapticVibrateStyle =
+                        settings.hapticVibrateStyle || 'standard';
+                      previewUiHapticStyle(activeStyle);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:border-emerald-400 hover:text-emerald-700 transition-colors shrink-0 whitespace-nowrap"
+                  >
+                    <Vibrate className="w-3 h-3" />
+                    <span>Thử rung</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto tnhac-hide-scrollbar pb-0.5">
+                  {HAPTIC_STYLE_OPTIONS.map((opt) => {
+                    const activeStyle: HapticVibrateStyle =
+                      settings.hapticVibrateStyle || 'standard';
+                    const isSelected = activeStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setUiHapticStyle(opt.id);
+                          previewUiHapticStyle(opt.id);
+                          playUiSound('select');
+                          onChange({
+                            ...settings,
+                            hapticVibrateStyle: opt.id,
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                          isSelected
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-700 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex items-end gap-[2px] h-3 shrink-0"
+                        >
+                          {opt.id === 'gentle' ? (
+                            <>
+                              <span className="w-[2px] h-1.5 rounded-full bg-current opacity-65" />
+                              <span className="w-[2px] h-2 rounded-full bg-current" />
+                            </>
+                          ) : opt.id === 'standard' ? (
+                            <>
+                              <span className="w-[2px] h-2 rounded-full bg-current opacity-75" />
+                              <span className="w-[2px] h-3 rounded-full bg-current" />
+                              <span className="w-[2px] h-2 rounded-full bg-current opacity-75" />
+                            </>
+                          ) : opt.id === 'crisp' ? (
+                            <>
+                              <span className="w-[2px] h-2.5 rounded-full bg-current" />
+                              <span className="w-[2px] h-1 rounded-full bg-current opacity-35" />
+                              <span className="w-[2px] h-2.5 rounded-full bg-current" />
+                            </>
+                          ) : opt.id === 'strong' ? (
+                            <>
+                              <span className="w-[2.5px] h-2.5 rounded-full bg-current" />
+                              <span className="w-[2.5px] h-3 rounded-full bg-current" />
+                              <span className="w-[2.5px] h-3 rounded-full bg-current" />
+                            </>
+                          ) : (
+                            <>
+                              <span className="w-[2px] h-1.5 rounded-full bg-current opacity-75" />
+                              <span className="w-[2px] h-3 rounded-full bg-current" />
+                              <span className="w-[2px] h-2 rounded-full bg-current" />
+                              <span className="w-[2px] h-1 rounded-full bg-current opacity-60" />
+                            </>
+                          )}
+                        </span>
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
             </>
