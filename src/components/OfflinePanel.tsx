@@ -151,23 +151,10 @@ export const OfflinePanel = memo(function OfflinePanel({
   const [tabSwipeOffsetX, setTabSwipeOffsetX] = useState(0);
   const [isTabSwipingX, setIsTabSwipingX] = useState(false);
   const tabSuppressClickUntilRef = useRef(0);
-  const tabSwipeRef = useRef<{
-    active: boolean;
-    pointerId: number | null;
-    startX: number;
-    startY: number;
-    lastX: number;
-    startTime: number;
-    locked: 'none' | 'x' | 'y';
-  }>({
-    active: false,
-    pointerId: null,
-    startX: 0,
-    startY: 0,
-    lastX: 0,
-    startTime: 0,
-    locked: 'none',
-  });
+  const offlineSubTabRef = useRef<OfflineSubTab>(offlineSubTab);
+  offlineSubTabRef.current = offlineSubTab;
+  const isPanelActiveRef = useRef(isPanelActive);
+  isPanelActiveRef.current = isPanelActive;
 
   const [folderTracksLimit, setFolderTracksLimit] = useState(20);
   const [mobileWindow, setMobileWindow] = useState({ start: 0, count: 14 });
@@ -598,96 +585,206 @@ export const OfflinePanel = memo(function OfflinePanel({
   };
 
   // Horizontal tab swipe across: Tất cả <-> Thống kê <-> Thư mục
-  const resetTabSwipe = () => {
-    tabSwipeRef.current.active = false;
-    tabSwipeRef.current.pointerId = null;
-    tabSwipeRef.current.locked = 'none';
-    setIsTabSwipingX(false);
-    setTabSwipeOffsetX(0);
-  };
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
 
-  const handleTabAreaPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target) {
-      if (target.closest('input, textarea, select, [data-no-tab-swipe="true"]')) return;
-      const horizTableScroller = target.closest('[data-horiz-table-scroll="true"]') as HTMLElement | null;
-      if (horizTableScroller && horizTableScroller.scrollWidth > horizTableScroller.clientWidth + 4) {
-        return;
-      }
-    }
-    tabSwipeRef.current = {
-      active: true,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      startTime: performance.now(),
-      locked: 'none',
+    const gesture = {
+      active: false,
+      isMouse: false,
+      startX: 0,
+      startY: 0,
+      lastX: 0,
+      startTime: 0,
+      locked: 'none' as 'none' | 'x' | 'y',
+      horizScroller: null as HTMLElement | null,
     };
-    setIsTabSwipingX(false);
-  };
 
-  const handleTabAreaPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const g = tabSwipeRef.current;
-    if (!g.active || g.pointerId !== e.pointerId) return;
-    const dx = e.clientX - g.startX;
-    const dy = e.clientY - g.startY;
-    g.lastX = e.clientX;
+    const isTargetBlocked = (target: EventTarget | null) => {
+      const node = target as HTMLElement | null;
+      if (!node) return false;
+      return Boolean(
+        node.closest('input, textarea, select, [role="slider"], [role="menu"], [data-no-tab-swipe="true"]')
+      );
+    };
 
-    if (g.locked === 'none') {
-      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
-      if (Math.abs(dx) > Math.abs(dy) * 1.25) {
-        g.locked = 'x';
-        setIsTabSwipingX(true);
-      } else {
-        g.locked = 'y';
-        setIsTabSwipingX(false);
-        setTabSwipeOffsetX(0);
-        return;
+    const canHorizScrollerConsume = (scroller: HTMLElement | null, dx: number) => {
+      if (!scroller) return false;
+      if (scroller.scrollWidth <= scroller.clientWidth + 4) return false;
+      if (dx < 0) {
+        return scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2;
       }
-    }
+      if (dx > 0) {
+        return scroller.scrollLeft > 2;
+      }
+      return false;
+    };
 
-    if (g.locked === 'x') {
-      const curIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
+    const resetSwipe = () => {
+      gesture.active = false;
+      gesture.isMouse = false;
+      gesture.locked = 'none';
+      gesture.horizScroller = null;
+      setIsTabSwipingX(false);
+      setTabSwipeOffsetX(0);
+    };
+
+    const finishSwipe = (shouldTriggerSwitch: boolean) => {
+      const dx = gesture.lastX - gesture.startX;
+      const elapsed = Math.max(1, performance.now() - gesture.startTime);
+      const velocityX = Math.abs(dx) / elapsed;
+      const wasLockedX = gesture.locked === 'x';
+
+      resetSwipe();
+
+      if (wasLockedX) {
+        tabSuppressClickUntilRef.current = Date.now() + 320;
+        if (!shouldTriggerSwitch) return;
+        const curIdx = SUB_TAB_ORDER.indexOf(offlineSubTabRef.current);
+        const containerW = swipeAreaRef.current?.clientWidth || el.clientWidth || 320;
+        const triggered =
+          Math.abs(dx) >= Math.min(64, containerW * 0.18) ||
+          (Math.abs(dx) >= 24 && velocityX >= 0.3);
+
+        if (triggered) {
+          if (dx < 0 && curIdx < SUB_TAB_ORDER.length - 1) {
+            playUiSound('tap');
+            setOfflineSubTab(SUB_TAB_ORDER[curIdx + 1]);
+          } else if (dx > 0 && curIdx > 0) {
+            playUiSound('tap');
+            setOfflineSubTab(SUB_TAB_ORDER[curIdx - 1]);
+          }
+        }
+      }
+    };
+
+    const applySwipeOffset = (dx: number) => {
+      const curIdx = SUB_TAB_ORDER.indexOf(offlineSubTabRef.current);
       let dampedDx = dx;
       if ((curIdx === 0 && dx > 0) || (curIdx === SUB_TAB_ORDER.length - 1 && dx < 0)) {
         dampedDx = dx * 0.25;
       }
-      const maxWidth = swipeAreaRef.current?.clientWidth || 320;
+      const maxWidth = swipeAreaRef.current?.clientWidth || el.clientWidth || 320;
       setTabSwipeOffsetX(Math.max(-maxWidth, Math.min(maxWidth, dampedDx)));
-    }
-  };
+    };
 
-  const handleTabAreaPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const g = tabSwipeRef.current;
-    if (!g.active || g.pointerId !== e.pointerId) return;
-    const dx = g.lastX - g.startX;
-    const elapsed = Math.max(1, performance.now() - g.startTime);
-    const velocityX = Math.abs(dx) / elapsed;
-    const wasLockedX = g.locked === 'x';
+    const onTouchStart = (e: TouchEvent) => {
+      if (!isPanelActiveRef.current || e.touches.length !== 1) return;
+      if (isTargetBlocked(e.target)) return;
+      const t = e.touches[0];
+      const node = e.target as HTMLElement | null;
+      gesture.active = true;
+      gesture.isMouse = false;
+      gesture.startX = t.clientX;
+      gesture.startY = t.clientY;
+      gesture.lastX = t.clientX;
+      gesture.startTime = performance.now();
+      gesture.locked = 'none';
+      gesture.horizScroller = node?.closest('[data-horiz-table-scroll="true"]') as HTMLElement | null;
+    };
 
-    resetTabSwipe();
+    const onTouchMove = (e: TouchEvent) => {
+      if (!gesture.active || gesture.isMouse || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - gesture.startX;
+      const dy = t.clientY - gesture.startY;
+      gesture.lastX = t.clientX;
 
-    if (wasLockedX) {
-      tabSuppressClickUntilRef.current = Date.now() + 240;
-      const curIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
-      const containerW = swipeAreaRef.current?.clientWidth || 320;
-      const triggered =
-        Math.abs(dx) >= Math.min(72, containerW * 0.2) ||
-        (Math.abs(dx) >= 32 && velocityX >= 0.36);
-
-      if (triggered) {
-        if (dx < 0 && curIdx < SUB_TAB_ORDER.length - 1) {
-          setOfflineSubTab(SUB_TAB_ORDER[curIdx + 1]);
-        } else if (dx > 0 && curIdx > 0) {
-          setOfflineSubTab(SUB_TAB_ORDER[curIdx - 1]);
+      if (gesture.locked === 'none') {
+        if (Math.abs(dx) < 7 && Math.abs(dy) < 7) return;
+        if (Math.abs(dx) >= 7 && Math.abs(dx) > Math.abs(dy) * 0.95) {
+          if (canHorizScrollerConsume(gesture.horizScroller, dx)) {
+            gesture.locked = 'y';
+            return;
+          }
+          gesture.locked = 'x';
+          setIsTabSwipingX(true);
+        } else {
+          gesture.locked = 'y';
+          return;
         }
       }
-    }
-  };
 
-  const handleTabAreaClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (gesture.locked === 'x') {
+        if (e.cancelable) e.preventDefault();
+        applySwipeOffset(dx);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!gesture.active || gesture.isMouse) return;
+      finishSwipe(e.type === 'touchend');
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !isPanelActiveRef.current) return;
+      if (isTargetBlocked(e.target)) return;
+      const node = e.target as HTMLElement | null;
+      gesture.active = true;
+      gesture.isMouse = true;
+      gesture.startX = e.clientX;
+      gesture.startY = e.clientY;
+      gesture.lastX = e.clientX;
+      gesture.startTime = performance.now();
+      gesture.locked = 'none';
+      gesture.horizScroller = node?.closest('[data-horiz-table-scroll="true"]') as HTMLElement | null;
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!gesture.active || !gesture.isMouse) return;
+      const dx = e.clientX - gesture.startX;
+      const dy = e.clientY - gesture.startY;
+      gesture.lastX = e.clientX;
+
+      if (gesture.locked === 'none') {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (Math.abs(dx) >= 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          if (canHorizScrollerConsume(gesture.horizScroller, dx)) {
+            gesture.locked = 'y';
+            return;
+          }
+          gesture.locked = 'x';
+          setIsTabSwipingX(true);
+          window.getSelection()?.removeAllRanges();
+        } else {
+          gesture.locked = 'y';
+          return;
+        }
+      }
+
+      if (gesture.locked === 'x') {
+        e.preventDefault();
+        applySwipeOffset(dx);
+      }
+    };
+
+    const onMouseUp = () => {
+      if (!gesture.active || !gesture.isMouse) return;
+      finishSwipe(true);
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    el.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', resetSwipe);
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', resetSwipe);
+    };
+  }, []);
+
+  const handleTabAreaClickCapture = (e: React.MouseEvent<HTMLElement>) => {
     if (Date.now() < tabSuppressClickUntilRef.current) {
       e.preventDefault();
       e.stopPropagation();
@@ -912,6 +1009,14 @@ export const OfflinePanel = memo(function OfflinePanel({
     }
     return counts;
   }, [offlineTracks, offlineFormatOptions, showStatsTab]);
+
+  const visibleFormatOptions = useMemo(
+    () =>
+      offlineFormatOptions.filter(
+        (opt) => opt.id === 'all' || opt.id === formatFilter || (formatCounts.get(opt.id) ?? 0) > 0
+      ),
+    [offlineFormatOptions, formatFilter, formatCounts]
+  );
 
   const activeSubIdx = SUB_TAB_ORDER.indexOf(offlineSubTab);
 
@@ -1226,7 +1331,8 @@ export const OfflinePanel = memo(function OfflinePanel({
   return (
     <section
       ref={sectionRef}
-      style={surfaceStyle}
+      onClickCapture={handleTabAreaClickCapture}
+      style={{ ...surfaceStyle, touchAction: 'pan-y' }}
       className={
         useWholePageScroll
           ? 'rounded-2xl tnhac-glass-3d-panel overflow-hidden'
@@ -1387,11 +1493,6 @@ export const OfflinePanel = memo(function OfflinePanel({
       {/* Horizontal Swipeable Viewport for Tất cả <-> Thống kê <-> Thư mục */}
       <div
         ref={swipeAreaRef}
-        onPointerDown={handleTabAreaPointerDown}
-        onPointerMove={handleTabAreaPointerMove}
-        onPointerUp={handleTabAreaPointerEnd}
-        onPointerCancel={resetTabSwipe}
-        onClickCapture={handleTabAreaClickCapture}
         style={{ touchAction: 'pan-y' }}
         className={useWholePageScroll ? 'relative overflow-hidden' : 'relative flex-1 min-h-0 overflow-hidden'}
       >
@@ -1517,9 +1618,9 @@ export const OfflinePanel = memo(function OfflinePanel({
             className={
               useWholePageScroll
                 ? offlineSubTab === 'stats' || isTabSwipingX || tabSwipeOffsetX !== 0
-                  ? 'w-full shrink-0 px-3.5 sm:px-6 pt-2.5 pb-4 space-y-4'
+                  ? 'w-full shrink-0 px-3.5 sm:px-6 pt-2.5 pb-4 space-y-2.5'
                   : 'w-full shrink-0 h-0 overflow-hidden pointer-events-none'
-                : 'w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 pt-2.5 pb-4 space-y-4'
+                : 'w-full shrink-0 h-full min-h-0 overflow-y-auto px-3.5 sm:px-6 pt-2.5 pb-4 space-y-2.5'
             }
           >
             {showStatsTab && (
@@ -1707,36 +1808,13 @@ export const OfflinePanel = memo(function OfflinePanel({
               </div>
             </div>
 
-            <div className="rounded-xl tnhac-glass-3d-sub p-3.5 space-y-2.5">
-              <div className="flex items-center justify-end gap-2.5">
-                {formatFilter !== 'all' && onFormatFilterChange && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playUiSound('tap');
-                        onFormatFilterChange('all');
-                      }}
-                      className={`tnhac-btn-press text-[11px] font-medium hover:underline ${uiTheme.muted}`}
-                    >
-                      Bỏ lọc
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playUiSound('tap');
-                      setOfflineSubTab('list');
-                    }}
-                    className={`tnhac-btn-press text-[11px] font-semibold hover:underline ${uiTheme.accentLink}`}
-                  >
-                    Xem {activeFormatOption.label} ({formatCounts.get(formatFilter) ?? filteredOfflineTracks.length})
-                  </button>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {offlineFormatOptions.map((opt) => {
+            <div className="rounded-xl tnhac-glass-3d-sub p-1.5 flex items-center gap-1.5">
+              <div
+                data-no-tab-swipe="true"
+                className="tnhac-hide-scrollbar flex-1 min-w-0 flex items-center gap-1 overflow-x-auto"
+              >
+                {visibleFormatOptions.map((opt) => {
                   const active = formatFilter === opt.id;
-                  const count = formatCounts.get(opt.id) ?? 0;
                   return (
                     <button
                       key={opt.id}
@@ -1745,17 +1823,49 @@ export const OfflinePanel = memo(function OfflinePanel({
                         playUiSound('select');
                         onFormatFilterChange?.(opt.id);
                       }}
-                      className={`tnhac-btn-press inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] sm:text-xs whitespace-nowrap transition-colors ${
+                      className={`tnhac-btn-press inline-flex items-center rounded-lg px-2 py-1 text-[11px] whitespace-nowrap shrink-0 transition-colors ${
                         active ? uiTheme.chipActive : uiTheme.chipIdle
                       }`}
                     >
                       <span>{opt.label}</span>
-                      <span className="font-mono text-[10px] opacity-75 tabular-nums">
-                        ({count})
-                      </span>
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="shrink-0 flex items-center gap-1 pl-1.5 border-l border-white/60">
+                {formatFilter !== 'all' && onFormatFilterChange && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiSound('tap');
+                      onFormatFilterChange('all');
+                    }}
+                    title="Bỏ lọc"
+                    aria-label="Bỏ lọc"
+                    className={`tnhac-btn-press w-6 h-6 inline-flex items-center justify-center rounded-lg bg-white/70 border border-white/80 hover:bg-white ${uiTheme.muted}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    playUiSound('tap');
+                    setOfflineSubTab('list');
+                  }}
+                  title={`Xem danh sách ${activeFormatOption.label}`}
+                  className={`tnhac-btn-press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    formatFilter !== 'all'
+                      ? `text-white shadow-2xs ${uiTheme.solidBtn}`
+                      : `bg-white/75 border border-white/85 hover:bg-white ${uiTheme.accentLink}`
+                  }`}
+                >
+                  <span>Xem</span>
+                  <span className="font-mono text-[10px] opacity-85 tabular-nums">
+                    ({formatCounts.get(formatFilter) ?? filteredOfflineTracks.length})
+                  </span>
+                </button>
               </div>
             </div>
               </>
