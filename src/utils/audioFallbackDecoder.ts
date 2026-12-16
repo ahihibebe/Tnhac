@@ -639,7 +639,7 @@ function dynGet16Bit(reader: AlacBitReader, m: number, k: number): number {
     return reader.read(MAX_DATATYPE_BITS_16);
   }
   let result = prefix;
-  if (m !== 1) {
+  if (m > 1 && k > 0) {
     const de = reader.peek(k);
     if (de < 2) {
       reader.advance(k - 1);
@@ -658,7 +658,7 @@ function dynGet32Bit(reader: AlacBitReader, m: number, k: number, maxBits: numbe
     return reader.read(maxBits);
   }
   let result = prefix;
-  if (m !== 1) {
+  if (m > 1 && k > 0) {
     const de = reader.peek(k);
     if (de < 2) {
       reader.advance(k - 1);
@@ -751,7 +751,7 @@ function unpcBlock(
   }
 
   if (numActive === 31) {
-    let prev = pc1[0] | 0;
+    let prev = (pc1[0] << chanshift) >> chanshift;
     out[0] = prev;
     for (let i = 1; i < num; i += 1) {
       const del = (pc1[i] + prev) | 0;
@@ -798,7 +798,7 @@ function unpcBlock(
         const dd = (top - out[i - 1 - j]) | 0;
         const sgn = signOfInt(dd);
         coefsScratch[j] = (coefsScratch[j] + sgn) | 0;
-        del = (del + Math.imul(numActive - j, (sgn * dd) >> denShift)) | 0;
+        del = (del - Math.imul(numActive - j, ((-sgn) * dd) >> denShift)) | 0;
       }
     }
   }
@@ -849,9 +849,38 @@ const yieldToMain = (): Promise<void> =>
     setTimeout(resolve, 0);
   });
 
+function toPcm16Sample(val: number, bitDepth: number): number {
+  let s = val;
+  if (bitDepth === 20) {
+    s = (val + 8) >> 4;
+  } else if (bitDepth === 24) {
+    s = (val + 128) >> 8;
+  } else if (bitDepth === 32) {
+    s = val >> 16;
+  }
+  if (s > 32767) return 32767;
+  if (s < -32768) return -32768;
+  return s;
+}
+
+function toPcm24Sample(val: number, bitDepth: number): number {
+  let s = val;
+  if (bitDepth === 16) {
+    s = val << 8;
+  } else if (bitDepth === 20) {
+    s = val << 4;
+  } else if (bitDepth === 32) {
+    s = (val + 128) >> 8;
+  }
+  if (s > 8388607) return 8388607;
+  if (s < -8388608) return -8388608;
+  return s;
+}
+
 export async function decodeAlacMp4ToWavBlob(
   blob: Blob,
-  shouldAbort?: () => boolean
+  shouldAbort?: () => boolean,
+  options?: { force16Bit?: boolean }
 ): Promise<Blob | null> {
   if (!blob || blob.size < 64) return null;
   if (blob.size > 140 * 1024 * 1024) return null;
@@ -868,11 +897,13 @@ export async function decodeAlacMp4ToWavBlob(
       return null;
     }
 
-    const outBitDepth = config.bitDepth === 24 ? 24 : config.bitDepth === 32 ? 24 : 16;
-    const bytesPerSample = outBitDepth / 8;
     const channels = config.numChannels;
     const frameLen = config.frameLength || 4096;
     const maxFrameLen = Math.max(frameLen, 16384);
+    const wants24Bit = !options?.force16Bit && config.bitDepth >= 20;
+    const est24Bytes = samples.length * frameLen * channels * 3;
+    const outBitDepth = wants24Bit && est24Bytes <= 220 * 1024 * 1024 ? 24 : 16;
+    const bytesPerSample = outBitDepth / 8;
     const maxPcmByteSize = Math.min(220 * 1024 * 1024, samples.length * frameLen * channels * bytesPerSample);
     if (maxPcmByteSize <= 0) return null;
 
@@ -883,17 +914,25 @@ export async function decodeAlacMp4ToWavBlob(
     const predV = new Int32Array(maxFrameLen);
     const outU = new Int32Array(maxFrameLen);
     const outV = new Int32Array(maxFrameLen);
+    const sceLeft = new Int32Array(maxFrameLen);
     const shiftU = new Int32Array(maxFrameLen);
     const shiftV = new Int32Array(maxFrameLen);
     const coefsU = new Int16Array(32);
     const coefsV = new Int16Array(32);
     const coefsScratch = new Int16Array(32);
 
+    const getNow = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now();
+    let lastYieldAt = getNow();
+
     for (let sIdx = 0; sIdx < samples.length; sIdx += 1) {
-      if ((sIdx & 31) === 31) {
+      if ((sIdx & 15) === 15) {
         if (shouldAbort?.()) return null;
-        await yieldToMain();
-        if (shouldAbort?.()) return null;
+        const now = getNow();
+        if (now - lastYieldAt >= 12) {
+          await yieldToMain();
+          if (shouldAbort?.()) return null;
+          lastYieldAt = getNow();
+        }
       }
 
       const { offset, size } = samples[sIdx];
@@ -901,11 +940,40 @@ export async function decodeAlacMp4ToWavBlob(
 
       const reader = new AlacBitReader(bytes, offset, size);
       let elemCount = 0;
+      let sceCount = 0;
+      let pendingSceSamples = 0;
+
+      const flushPendingMonoAsStereo = () => {
+        if (pendingSceSamples <= 0) return;
+        if (pcmPos + pendingSceSamples * 2 * bytesPerSample <= wavBytes.length) {
+          for (let i = 0; i < pendingSceSamples; i += 1) {
+            if (bytesPerSample === 3) {
+              const s = toPcm24Sample(sceLeft[i], config.bitDepth);
+              wavBytes[pcmPos++] = s & 0xff;
+              wavBytes[pcmPos++] = (s >> 8) & 0xff;
+              wavBytes[pcmPos++] = (s >> 16) & 0xff;
+              wavBytes[pcmPos++] = s & 0xff;
+              wavBytes[pcmPos++] = (s >> 8) & 0xff;
+              wavBytes[pcmPos++] = (s >> 16) & 0xff;
+            } else {
+              const s = toPcm16Sample(sceLeft[i], config.bitDepth);
+              wavBytes[pcmPos++] = s & 0xff;
+              wavBytes[pcmPos++] = (s >> 8) & 0xff;
+              wavBytes[pcmPos++] = s & 0xff;
+              wavBytes[pcmPos++] = (s >> 8) & 0xff;
+            }
+          }
+        }
+        pendingSceSamples = 0;
+      };
 
       while (elemCount < 32 && reader.remainingBits() >= 3) {
         elemCount += 1;
         const tag = reader.read(3);
-        if (tag === 7) break; // ID_END
+        if (tag === 7) {
+          flushPendingMonoAsStereo();
+          break; // ID_END
+        }
 
         if (tag === 0) {
           if (reader.remainingBits() < 16) break;
@@ -917,7 +985,6 @@ export async function decodeAlacMp4ToWavBlob(
           const shift = bytesShifted * 8;
           const numSamples = hasSize ? reader.read(32) : frameLen;
           if (numSamples <= 0 || numSamples > maxFrameLen) break;
-          if (pcmPos + numSamples * channels * bytesPerSample > wavBytes.length) break;
 
           const chanBits = config.bitDepth - shift;
           if (chanBits <= 0 || chanBits > 32) break;
@@ -961,31 +1028,52 @@ export async function decodeAlacMp4ToWavBlob(
             }
           }
 
-          for (let i = 0; i < numSamples; i += 1) {
-            const val = config.bitDepth === 32 ? outU[i] >> 8 : outU[i];
-            if (bytesPerSample === 2) {
-              const s = config.bitDepth === 20 ? val >> 4 : val;
-              wavBytes[pcmPos++] = s & 0xff;
-              wavBytes[pcmPos++] = (s >> 8) & 0xff;
-            } else {
-              wavBytes[pcmPos++] = val & 0xff;
-              wavBytes[pcmPos++] = (val >> 8) & 0xff;
-              wavBytes[pcmPos++] = (val >> 16) & 0xff;
-            }
-            if (channels === 2) {
-              if (bytesPerSample === 2) {
-                const s = config.bitDepth === 20 ? val >> 4 : val;
+          if (channels === 1) {
+            if (pcmPos + numSamples * bytesPerSample > wavBytes.length) break;
+            for (let i = 0; i < numSamples; i += 1) {
+              if (bytesPerSample === 3) {
+                const s = toPcm24Sample(outU[i], config.bitDepth);
                 wavBytes[pcmPos++] = s & 0xff;
                 wavBytes[pcmPos++] = (s >> 8) & 0xff;
+                wavBytes[pcmPos++] = (s >> 16) & 0xff;
               } else {
-                wavBytes[pcmPos++] = val & 0xff;
-                wavBytes[pcmPos++] = (val >> 8) & 0xff;
-                wavBytes[pcmPos++] = (val >> 16) & 0xff;
+                const s = toPcm16Sample(outU[i], config.bitDepth);
+                wavBytes[pcmPos++] = s & 0xff;
+                wavBytes[pcmPos++] = (s >> 8) & 0xff;
               }
             }
+            break;
+          } else if (sceCount === 0) {
+            sceCount = 1;
+            sceLeft.set(outU.subarray(0, numSamples), 0);
+            pendingSceSamples = numSamples;
+          } else {
+            const pairSamples = Math.min(pendingSceSamples, numSamples);
+            if (pcmPos + pairSamples * 2 * bytesPerSample > wavBytes.length) break;
+            for (let i = 0; i < pairSamples; i += 1) {
+              if (bytesPerSample === 3) {
+                const ls = toPcm24Sample(sceLeft[i], config.bitDepth);
+                const rs = toPcm24Sample(outU[i], config.bitDepth);
+                wavBytes[pcmPos++] = ls & 0xff;
+                wavBytes[pcmPos++] = (ls >> 8) & 0xff;
+                wavBytes[pcmPos++] = (ls >> 16) & 0xff;
+                wavBytes[pcmPos++] = rs & 0xff;
+                wavBytes[pcmPos++] = (rs >> 8) & 0xff;
+                wavBytes[pcmPos++] = (rs >> 16) & 0xff;
+              } else {
+                const ls = toPcm16Sample(sceLeft[i], config.bitDepth);
+                const rs = toPcm16Sample(outU[i], config.bitDepth);
+                wavBytes[pcmPos++] = ls & 0xff;
+                wavBytes[pcmPos++] = (ls >> 8) & 0xff;
+                wavBytes[pcmPos++] = rs & 0xff;
+                wavBytes[pcmPos++] = (rs >> 8) & 0xff;
+              }
+            }
+            pendingSceSamples = 0;
+            break;
           }
-          break;
         } else if (tag === 1) {
+          flushPendingMonoAsStereo();
           if (reader.remainingBits() < 16) break;
           reader.read(4); // elementInstanceTag
           reader.read(12); // unused
@@ -1030,7 +1118,7 @@ export async function decodeAlacMp4ToWavBlob(
               }
             }
 
-            const chanBits = config.bitDepth - shift + (mixRes !== 0 ? 1 : 0);
+            const chanBits = config.bitDepth - shift + 1;
             if (chanBits <= 0 || chanBits > 32) break;
 
             dynDecomp(
@@ -1085,22 +1173,22 @@ export async function decodeAlacMp4ToWavBlob(
           }
 
           for (let i = 0; i < numSamples; i += 1) {
-            const l = config.bitDepth === 32 ? outU[i] >> 8 : outU[i];
-            const r = config.bitDepth === 32 ? outV[i] >> 8 : outV[i];
-            if (bytesPerSample === 2) {
-              const ls = config.bitDepth === 20 ? l >> 4 : l;
-              const rs = config.bitDepth === 20 ? r >> 4 : r;
+            if (bytesPerSample === 3) {
+              const ls = toPcm24Sample(outU[i], config.bitDepth);
+              const rs = toPcm24Sample(outV[i], config.bitDepth);
+              wavBytes[pcmPos++] = ls & 0xff;
+              wavBytes[pcmPos++] = (ls >> 8) & 0xff;
+              wavBytes[pcmPos++] = (ls >> 16) & 0xff;
+              wavBytes[pcmPos++] = rs & 0xff;
+              wavBytes[pcmPos++] = (rs >> 8) & 0xff;
+              wavBytes[pcmPos++] = (rs >> 16) & 0xff;
+            } else {
+              const ls = toPcm16Sample(outU[i], config.bitDepth);
+              const rs = toPcm16Sample(outV[i], config.bitDepth);
               wavBytes[pcmPos++] = ls & 0xff;
               wavBytes[pcmPos++] = (ls >> 8) & 0xff;
               wavBytes[pcmPos++] = rs & 0xff;
               wavBytes[pcmPos++] = (rs >> 8) & 0xff;
-            } else {
-              wavBytes[pcmPos++] = l & 0xff;
-              wavBytes[pcmPos++] = (l >> 8) & 0xff;
-              wavBytes[pcmPos++] = (l >> 16) & 0xff;
-              wavBytes[pcmPos++] = r & 0xff;
-              wavBytes[pcmPos++] = (r >> 8) & 0xff;
-              wavBytes[pcmPos++] = (r >> 16) & 0xff;
             }
           }
           break;
@@ -1123,6 +1211,7 @@ export async function decodeAlacMp4ToWavBlob(
           break;
         }
       }
+      flushPendingMonoAsStereo();
     }
 
     const dataByteLength = pcmPos - 44;

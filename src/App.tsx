@@ -1473,12 +1473,20 @@ export default function App() {
         return filter;
       });
 
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 4;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.08;
+
       let prevNode: AudioNode = source;
       for (const f of filters) {
         prevNode.connect(f);
         prevNode = f;
       }
-      prevNode.connect(analyser);
+      prevNode.connect(limiter);
+      limiter.connect(analyser);
       analyser.connect(ctx.destination);
 
       audioCtxRef.current = ctx;
@@ -1915,6 +1923,7 @@ export default function App() {
             if (audioRef.current && audioRef.current !== plainAudioRef.current) {
               releaseAudioElement(audioRef.current);
             }
+            plainAudioRef.current.preload = 'auto';
             plainAudioRef.current.dataset.trackId = trackId;
             plainAudioRef.current.src = url;
             plainAudioRef.current.volume = isCapacitorNative() ? 1 : volume;
@@ -1944,6 +1953,7 @@ export default function App() {
               setUseCorsFallback(false);
               useCorsFallbackRef.current = false;
               releaseAudioElement(plainAudioRef.current);
+              primaryEl.preload = 'auto';
               primaryEl.dataset.trackId = trackId;
               primaryEl.src = url;
               primaryEl.volume = isCapacitorNative() ? 1 : volume;
@@ -1993,10 +2003,14 @@ export default function App() {
 
         const mp4InspectionState: { current: Mp4InspectionResult | null } = { current: null };
 
-        const tryRecoverBlobPlayback = async (blob: Blob, trackObj: Track): Promise<boolean> => {
+        const tryRecoverBlobPlayback = async (
+          blob: Blob,
+          trackObj: Track,
+          preInspected?: Mp4InspectionResult
+        ): Promise<boolean> => {
           if (!blob || blob.size <= 0 || isStaleAttempt()) return false;
 
-          const inspected = await inspectMp4Blob(blob);
+          const inspected = preInspected ?? (await inspectMp4Blob(blob));
           mp4InspectionState.current = inspected;
           if (isStaleAttempt()) return false;
 
@@ -2025,7 +2039,7 @@ export default function App() {
 
           if (isStaleAttempt()) return false;
 
-          // 2) Pure-TS ALAC-in-M4A -> PCM WAV decoding (non-blocking chunked decode)
+          // 2) Pure-TS ALAC-in-M4A -> PCM WAV decoding (preserve native 24-bit when supported, fallback to 16-bit)
           if (
             inspected.isAlac ||
             trackObj.format?.toUpperCase() === 'ALAC'
@@ -2033,12 +2047,24 @@ export default function App() {
             const wavBlob = await decodeAlacMp4ToWavBlob(blob, isStaleAttempt);
             if (isStaleAttempt()) return false;
             if (wavBlob) {
-              const wavUrl = registerRehydratedAudioUrl(
-                trackObj.id,
-                URL.createObjectURL(wavBlob)
-              );
+              const rawWavUrl = URL.createObjectURL(wavBlob);
+              const wavUrl = registerRehydratedAudioUrl(trackObj.id, rawWavUrl);
               if (await tryPlayUrlOnElements(wavUrl, trackObj.id)) {
                 return true;
+              }
+              if (isStaleAttempt()) return false;
+              const wavBlob16 = await decodeAlacMp4ToWavBlob(blob, isStaleAttempt, {
+                force16Bit: true,
+              });
+              if (isStaleAttempt()) return false;
+              if (wavBlob16) {
+                const wavUrl16 = registerRehydratedAudioUrl(
+                  trackObj.id,
+                  URL.createObjectURL(wavBlob16)
+                );
+                if (await tryPlayUrlOnElements(wavUrl16, trackObj.id)) {
+                  return true;
+                }
               }
             }
           }
@@ -2124,14 +2150,18 @@ export default function App() {
             if (isStaleAttempt()) return;
             if (blob && blob.size > 0) {
               resolvedReadableBlob = true;
-              const freshUrl = registerRehydratedAudioUrl(
-                targetTrack.id,
-                URL.createObjectURL(blob)
-              );
-              if (await tryPlayUrlOnElements(freshUrl, targetTrack.id)) {
-                return;
+              const preInspected = await inspectMp4Blob(blob);
+              if (isStaleAttempt()) return;
+              if (!preInspected.isAlac && !preInspected.isDrmProtected) {
+                const freshUrl = registerRehydratedAudioUrl(
+                  targetTrack.id,
+                  URL.createObjectURL(blob)
+                );
+                if (await tryPlayUrlOnElements(freshUrl, targetTrack.id)) {
+                  return;
+                }
               }
-              if (await tryRecoverBlobPlayback(blob, targetTrack)) {
+              if (await tryRecoverBlobPlayback(blob, targetTrack, preInspected)) {
                 return;
               }
             }

@@ -3666,15 +3666,13 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     private static long computePlayerBufferWindowBytes(String id, String mime) {
-        boolean lossless = mime != null && (mime.contains("flac") || mime.contains("wav") || mime.contains("aiff"));
-        int defaultKbps = lossless ? 1000 : 320;
+        boolean lossless = mime != null && (mime.contains("flac") || mime.contains("wav") || mime.contains("aiff") || mime.contains("mp4") || mime.contains("alac"));
+        int defaultKbps = lossless ? 1400 : 320;
         Integer stored = id != null ? trackBitrateByUri.get(id) : null;
         int kbps = (stored != null && stored > 0) ? stored : defaultKbps;
-        long bytesPerSec = Math.max(16L * 1024L, (kbps * 1000L) / 8L);
-        long minWindow = bytesPerSec * 15L;
-        long maxWindow = bytesPerSec * 30L;
-        long targetWindow = Math.max(minWindow, Math.min(maxWindow, bytesPerSec * 22L));
-        return Math.max(2048L * 1024L, Math.min(8L * 1024L * 1024L, targetWindow));
+        long bytesPerSec = Math.max(32L * 1024L, (kbps * 1000L) / 8L);
+        long targetWindow = bytesPerSec * 180L;
+        return Math.max(24L * 1024L * 1024L, Math.min(48L * 1024L * 1024L, targetWindow));
     }
 
     private static NanoHTTPD.Response serveLocalAudioNano(NanoHTTPD.Method method, String id, String rangeHeader) throws IOException {
