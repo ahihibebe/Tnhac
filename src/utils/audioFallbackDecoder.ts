@@ -53,7 +53,6 @@ function isLikelyMp3Sync(bytes: Uint8Array, offset: number): boolean {
   const layer = (bytes[offset + 1] >> 1) & 0x03;
   const br = (bytes[offset + 2] >> 4) & 0x0f;
   const sr = (bytes[offset + 2] >> 2) & 0x03;
-  // ADTS AAC has layer === 0; MP3/MP2/MP1 has layer !== 0
   return ver !== 1 && layer !== 0 && br !== 0 && br !== 15 && sr !== 3;
 }
 
@@ -68,7 +67,6 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
   if (!bytes || bytes.length < 4) return null;
 
   let start = 0;
-  // Skip ID3v2 header if present
   if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
     const tagSize =
       ((bytes[6] & 0x7f) << 21) |
@@ -78,15 +76,11 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
     const payloadOffset = 10 + tagSize;
     if (payloadOffset + 4 <= bytes.length) {
       start = payloadOffset;
-    } else {
-      // Truncated probe with ID3v2 header — check if embedded FLAC or MP3/AAC
-      if (bytes.length > 16) {
-        return 'audio/mpeg';
-      }
+    } else if (bytes.length > 16) {
+      return 'audio/mpeg';
     }
   }
 
-  // fLaC
   if (
     start + 4 <= bytes.length &&
     bytes[start] === 0x66 &&
@@ -97,7 +91,6 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
     return 'audio/flac';
   }
 
-  // OggS
   if (
     start + 4 <= bytes.length &&
     bytes[start] === 0x4f &&
@@ -108,7 +101,6 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
     return 'audio/ogg';
   }
 
-  // RIFF....WAVE
   if (
     bytes.length >= 12 &&
     bytes[0] === 0x52 &&
@@ -123,7 +115,6 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
     return 'audio/wav';
   }
 
-  // FORM....AIFF / AIFC
   if (
     bytes.length >= 12 &&
     bytes[0] === 0x46 &&
@@ -137,12 +128,10 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
     return 'audio/aiff';
   }
 
-  // EBML / WebM / Matroska
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
     return 'audio/webm';
   }
 
-  // ISO BMFF / MP4 / M4A ('ftyp', 'moov', 'mdat', 'free', 'wide', 'skip')
   if (bytes.length >= 12) {
     const boxType = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
     if (
@@ -157,7 +146,6 @@ export function sniffAudioMimeFromBytes(bytes: Uint8Array): string | null {
     }
   }
 
-  // ADTS AAC vs MP3 frame scan
   const scanLimit = Math.min(bytes.length - 7, start + 2048);
   for (let i = start; i <= scanLimit; i += 1) {
     if (isLikelyAdtsSync(bytes, i)) return 'audio/aac';
@@ -219,7 +207,7 @@ export async function inspectMp4Blob(blob: Blob): Promise<Mp4InspectionResult> {
   if (!blob || blob.size < 16) return result;
 
   try {
-    const headLen = Math.min(blob.size, 524288);
+    const headLen = Math.min(blob.size, 262144);
     const headBytes = new Uint8Array(await blob.slice(0, headLen).arrayBuffer());
     const box4 = readAscii(headBytes, 4, 4);
     if (
@@ -264,7 +252,7 @@ export async function inspectMp4Blob(blob: Blob): Promise<Mp4InspectionResult> {
     inspectChunk(headBytes);
 
     if ((!result.isAlac || !result.codecTag) && blob.size > headLen) {
-      const tailLen = Math.min(blob.size - headLen, 1048576);
+      const tailLen = Math.min(blob.size - headLen, 524288);
       const tailBytes = new Uint8Array(
         await blob.slice(blob.size - tailLen, blob.size).arrayBuffer()
       );
@@ -381,18 +369,17 @@ function findChildBoxes(
 }
 
 function parseAlacSpecificConfigFromStsd(bytes: Uint8Array, stsdStart: number, stsdEnd: number): AlacConfig | null {
-  let cursor = stsdStart + 16; // skip box(8) + version/flags(4) + entry_count(4)
+  let cursor = stsdStart + 16;
   while (cursor + 8 <= stsdEnd) {
     const entryHdr = readBoxHeader(bytes, cursor, stsdEnd);
     if (!entryHdr) break;
     if (entryHdr.type === 'alac' && cursor + 36 <= entryHdr.end) {
-      // Search child boxes after standard 36-byte AudioSampleEntry
       let inner = cursor + 36;
       while (inner + 8 <= entryHdr.end) {
         const innerHdr = readBoxHeader(bytes, inner, entryHdr.end);
         if (!innerHdr) break;
         if (innerHdr.type === 'alac' && inner + innerHdr.headerSize + 28 <= innerHdr.end) {
-          const cfgStart = inner + innerHdr.headerSize + 4; // skip version/flags(4)
+          const cfgStart = inner + innerHdr.headerSize + 4;
           return {
             frameLength: readU32BE(bytes, cfgStart),
             compatibleVersion: bytes[cfgStart + 4],
@@ -410,7 +397,6 @@ function parseAlacSpecificConfigFromStsd(bytes: Uint8Array, stsdStart: number, s
         if (innerHdr.end <= inner) break;
         inner = innerHdr.end;
       }
-      // Fallback: search 'alac' signature inside entry
       for (let p = cursor + 28; p + 32 <= entryHdr.end; p += 1) {
         if (
           bytes[p] === 0x61 &&
@@ -479,9 +465,11 @@ function parseMp4AlacInfo(bytes: Uint8Array): Mp4AlacInfo | null {
           const co64 = findChildBoxes(bytes, stblStart, stbl.end, 'co64')[0];
           if (!stsz || !stsc || (!stco && !co64)) continue;
 
-          // Parse stsz
           const fixedSize = readU32BE(bytes, stsz.start + stsz.headerSize + 4);
-          const sampleCount = readU32BE(bytes, stsz.start + stsz.headerSize + 8);
+          const rawSampleCount = readU32BE(bytes, stsz.start + stsz.headerSize + 8);
+          const sampleCount = Math.min(rawSampleCount, 1500000);
+          if (sampleCount <= 0) continue;
+
           const sampleSizes = new Uint32Array(sampleCount);
           if (fixedSize > 0) {
             sampleSizes.fill(fixedSize);
@@ -493,17 +481,16 @@ function parseMp4AlacInfo(bytes: Uint8Array): Mp4AlacInfo | null {
             }
           }
 
-          // Parse chunk offsets (stco or co64)
           const chunkOffsets: number[] = [];
           if (stco) {
-            const count = readU32BE(bytes, stco.start + stco.headerSize + 4);
+            const count = Math.min(readU32BE(bytes, stco.start + stco.headerSize + 4), 1500000);
             let p = stco.start + stco.headerSize + 8;
             for (let i = 0; i < count && p + 4 <= stco.end; i += 1) {
               chunkOffsets.push(readU32BE(bytes, p));
               p += 4;
             }
           } else if (co64) {
-            const count = readU32BE(bytes, co64.start + co64.headerSize + 4);
+            const count = Math.min(readU32BE(bytes, co64.start + co64.headerSize + 4), 1500000);
             let p = co64.start + co64.headerSize + 8;
             for (let i = 0; i < count && p + 8 <= co64.end; i += 1) {
               const hi = readU32BE(bytes, p);
@@ -513,9 +500,8 @@ function parseMp4AlacInfo(bytes: Uint8Array): Mp4AlacInfo | null {
             }
           }
 
-          // Parse stsc
           const stscEntries: Array<{ firstChunk: number; samplesPerChunk: number }> = [];
-          const stscCount = readU32BE(bytes, stsc.start + stsc.headerSize + 4);
+          const stscCount = Math.min(readU32BE(bytes, stsc.start + stsc.headerSize + 4), 500000);
           let sp = stsc.start + stsc.headerSize + 8;
           for (let i = 0; i < stscCount && sp + 12 <= stsc.end; i += 1) {
             stscEntries.push({
@@ -527,19 +513,22 @@ function parseMp4AlacInfo(bytes: Uint8Array): Mp4AlacInfo | null {
 
           const samples: Array<{ offset: number; size: number }> = [];
           let sampleIdx = 0;
+          let stscCursor = 0;
           for (let chunkIdx = 0; chunkIdx < chunkOffsets.length && sampleIdx < sampleCount; chunkIdx += 1) {
             const chunkNum1Based = chunkIdx + 1;
-            let spc = 1;
-            for (let e = stscEntries.length - 1; e >= 0; e -= 1) {
-              if (chunkNum1Based >= stscEntries[e].firstChunk) {
-                spc = stscEntries[e].samplesPerChunk;
-                break;
-              }
+            while (
+              stscCursor + 1 < stscEntries.length &&
+              chunkNum1Based >= stscEntries[stscCursor + 1].firstChunk
+            ) {
+              stscCursor += 1;
             }
+            const spc = stscEntries[stscCursor]?.samplesPerChunk ?? 1;
             let offset = chunkOffsets[chunkIdx];
             for (let j = 0; j < spc && sampleIdx < sampleCount; j += 1) {
               const size = sampleSizes[sampleIdx];
-              samples.push({ offset, size });
+              if (offset >= 0 && size > 0 && offset + size <= bytes.length) {
+                samples.push({ offset, size });
+              }
               offset += size;
               sampleIdx += 1;
             }
@@ -567,15 +556,21 @@ class AlacBitReader {
     this.totalBits = Math.min(bytes.length, startByte + byteLen) * 8;
   }
 
+  remainingBits(): number {
+    return Math.max(0, this.totalBits - this.bitPos);
+  }
+
   peek(n: number): number {
     if (n <= 0) return 0;
-    let val = 0;
-    for (let i = 0; i < n; i += 1) {
-      const pos = this.bitPos + i;
-      const bit = pos < this.totalBits ? (this.bytes[pos >>> 3] >>> (7 - (pos & 7))) & 1 : 0;
-      val = (val << 1) | bit;
-    }
-    return val >>> 0;
+    const byteIdx = this.bitPos >>> 3;
+    const bitOff = this.bitPos & 7;
+    const maxByte = (this.totalBits + 7) >>> 3;
+    const b0 = byteIdx < maxByte ? this.bytes[byteIdx] : 0;
+    const b1 = byteIdx + 1 < maxByte ? this.bytes[byteIdx + 1] : 0;
+    const b2 = byteIdx + 2 < maxByte ? this.bytes[byteIdx + 2] : 0;
+    const b3 = byteIdx + 3 < maxByte ? this.bytes[byteIdx + 3] : 0;
+    const word = ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0;
+    return ((word << bitOff) >>> (32 - n)) >>> 0;
   }
 
   advance(n: number): void {
@@ -600,11 +595,15 @@ class AlacBitReader {
     return (v << shift) >> shift;
   }
 
-  readOneBit(): number {
-    if (this.bitPos >= this.totalBits) return 0;
-    const bit = (this.bytes[this.bitPos >>> 3] >>> (7 - (this.bitPos & 7))) & 1;
-    this.bitPos += 1;
-    return bit;
+  readUnaryPrefix(maxPrefix: number): number {
+    let prefix = 0;
+    while (prefix < maxPrefix && this.bitPos < this.totalBits) {
+      const bit = (this.bytes[this.bitPos >>> 3] >>> (7 - (this.bitPos & 7))) & 1;
+      this.bitPos += 1;
+      if (bit === 0) break;
+      prefix += 1;
+    }
+    return prefix;
   }
 
   byteAlign(): void {
@@ -635,11 +634,7 @@ function lead(m: number): number {
 }
 
 function dynGet16Bit(reader: AlacBitReader, m: number, k: number): number {
-  let prefix = 0;
-  while (prefix < MAX_PREFIX_16) {
-    if (reader.readOneBit() === 0) break;
-    prefix += 1;
-  }
+  const prefix = reader.readUnaryPrefix(MAX_PREFIX_16);
   if (prefix >= MAX_PREFIX_16) {
     return reader.read(MAX_DATATYPE_BITS_16);
   }
@@ -658,11 +653,7 @@ function dynGet16Bit(reader: AlacBitReader, m: number, k: number): number {
 }
 
 function dynGet32Bit(reader: AlacBitReader, m: number, k: number, maxBits: number): number {
-  let prefix = 0;
-  while (prefix < MAX_PREFIX_32) {
-    if (reader.readOneBit() === 0) break;
-    prefix += 1;
-  }
+  const prefix = reader.readUnaryPrefix(MAX_PREFIX_32);
   if (prefix >= MAX_PREFIX_32) {
     return reader.read(maxBits);
   }
@@ -694,6 +685,10 @@ function dynDecomp(
   let c = 0;
 
   while (c < numSamples) {
+    if (reader.remainingBits() <= 0) {
+      out.fill(0, c, numSamples);
+      break;
+    }
     let k = lg3a(mb >>> QBSHIFT);
     if (k > kb) k = kb;
     const m = (1 << k) - 1;
@@ -702,7 +697,6 @@ function dynDecomp(
     const n = (raw + zmode) >>> 0;
     zmode = 0;
 
-    // Unsigned residual -> signed two's-complement zig-zag
     const signedVal = (n & 1) !== 0 ? -((n + 1) >>> 1) : (n >>> 1);
     out[c] = signedVal | 0;
     c += 1;
@@ -744,7 +738,8 @@ function unpcBlock(
   coefsIn: Int16Array | null,
   numActive: number,
   chanBits: number,
-  denShift: number
+  denShift: number,
+  coefsScratch: Int16Array
 ): void {
   const chanshift = 32 - chanBits;
 
@@ -767,7 +762,9 @@ function unpcBlock(
   }
 
   if (!coefsIn) return;
-  const coefs = new Int16Array(coefsIn);
+  for (let k = 0; k < numActive; k += 1) {
+    coefsScratch[k] = coefsIn[k];
+  }
   const denHalf = denShift > 0 ? 1 << (denShift - 1) : 0;
 
   out[0] = (pc1[0] << chanshift) >> chanshift;
@@ -782,7 +779,7 @@ function unpcBlock(
     let sum1 = denHalf;
     for (let j = 0; j < numActive; j += 1) {
       const d = (out[i - 1 - j] - top) | 0;
-      sum1 = (sum1 + Math.imul(coefs[j], d)) | 0;
+      sum1 = (sum1 + Math.imul(coefsScratch[j], d)) | 0;
     }
 
     let del = pc1[i] | 0;
@@ -793,27 +790,75 @@ function unpcBlock(
       for (let j = numActive - 1; j >= 0 && del > 0; j -= 1) {
         const dd = (top - out[i - 1 - j]) | 0;
         const sgn = signOfInt(dd);
-        coefs[j] = (coefs[j] - sgn) | 0;
+        coefsScratch[j] = (coefsScratch[j] - sgn) | 0;
         del = (del - Math.imul(numActive - j, (sgn * dd) >> denShift)) | 0;
       }
     } else if (del < 0) {
       for (let j = numActive - 1; j >= 0 && del < 0; j -= 1) {
         const dd = (top - out[i - 1 - j]) | 0;
         const sgn = signOfInt(dd);
-        coefs[j] = (coefs[j] + sgn) | 0;
+        coefsScratch[j] = (coefsScratch[j] + sgn) | 0;
         del = (del + Math.imul(numActive - j, (sgn * dd) >> denShift)) | 0;
       }
     }
   }
 }
 
-export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
+function buildWavHeader(
+  dataByteLength: number,
+  channels: number,
+  sampleRate: number,
+  bitsPerSample: number
+): Uint8Array {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const blockAlign = channels * (bitsPerSample / 8);
+  const byteRate = sampleRate * blockAlign;
+
+  view.setUint8(0, 0x52);
+  view.setUint8(1, 0x49);
+  view.setUint8(2, 0x46);
+  view.setUint8(3, 0x46);
+  view.setUint32(4, 36 + dataByteLength, true);
+  view.setUint8(8, 0x57);
+  view.setUint8(9, 0x41);
+  view.setUint8(10, 0x56);
+  view.setUint8(11, 0x45);
+  view.setUint8(12, 0x66);
+  view.setUint8(13, 0x6d);
+  view.setUint8(14, 0x74);
+  view.setUint8(15, 0x20);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  view.setUint8(36, 0x64);
+  view.setUint8(37, 0x61);
+  view.setUint8(38, 0x74);
+  view.setUint8(39, 0x61);
+  view.setUint32(40, dataByteLength, true);
+
+  return new Uint8Array(header);
+}
+
+const yieldToMain = (): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+export async function decodeAlacMp4ToWavBlob(
+  blob: Blob,
+  shouldAbort?: () => boolean
+): Promise<Blob | null> {
   if (!blob || blob.size < 64) return null;
-  // Avoid huge multi-hundred-MB memory spikes on mobile browsers
-  if (blob.size > 160 * 1024 * 1024) return null;
+  if (blob.size > 140 * 1024 * 1024) return null;
 
   try {
     const buffer = await blob.arrayBuffer();
+    if (shouldAbort?.()) return null;
     const bytes = new Uint8Array(buffer);
     const info = parseMp4AlacInfo(bytes);
     if (!info) return null;
@@ -826,56 +871,69 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
     const outBitDepth = config.bitDepth === 24 ? 24 : config.bitDepth === 32 ? 24 : 16;
     const bytesPerSample = outBitDepth / 8;
     const channels = config.numChannels;
-    const totalEstimatedSamples = samples.length * (config.frameLength || 4096);
+    const frameLen = config.frameLength || 4096;
+    const maxFrameLen = Math.max(frameLen, 16384);
+    const maxPcmByteSize = Math.min(220 * 1024 * 1024, samples.length * frameLen * channels * bytesPerSample);
+    if (maxPcmByteSize <= 0) return null;
 
-    const chunks: Uint8Array[] = [];
-    let totalFramesDecoded = 0;
+    const wavBytes = new Uint8Array(44 + maxPcmByteSize);
+    let pcmPos = 44;
 
-    const maxFrameLen = Math.max(config.frameLength || 4096, 16384);
     const predU = new Int32Array(maxFrameLen);
     const predV = new Int32Array(maxFrameLen);
     const outU = new Int32Array(maxFrameLen);
     const outV = new Int32Array(maxFrameLen);
     const shiftU = new Int32Array(maxFrameLen);
     const shiftV = new Int32Array(maxFrameLen);
+    const coefsU = new Int16Array(32);
+    const coefsV = new Int16Array(32);
+    const coefsScratch = new Int16Array(32);
 
     for (let sIdx = 0; sIdx < samples.length; sIdx += 1) {
+      if ((sIdx & 31) === 31) {
+        if (shouldAbort?.()) return null;
+        await yieldToMain();
+        if (shouldAbort?.()) return null;
+      }
+
       const { offset, size } = samples[sIdx];
       if (offset < 0 || size <= 0 || offset + size > bytes.length) continue;
 
       const reader = new AlacBitReader(bytes, offset, size);
-      let frameDecodedSamples = 0;
-      const framePcm = new Uint8Array(maxFrameLen * channels * bytesPerSample);
-      let pcmPos = 0;
+      let elemCount = 0;
 
-      while (true) {
+      while (elemCount < 32 && reader.remainingBits() >= 3) {
+        elemCount += 1;
         const tag = reader.read(3);
         if (tag === 7) break; // ID_END
 
         if (tag === 0) {
-          // ID_SCE (mono)
+          if (reader.remainingBits() < 16) break;
           reader.read(4); // elementInstanceTag
           reader.read(12); // unused
           const hasSize = reader.read(1);
           const bytesShifted = reader.read(2);
           const isUncompressed = reader.read(1);
           const shift = bytesShifted * 8;
-          const numSamples = hasSize ? reader.read(32) : config.frameLength;
+          const numSamples = hasSize ? reader.read(32) : frameLen;
           if (numSamples <= 0 || numSamples > maxFrameLen) break;
+          if (pcmPos + numSamples * channels * bytesPerSample > wavBytes.length) break;
 
           const chanBits = config.bitDepth - shift;
+          if (chanBits <= 0 || chanBits > 32) break;
+
           if (isUncompressed) {
             for (let i = 0; i < numSamples; i += 1) {
               outU[i] = reader.readSigned(config.bitDepth);
             }
           } else {
+            if (reader.remainingBits() < 32) break;
             reader.read(8); // mixBits
             reader.read(8); // mixRes
             const modeU = reader.read(4);
             const denShiftU = reader.read(4);
             const pbFactorU = reader.read(3);
             const numU = reader.read(5);
-            const coefsU = new Int16Array(numU);
             for (let k = 0; k < numU; k += 1) {
               coefsU[k] = reader.readSigned(16);
             }
@@ -890,10 +948,10 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
             dynDecomp(reader, config.mb, agPb, config.kb, predU, numSamples, chanBits);
 
             if (modeU === 0) {
-              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU);
+              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU, coefsScratch);
             } else {
-              unpcBlock(predU, predU, numSamples, null, 31, chanBits, 0);
-              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU);
+              unpcBlock(predU, predU, numSamples, null, 31, chanBits, 0, coefsScratch);
+              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU, coefsScratch);
             }
 
             if (shift > 0) {
@@ -907,36 +965,37 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
             const val = config.bitDepth === 32 ? outU[i] >> 8 : outU[i];
             if (bytesPerSample === 2) {
               const s = config.bitDepth === 20 ? val >> 4 : val;
-              framePcm[pcmPos++] = s & 0xff;
-              framePcm[pcmPos++] = (s >> 8) & 0xff;
+              wavBytes[pcmPos++] = s & 0xff;
+              wavBytes[pcmPos++] = (s >> 8) & 0xff;
             } else {
-              framePcm[pcmPos++] = val & 0xff;
-              framePcm[pcmPos++] = (val >> 8) & 0xff;
-              framePcm[pcmPos++] = (val >> 16) & 0xff;
+              wavBytes[pcmPos++] = val & 0xff;
+              wavBytes[pcmPos++] = (val >> 8) & 0xff;
+              wavBytes[pcmPos++] = (val >> 16) & 0xff;
             }
             if (channels === 2) {
               if (bytesPerSample === 2) {
                 const s = config.bitDepth === 20 ? val >> 4 : val;
-                framePcm[pcmPos++] = s & 0xff;
-                framePcm[pcmPos++] = (s >> 8) & 0xff;
+                wavBytes[pcmPos++] = s & 0xff;
+                wavBytes[pcmPos++] = (s >> 8) & 0xff;
               } else {
-                framePcm[pcmPos++] = val & 0xff;
-                framePcm[pcmPos++] = (val >> 8) & 0xff;
-                framePcm[pcmPos++] = (val >> 16) & 0xff;
+                wavBytes[pcmPos++] = val & 0xff;
+                wavBytes[pcmPos++] = (val >> 8) & 0xff;
+                wavBytes[pcmPos++] = (val >> 16) & 0xff;
               }
             }
           }
-          frameDecodedSamples += numSamples;
+          break;
         } else if (tag === 1) {
-          // ID_CPE (stereo)
+          if (reader.remainingBits() < 16) break;
           reader.read(4); // elementInstanceTag
           reader.read(12); // unused
           const hasSize = reader.read(1);
           const bytesShifted = reader.read(2);
           const isUncompressed = reader.read(1);
           const shift = bytesShifted * 8;
-          const numSamples = hasSize ? reader.read(32) : config.frameLength;
+          const numSamples = hasSize ? reader.read(32) : frameLen;
           if (numSamples <= 0 || numSamples > maxFrameLen) break;
+          if (pcmPos + numSamples * 2 * bytesPerSample > wavBytes.length) break;
 
           if (isUncompressed) {
             for (let i = 0; i < numSamples; i += 1) {
@@ -944,6 +1003,7 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
               outV[i] = reader.readSigned(config.bitDepth);
             }
           } else {
+            if (reader.remainingBits() < 48) break;
             const mixBits = reader.read(8);
             const mixRes = reader.readSigned(8);
 
@@ -951,7 +1011,6 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
             const denShiftU = reader.read(4);
             const pbFactorU = reader.read(3);
             const numU = reader.read(5);
-            const coefsU = new Int16Array(numU);
             for (let k = 0; k < numU; k += 1) {
               coefsU[k] = reader.readSigned(16);
             }
@@ -960,7 +1019,6 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
             const denShiftV = reader.read(4);
             const pbFactorV = reader.read(3);
             const numV = reader.read(5);
-            const coefsV = new Int16Array(numV);
             for (let k = 0; k < numV; k += 1) {
               coefsV[k] = reader.readSigned(16);
             }
@@ -973,6 +1031,7 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
             }
 
             const chanBits = config.bitDepth - shift + (mixRes !== 0 ? 1 : 0);
+            if (chanBits <= 0 || chanBits > 32) break;
 
             dynDecomp(
               reader,
@@ -984,10 +1043,10 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
               chanBits
             );
             if (modeU === 0) {
-              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU);
+              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU, coefsScratch);
             } else {
-              unpcBlock(predU, predU, numSamples, null, 31, chanBits, 0);
-              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU);
+              unpcBlock(predU, predU, numSamples, null, 31, chanBits, 0, coefsScratch);
+              unpcBlock(predU, outU, numSamples, coefsU, numU, chanBits, denShiftU, coefsScratch);
             }
 
             dynDecomp(
@@ -1000,10 +1059,10 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
               chanBits
             );
             if (modeV === 0) {
-              unpcBlock(predV, outV, numSamples, coefsV, numV, chanBits, denShiftV);
+              unpcBlock(predV, outV, numSamples, coefsV, numV, chanBits, denShiftV, coefsScratch);
             } else {
-              unpcBlock(predV, predV, numSamples, null, 31, chanBits, 0);
-              unpcBlock(predV, outV, numSamples, coefsV, numV, chanBits, denShiftV);
+              unpcBlock(predV, predV, numSamples, null, 31, chanBits, 0, coefsScratch);
+              unpcBlock(predV, outV, numSamples, coefsV, numV, chanBits, denShiftV, coefsScratch);
             }
 
             if (mixRes !== 0) {
@@ -1031,30 +1090,30 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
             if (bytesPerSample === 2) {
               const ls = config.bitDepth === 20 ? l >> 4 : l;
               const rs = config.bitDepth === 20 ? r >> 4 : r;
-              framePcm[pcmPos++] = ls & 0xff;
-              framePcm[pcmPos++] = (ls >> 8) & 0xff;
-              framePcm[pcmPos++] = rs & 0xff;
-              framePcm[pcmPos++] = (rs >> 8) & 0xff;
+              wavBytes[pcmPos++] = ls & 0xff;
+              wavBytes[pcmPos++] = (ls >> 8) & 0xff;
+              wavBytes[pcmPos++] = rs & 0xff;
+              wavBytes[pcmPos++] = (rs >> 8) & 0xff;
             } else {
-              framePcm[pcmPos++] = l & 0xff;
-              framePcm[pcmPos++] = (l >> 8) & 0xff;
-              framePcm[pcmPos++] = (l >> 16) & 0xff;
-              framePcm[pcmPos++] = r & 0xff;
-              framePcm[pcmPos++] = (r >> 8) & 0xff;
-              framePcm[pcmPos++] = (r >> 16) & 0xff;
+              wavBytes[pcmPos++] = l & 0xff;
+              wavBytes[pcmPos++] = (l >> 8) & 0xff;
+              wavBytes[pcmPos++] = (l >> 16) & 0xff;
+              wavBytes[pcmPos++] = r & 0xff;
+              wavBytes[pcmPos++] = (r >> 8) & 0xff;
+              wavBytes[pcmPos++] = (r >> 16) & 0xff;
             }
           }
-          frameDecodedSamples += numSamples;
+          break;
         } else if (tag === 4) {
-          // ID_DSE: data stream element
-          reader.read(4); // elementInstanceTag
+          if (reader.remainingBits() < 13) break;
+          reader.read(4);
           const alignFlag = reader.read(1);
           let count = reader.read(8);
           if (count === 255) count += reader.read(8);
           if (alignFlag) reader.byteAlign();
           reader.advance(count * 8);
         } else if (tag === 6) {
-          // ID_FIL: fill element
+          if (reader.remainingBits() < 4) break;
           let count = reader.read(4);
           if (count === 15) {
             count += reader.read(8) - 1;
@@ -1064,79 +1123,28 @@ export async function decodeAlacMp4ToWavBlob(blob: Blob): Promise<Blob | null> {
           break;
         }
       }
-
-      if (pcmPos > 0) {
-        chunks.push(framePcm.slice(0, pcmPos));
-        totalFramesDecoded += frameDecodedSamples;
-      }
     }
 
-    if (totalFramesDecoded <= 0 || chunks.length === 0 || totalEstimatedSamples <= 0) {
+    const dataByteLength = pcmPos - 44;
+    if (dataByteLength <= 0) {
       return null;
     }
 
-    const dataByteLength = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-    const wavHeader = buildWavHeader(
-      dataByteLength,
-      channels,
-      config.sampleRate,
-      outBitDepth
-    );
-    return new Blob([wavHeader.buffer as ArrayBuffer, ...chunks.map((c) => c.buffer as ArrayBuffer)], {
-      type: 'audio/wav',
-    });
+    const wavHeader = buildWavHeader(dataByteLength, channels, config.sampleRate, outBitDepth);
+    wavBytes.set(wavHeader, 0);
+
+    return new Blob([wavBytes.subarray(0, pcmPos)], { type: 'audio/wav' });
   } catch {
     return null;
   }
 }
 
-function buildWavHeader(
-  dataByteLength: number,
-  channels: number,
-  sampleRate: number,
-  bitsPerSample: number
-): Uint8Array {
-  const header = new ArrayBuffer(44);
-  const view = new DataView(header);
-  const blockAlign = channels * (bitsPerSample / 8);
-  const byteRate = sampleRate * blockAlign;
-
-  // RIFF
-  view.setUint8(0, 0x52);
-  view.setUint8(1, 0x49);
-  view.setUint8(2, 0x46);
-  view.setUint8(3, 0x46);
-  view.setUint32(4, 36 + dataByteLength, true);
-  // WAVE
-  view.setUint8(8, 0x57);
-  view.setUint8(9, 0x41);
-  view.setUint8(10, 0x56);
-  view.setUint8(11, 0x45);
-  // fmt 
-  view.setUint8(12, 0x66);
-  view.setUint8(13, 0x6d);
-  view.setUint8(14, 0x74);
-  view.setUint8(15, 0x20);
-  view.setUint32(16, 16, true); // PCM fmt chunk size
-  view.setUint16(20, 1, true); // PCM format = 1
-  view.setUint16(22, channels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  // data
-  view.setUint8(36, 0x64);
-  view.setUint8(37, 0x61);
-  view.setUint8(38, 0x74);
-  view.setUint8(39, 0x61);
-  view.setUint32(40, dataByteLength, true);
-
-  return new Uint8Array(header);
-}
-
-export async function transcodeBlobViaAudioContextToWav(blob: Blob): Promise<Blob | null> {
-  if (!blob || blob.size <= 0 || blob.size > 120 * 1024 * 1024) return null;
-  if (typeof window === 'undefined') return null;
+export async function transcodeBlobViaAudioContextToWav(
+  blob: Blob,
+  shouldAbort?: () => boolean
+): Promise<Blob | null> {
+  if (!blob || blob.size <= 0 || blob.size > 45 * 1024 * 1024) return null;
+  if (typeof window === 'undefined' || shouldAbort?.()) return null;
 
   const AudioCtx =
     window.AudioContext ||
@@ -1144,42 +1152,57 @@ export async function transcodeBlobViaAudioContextToWav(blob: Blob): Promise<Blo
   if (!AudioCtx) return null;
 
   let ctx: AudioContext | null = null;
+  let timeoutId: number | null = null;
   try {
     const rawBuf = await blob.arrayBuffer();
+    if (shouldAbort?.()) return null;
     ctx = new AudioCtx();
-    const audioBuf = await ctx.decodeAudioData(rawBuf);
+    const audioBuf = await Promise.race([
+      ctx.decodeAudioData(rawBuf),
+      new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error('decodeAudioData timeout')), 8000);
+      }),
+    ]);
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    if (shouldAbort?.()) return null;
+
     const numChannels = Math.min(2, Math.max(1, audioBuf.numberOfChannels));
     const length = audioBuf.length;
     const sampleRate = audioBuf.sampleRate;
     if (!length || !sampleRate) return null;
 
     const dataByteLength = length * numChannels * 2;
-    const wavHeader = buildWavHeader(dataByteLength, numChannels, sampleRate, 16);
-    const pcmBytes = new Uint8Array(dataByteLength);
+    const wavBytes = new Uint8Array(44 + dataByteLength);
+    wavBytes.set(buildWavHeader(dataByteLength, numChannels, sampleRate, 16), 0);
+
     const left = audioBuf.getChannelData(0);
     const right = numChannels > 1 ? audioBuf.getChannelData(1) : left;
 
-    let pos = 0;
+    let pos = 44;
     for (let i = 0; i < length; i += 1) {
+      if ((i & 0x3ffff) === 0x3ffff) {
+        if (shouldAbort?.()) return null;
+        await yieldToMain();
+        if (shouldAbort?.()) return null;
+      }
       const l = Math.max(-1, Math.min(1, left[i]));
       const ls = l < 0 ? Math.round(l * 32768) : Math.round(l * 32767);
-      pcmBytes[pos++] = ls & 0xff;
-      pcmBytes[pos++] = (ls >> 8) & 0xff;
+      wavBytes[pos++] = ls & 0xff;
+      wavBytes[pos++] = (ls >> 8) & 0xff;
 
       if (numChannels > 1) {
         const r = Math.max(-1, Math.min(1, right[i]));
         const rs = r < 0 ? Math.round(r * 32768) : Math.round(r * 32767);
-        pcmBytes[pos++] = rs & 0xff;
-        pcmBytes[pos++] = (rs >> 8) & 0xff;
+        wavBytes[pos++] = rs & 0xff;
+        wavBytes[pos++] = (rs >> 8) & 0xff;
       }
     }
 
-    return new Blob([wavHeader.buffer as ArrayBuffer, pcmBytes.buffer as ArrayBuffer], {
-      type: 'audio/wav',
-    });
+    return new Blob([wavBytes], { type: 'audio/wav' });
   } catch {
     return null;
   } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
     if (ctx && ctx.state !== 'closed') {
       ctx.close().catch(() => {});
     }

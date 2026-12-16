@@ -1960,36 +1960,77 @@ export default function App() {
           return playOnPlainFallback(url, trackId);
         };
 
+        const probePlayableBlobUrl = (url: string, mime: string): Promise<boolean> =>
+          new Promise((resolve) => {
+            if (isStaleAttempt() || typeof document === 'undefined') {
+              resolve(false);
+              return;
+            }
+            const probe = document.createElement('audio');
+            if (mime && probe.canPlayType(mime) === '') {
+              resolve(false);
+              return;
+            }
+            let settled = false;
+            const finish = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              probe.onloadedmetadata = null;
+              probe.oncanplay = null;
+              probe.onerror = null;
+              probe.removeAttribute('src');
+              probe.load();
+              resolve(ok);
+            };
+            const timer = window.setTimeout(() => finish(false), 2500);
+            probe.preload = 'metadata';
+            probe.onloadedmetadata = () => finish(true);
+            probe.oncanplay = () => finish(true);
+            probe.onerror = () => finish(false);
+            probe.src = url;
+          });
+
         const mp4InspectionState: { current: Mp4InspectionResult | null } = { current: null };
 
         const tryRecoverBlobPlayback = async (blob: Blob, trackObj: Track): Promise<boolean> => {
           if (!blob || blob.size <= 0 || isStaleAttempt()) return false;
 
-          // 1) Try canonical / sniffed / video-container MIME candidates (fixes ADTS/MP3/video renamed as .m4a)
-          const altMimes = await getAlternativeMimeCandidatesForBlob(blob, trackObj);
-          for (const mime of altMimes) {
-            if (isStaleAttempt()) return false;
-            const remimedBlob = blob.slice(0, blob.size, mime);
-            const remimedUrl = registerRehydratedAudioUrl(
-              trackObj.id,
-              URL.createObjectURL(remimedBlob)
-            );
-            if (await tryPlayUrlOnElements(remimedUrl, trackObj.id)) {
-              return true;
+          const inspected = await inspectMp4Blob(blob);
+          mp4InspectionState.current = inspected;
+          if (isStaleAttempt()) return false;
+
+          // 1) Unless known ALAC/DRM, test canonical / sniffed / video-container MIME candidates on a detached element first
+          if (!inspected.isAlac && !inspected.isDrmProtected) {
+            const altMimes = await getAlternativeMimeCandidatesForBlob(blob, trackObj);
+            for (const mime of altMimes) {
+              if (isStaleAttempt()) return false;
+              const remimedBlob = blob.slice(0, blob.size, mime);
+              const probeUrl = URL.createObjectURL(remimedBlob);
+              const canLoad = await probePlayableBlobUrl(probeUrl, mime);
+              if (isStaleAttempt()) {
+                URL.revokeObjectURL(probeUrl);
+                return false;
+              }
+              if (canLoad) {
+                const remimedUrl = registerRehydratedAudioUrl(trackObj.id, probeUrl);
+                if (await tryPlayUrlOnElements(remimedUrl, trackObj.id)) {
+                  return true;
+                }
+              } else {
+                URL.revokeObjectURL(probeUrl);
+              }
             }
           }
 
           if (isStaleAttempt()) return false;
-          const inspected = await inspectMp4Blob(blob);
-          mp4InspectionState.current = inspected;
 
-          // 2) Pure-TS ALAC-in-M4A -> PCM WAV decoding (Chrome/Android WebView lack native ALAC in <audio>)
+          // 2) Pure-TS ALAC-in-M4A -> PCM WAV decoding (non-blocking chunked decode)
           if (
             inspected.isAlac ||
-            trackObj.format?.toUpperCase() === 'ALAC' ||
-            (inspected.isMp4 && trackObj.isLossless)
+            trackObj.format?.toUpperCase() === 'ALAC'
           ) {
-            const wavBlob = await decodeAlacMp4ToWavBlob(blob);
+            const wavBlob = await decodeAlacMp4ToWavBlob(blob, isStaleAttempt);
             if (isStaleAttempt()) return false;
             if (wavBlob) {
               const wavUrl = registerRehydratedAudioUrl(
@@ -2002,9 +2043,9 @@ export default function App() {
             }
           }
 
-          // 3) OS/Browser AudioContext.decodeAudioData -> PCM WAV fallback
-          if (!inspected.isDrmProtected) {
-            const decodedWav = await transcodeBlobViaAudioContextToWav(blob);
+          // 3) OS/Browser AudioContext.decodeAudioData -> PCM WAV fallback (bounded & chunked)
+          if (!inspected.isDrmProtected && !inspected.isAlac) {
+            const decodedWav = await transcodeBlobViaAudioContextToWav(blob, isStaleAttempt);
             if (isStaleAttempt()) return false;
             if (decodedWav) {
               const decodedUrl = registerRehydratedAudioUrl(
@@ -2076,11 +2117,13 @@ export default function App() {
           }
 
           if (isStaleAttempt()) return;
+          let resolvedReadableBlob = false;
           // Rehydrate fresh MIME-normalized blob URL from IndexedDB or local proxy & run container/ALAC recovery
           try {
             const blob = await getOfflineTrackBlob(targetTrack);
             if (isStaleAttempt()) return;
-            if (blob) {
+            if (blob && blob.size > 0) {
+              resolvedReadableBlob = true;
               const freshUrl = registerRehydratedAudioUrl(
                 targetTrack.id,
                 URL.createObjectURL(blob)
@@ -2097,66 +2140,76 @@ export default function App() {
           }
 
           if (isStaleAttempt()) return;
-          // Auto-rebind & refresh library once (fixes stale URLs/handles after app updates on Android/Web)
-          try {
-            const refreshed = await refreshOfflineTracksLibrary();
-            if (isStaleAttempt()) return;
-            if (refreshed.tracks.length > 0) {
-              const matched =
-                refreshed.tracks.find((t) => t.id === targetTrack.id) ||
-                refreshed.tracks.find(
-                  (t) =>
-                    t.fileName === targetTrack.fileName &&
-                    (!targetTrack.fileSize || t.fileSize === targetTrack.fileSize)
-                ) ||
-                refreshed.tracks.find((t) => t.fileName === targetTrack.fileName);
+          // Only re-scan library when file bytes could not be read (stale handle/404/expired URI)
+          if (!resolvedReadableBlob) {
+            try {
+              const refreshed = await refreshOfflineTracksLibrary();
+              if (isStaleAttempt()) return;
+              if (refreshed.tracks.length > 0) {
+                const matched =
+                  refreshed.tracks.find((t) => t.id === targetTrack.id) ||
+                  refreshed.tracks.find(
+                    (t) =>
+                      t.fileName === targetTrack.fileName &&
+                      (!targetTrack.fileSize || t.fileSize === targetTrack.fileSize)
+                  ) ||
+                  refreshed.tracks.find((t) => t.fileName === targetTrack.fileName);
 
-              if (refreshed.replacedAll) {
-                setOfflineTracks((prev) => {
-                  const prevLyrics = new Map(
-                    prev.filter((t) => t.lyrics).map((t) => [`${t.fileName}:${t.fileSize}`, t.lyrics])
-                  );
-                  return refreshed.tracks.map((t) => {
-                    const cachedLyrics = prevLyrics.get(`${t.fileName}:${t.fileSize}`);
-                    return cachedLyrics && !t.lyrics ? { ...t, lyrics: cachedLyrics } : t;
+                if (refreshed.replacedAll) {
+                  setOfflineTracks((prev) => {
+                    const prevLyrics = new Map(
+                      prev.filter((t) => t.lyrics).map((t) => [`${t.fileName}:${t.fileSize}`, t.lyrics])
+                    );
+                    return refreshed.tracks.map((t) => {
+                      const cachedLyrics = prevLyrics.get(`${t.fileName}:${t.fileSize}`);
+                      return cachedLyrics && !t.lyrics ? { ...t, lyrics: cachedLyrics } : t;
+                    });
                   });
-                });
+                }
+
+                if (matched) {
+                  const activeFlight = diagnoseInFlightRef.current.get(targetTrack.id);
+                  if (matched.id !== targetTrack.id) {
+                    if (activeFlight) diagnoseInFlightRef.current.set(matched.id, activeFlight);
+                    setCurrentTrackId(matched.id);
+                  }
+                  try {
+                    const retryUrls = [
+                      matched.localObjectUrl,
+                      matched.fallbackObjectUrl,
+                      matched.lanStreamUrl,
+                    ].filter((u): u is string => Boolean(u && u.trim()));
+
+                    for (const retryUrl of retryUrls) {
+                      if (await tryPlayUrlOnElements(retryUrl, matched.id)) {
+                        return;
+                      }
+                    }
+
+                    const matchedBlob = await getOfflineTrackBlob(matched);
+                    if (isStaleAttempt()) return;
+                    if (matchedBlob) {
+                      const freshMatchedUrl = registerRehydratedAudioUrl(
+                        matched.id,
+                        URL.createObjectURL(matchedBlob)
+                      );
+                      if (await tryPlayUrlOnElements(freshMatchedUrl, matched.id)) {
+                        return;
+                      }
+                      if (await tryRecoverBlobPlayback(matchedBlob, matched)) {
+                        return;
+                      }
+                    }
+                  } finally {
+                    if (matched.id !== targetTrack.id) {
+                      diagnoseInFlightRef.current.delete(matched.id);
+                    }
+                  }
+                }
               }
-
-              if (matched) {
-                if (matched.id !== targetTrack.id) {
-                  setCurrentTrackId(matched.id);
-                }
-                const retryUrls = [
-                  matched.localObjectUrl,
-                  matched.fallbackObjectUrl,
-                  matched.lanStreamUrl,
-                ].filter((u): u is string => Boolean(u && u.trim()));
-
-                for (const retryUrl of retryUrls) {
-                  if (await tryPlayUrlOnElements(retryUrl, matched.id)) {
-                    return;
-                  }
-                }
-
-                const matchedBlob = await getOfflineTrackBlob(matched);
-                if (isStaleAttempt()) return;
-                if (matchedBlob) {
-                  const freshMatchedUrl = registerRehydratedAudioUrl(
-                    matched.id,
-                    URL.createObjectURL(matchedBlob)
-                  );
-                  if (await tryPlayUrlOnElements(freshMatchedUrl, matched.id)) {
-                    return;
-                  }
-                  if (await tryRecoverBlobPlayback(matchedBlob, matched)) {
-                    return;
-                  }
-                }
-              }
+            } catch {
+              // Continue to error display
             }
-          } catch {
-            // Continue to error display
           }
 
           if (isStaleAttempt()) return;
@@ -2466,6 +2519,7 @@ export default function App() {
     setAudioError('');
 
     if (audioEl.paused) {
+      playAttemptIdRef.current += 1;
       setTrackEnded(false);
       const savedPaused =
         pausedResumeSeekRef.current?.trackId === targetTrack.id
@@ -4440,7 +4494,10 @@ export default function App() {
           handleTrackEndedRef.current();
         }}
         onError={(e) => {
-          if (!useCorsFallbackRef.current) {
+          if (
+            !useCorsFallbackRef.current &&
+            (isPlayingRef.current || playAttemptIdRef.current > 0)
+          ) {
             diagnoseFailureRef.current(e.currentTarget, false);
           }
         }}
@@ -4464,7 +4521,10 @@ export default function App() {
           handleTrackEndedRef.current();
         }}
         onError={(e) => {
-          if (useCorsFallbackRef.current) {
+          if (
+            useCorsFallbackRef.current &&
+            (isPlayingRef.current || playAttemptIdRef.current > 0)
+          ) {
             diagnoseFailureRef.current(e.currentTarget, true);
           }
         }}
