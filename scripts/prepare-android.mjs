@@ -19,6 +19,10 @@ const OFFLINE_MUSIC_PLUGIN_JAVA = `package com.tnhac.player;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
@@ -37,10 +41,14 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
 import android.media.MediaMetadataRetriever;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -48,6 +56,11 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -56,6 +69,7 @@ import android.util.Base64;
 import android.util.Size;
 
 import androidx.activity.result.ActivityResult;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.mediarouter.app.MediaRouteChooserDialog;
@@ -181,12 +195,26 @@ public class OfflineMusicPlugin extends Plugin {
     private final Object responderLock = new Object();
     private final AtomicInteger responderGen = new AtomicInteger(0);
     private BroadcastReceiver systemVolumeReceiver;
+    private BroadcastReceiver mediaNotifReceiver;
     private Object audioDeviceCallback;
     private ContentObserver systemVolumeObserver;
     private static volatile WeakReference<OfflineMusicPlugin> activeInstance = new WeakReference<>(null);
     private static volatile boolean appInForeground = false;
+    private static volatile boolean activelyPlayingStatic = false;
+    private static volatile boolean keepServerAliveStatic = false;
     private static volatile String lastWidgetCoverUrl = "__UNSET__";
     private static volatile String expectedWidgetCoverUrl = "";
+    private PowerManager.WakeLock cpuWakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private MediaSession nativeMediaSession;
+
+    private static final String PLAYBACK_CHANNEL_ID = "tnhac_playback_channel";
+    private static final int PLAYBACK_NOTIFICATION_ID = 38470;
+    private static final String ACTION_NOTIF_PLAY = "com.tnhac.player.NOTIF_PLAY";
+    private static final String ACTION_NOTIF_PAUSE = "com.tnhac.player.NOTIF_PAUSE";
+    private static final String ACTION_NOTIF_NEXT = "com.tnhac.player.NOTIF_NEXT";
+    private static final String ACTION_NOTIF_PREV = "com.tnhac.player.NOTIF_PREV";
+    private static final String ACTION_NOTIF_EXIT = "com.tnhac.player.NOTIF_EXIT";
 
     // Google Cast / Chromecast state
     private CastContext castContext;
@@ -330,15 +358,18 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     public static boolean isActivelyPlaying() {
-        return MusicPlaybackService.isActivelyPlaying();
+        return activelyPlayingStatic;
     }
 
     @Override
     public void load() {
         super.load();
-        getAppCtx();
+        Context ctx = getAppCtx();
         activeInstance = new WeakReference<>(this);
         appInForeground = true;
+        stopLegacyPlaybackService(ctx);
+        ensurePlaybackNotificationChannel(ctx);
+        registerMediaNotificationReceiver(ctx);
         startLocalHttpServer();
         registerSystemVolumeListeners();
         mainHandler.post(this::initCastQuietly);
@@ -360,10 +391,18 @@ public class OfflineMusicPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         appInForeground = false;
+        activelyPlayingStatic = false;
+        keepServerAliveStatic = false;
         OfflineMusicPlugin cur = activeInstance.get();
         if (cur == this) {
             activeInstance = new WeakReference<>(null);
         }
+        Context ctx = getAppCtx();
+        unregisterMediaNotificationReceiver(ctx);
+        cancelPlaybackStatusNotification(ctx);
+        stopLegacyPlaybackService(ctx);
+        releaseBackgroundLocks();
+        releaseNativeMediaSession();
         unregisterSystemVolumeListeners();
         cleanupPendingCastAttempt();
 
@@ -397,19 +436,8 @@ public class OfflineMusicPlugin extends Plugin {
         }
         mainHandler.removeCallbacksAndMessages(null);
 
-        boolean keepAlive = MusicPlaybackService.shouldKeepServerAlive() || (currentCastSession != null && currentCastSession.isConnected());
-        if (!keepAlive) {
-            Context ctx = getAppCtx();
-            if (ctx != null) {
-                try {
-                    Intent stopIntent = new Intent(ctx, MusicPlaybackService.class);
-                    stopIntent.setAction(MusicPlaybackService.ACTION_STOP);
-                    ctx.stopService(stopIntent);
-                } catch (Exception ignored) {}
-            }
-            stopLanSyncRoomInternal();
-            stopLocalHttpServerInternal();
-        }
+        stopLanSyncRoomInternal();
+        stopLocalHttpServerInternal();
         executor.shutdownNow();
         super.handleOnDestroy();
     }
@@ -941,30 +969,18 @@ public class OfflineMusicPlugin extends Plugin {
     @PluginMethod
     public void exitApp(PluginCall call) {
         try {
+            activelyPlayingStatic = false;
+            keepServerAliveStatic = false;
+            releaseBackgroundLocks();
+            releaseNativeMediaSession();
             Context ctx = appContext != null
                     ? appContext
                     : (getContext() != null ? getContext().getApplicationContext() : null);
             if (ctx != null) {
                 TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, "Trình Phát TNhạc", "Đã dừng", false);
                 TnhacLyricsWidgetProvider.saveAndUpdatePlayState(ctx, "Trình Phát TNhạc", "Đã dừng", false);
-                if (MusicPlaybackService.isRunning()) {
-                    Intent exitIntent = new Intent(ctx, MusicPlaybackService.class);
-                    exitIntent.setAction(MusicPlaybackService.ACTION_EXIT);
-                    try {
-                        ctx.startService(exitIntent);
-                    } catch (Exception ignored) {
-                        try {
-                            ctx.stopService(new Intent(ctx, MusicPlaybackService.class));
-                        } catch (Exception ignored2) {}
-                    }
-                } else {
-                    try {
-                        android.app.NotificationManager nm = (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-                        if (nm != null) {
-                            nm.cancel(MusicPlaybackService.NOTIFICATION_ID);
-                        }
-                    } catch (Exception ignored) {}
-                }
+                cancelPlaybackStatusNotification(ctx);
+                stopLegacyPlaybackService(ctx);
                 shutdownAndExitApp(ctx);
             }
         } catch (Exception ignored) {}
@@ -993,6 +1009,98 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void vibratePattern(PluginCall call) {
+        boolean vibrated = false;
+        try {
+            Context ctx = appContext != null
+                    ? appContext
+                    : (getContext() != null ? getContext().getApplicationContext() : null);
+            if (ctx != null) {
+                Vibrator vibrator = null;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                    if (vm != null) {
+                        vibrator = vm.getDefaultVibrator();
+                    }
+                }
+                if (vibrator == null) {
+                    vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+                }
+
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    JSArray patternArr = call.getArray("pattern");
+                    int requestedAmp = call.getInt("amplitude", 200);
+                    int safeAmp = Math.max(1, Math.min(255, requestedAmp));
+
+                    int count = patternArr != null ? patternArr.length() : 0;
+                    long[] rawTimings;
+                    if (count <= 0) {
+                        rawTimings = new long[]{24L};
+                    } else {
+                        rawTimings = new long[count];
+                        for (int i = 0; i < count; i += 1) {
+                            long val = Math.max(0L, Math.min(1000L, patternArr.optLong(i, 20L)));
+                            rawTimings[i] = val;
+                        }
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        VibrationEffect effect;
+                        boolean hasAmpCtrl = vibrator.hasAmplitudeControl();
+                        int oneShotAmp = hasAmpCtrl ? safeAmp : VibrationEffect.DEFAULT_AMPLITUDE;
+                        if (rawTimings.length == 1) {
+                            long dur = Math.max(10L, rawTimings[0]);
+                            effect = VibrationEffect.createOneShot(dur, oneShotAmp);
+                        } else if (hasAmpCtrl) {
+                            int[] amps = new int[rawTimings.length];
+                            for (int i = 0; i < rawTimings.length; i += 1) {
+                                amps[i] = (i % 2 == 0 && rawTimings[i] > 0) ? safeAmp : 0;
+                            }
+                            effect = VibrationEffect.createWaveform(rawTimings, amps, -1);
+                        } else {
+                            long[] legacyTimings = new long[rawTimings.length + 1];
+                            legacyTimings[0] = 0L;
+                            System.arraycopy(rawTimings, 0, legacyTimings, 1, rawTimings.length);
+                            effect = VibrationEffect.createWaveform(legacyTimings, -1);
+                        }
+
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            VibrationAttributes attrs = new VibrationAttributes.Builder()
+                                    .setUsage(VibrationAttributes.USAGE_MEDIA)
+                                    .build();
+                            vibrator.vibrate(effect, attrs);
+                        } else {
+                            AudioAttributes attrs = new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build();
+                            vibrator.vibrate(effect, attrs);
+                        }
+                        vibrated = true;
+                    } else {
+                        AudioAttributes attrs = new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build();
+                        if (rawTimings.length == 1) {
+                            vibrator.vibrate(Math.max(10L, rawTimings[0]), attrs);
+                        } else {
+                            long[] legacyTimings = new long[rawTimings.length + 1];
+                            legacyTimings[0] = 0L;
+                            System.arraycopy(rawTimings, 0, legacyTimings, 1, rawTimings.length);
+                            vibrator.vibrate(legacyTimings, -1, attrs);
+                        }
+                        vibrated = true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("ok", vibrated);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void updateWidgetLyrics(PluginCall call) {
         try {
             Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
@@ -1016,6 +1124,347 @@ public class OfflineMusicPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private static void stopLegacyPlaybackService(Context ctx) {
+        if (ctx == null) return;
+        try {
+            ctx.stopService(new Intent(ctx, MusicPlaybackService.class));
+        } catch (Exception ignored) {}
+    }
+
+    private static void ensurePlaybackNotificationChannel(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationChannel channel = new NotificationChannel(
+                    PLAYBACK_CHANNEL_ID,
+                    "Trình phát nhạc TNhac",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Hiển thị thông báo điều khiển phát nhạc trên thanh trạng thái");
+            channel.setShowBadge(false);
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.createNotificationChannel(channel);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static void cancelPlaybackStatusNotification(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(PLAYBACK_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void registerMediaNotificationReceiver(Context ctx) {
+        if (ctx == null || mediaNotifReceiver != null) return;
+        try {
+            mediaNotifReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null) return;
+                    String action = intent.getAction();
+                    if (ACTION_NOTIF_PLAY.equals(action)) {
+                        dispatchMediaAction("play", -1L);
+                    } else if (ACTION_NOTIF_PAUSE.equals(action)) {
+                        dispatchMediaAction("pause", -1L);
+                    } else if (ACTION_NOTIF_NEXT.equals(action)) {
+                        dispatchMediaAction("next", -1L);
+                    } else if (ACTION_NOTIF_PREV.equals(action)) {
+                        dispatchMediaAction("prev", -1L);
+                    } else if (ACTION_NOTIF_EXIT.equals(action)) {
+                        activelyPlayingStatic = false;
+                        keepServerAliveStatic = false;
+                        dispatchMediaAction("exit", -1L);
+                        releaseBackgroundLocks();
+                        releaseNativeMediaSession();
+                        cancelPlaybackStatusNotification(context);
+                        stopLegacyPlaybackService(context);
+                        shutdownAndExitApp(context);
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(ACTION_NOTIF_PLAY);
+            filter.addAction(ACTION_NOTIF_PAUSE);
+            filter.addAction(ACTION_NOTIF_NEXT);
+            filter.addAction(ACTION_NOTIF_PREV);
+            filter.addAction(ACTION_NOTIF_EXIT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(mediaNotifReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                ctx.registerReceiver(mediaNotifReceiver, filter);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterMediaNotificationReceiver(Context ctx) {
+        if (ctx == null || mediaNotifReceiver == null) return;
+        try {
+            ctx.unregisterReceiver(mediaNotifReceiver);
+        } catch (Exception ignored) {}
+        mediaNotifReceiver = null;
+    }
+
+    private PendingIntent makeNotifActionPendingIntent(Context ctx, String action, int reqCode) {
+        Intent i = new Intent(action);
+        i.setPackage(ctx.getPackageName());
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(ctx, reqCode, i, flags);
+    }
+
+    private void maybeRequestNotificationPermissionOnce(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (ContextCompat.checkSelfPermission(ctx, "android.permission.POST_NOTIFICATIONS")
+                    == PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            android.content.SharedPreferences prefs = ctx.getSharedPreferences("tnhac_prefs", Context.MODE_PRIVATE);
+            if (prefs.getBoolean("notif_perm_asked", false)) {
+                return;
+            }
+            Activity act = getActivity();
+            if (act != null && !act.isFinishing()) {
+                prefs.edit().putBoolean("notif_perm_asked", true).apply();
+                mainHandler.post(() -> {
+                    try {
+                        ActivityCompat.requestPermissions(
+                                act,
+                                new String[]{"android.permission.POST_NOTIFICATIONS"},
+                                38472
+                        );
+                    } catch (Exception ignored) {}
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void postPlaybackStatusNotification(
+            Context ctx,
+            boolean playing,
+            boolean casting,
+            String title,
+            String artist
+    ) {
+        if (ctx == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && ContextCompat.checkSelfPermission(ctx, "android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                if (playing || casting) {
+                    maybeRequestNotificationPermissionOnce(ctx);
+                }
+                return;
+            }
+            ensurePlaybackNotificationChannel(ctx);
+
+            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            if (launch == null) {
+                launch = new Intent(ctx, MainActivity.class);
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent contentIntent = PendingIntent.getActivity(
+                    ctx,
+                    0,
+                    launch,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+
+            Notification.Action prevAction = new Notification.Action.Builder(
+                    android.R.drawable.ic_media_previous,
+                    "Bài trước",
+                    makeNotifActionPendingIntent(ctx, ACTION_NOTIF_PREV, 1)
+            ).build();
+
+            boolean activePlay = playing || casting;
+            Notification.Action playPauseAction = new Notification.Action.Builder(
+                    activePlay ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                    activePlay ? "Tạm dừng" : "Phát tiếp",
+                    makeNotifActionPendingIntent(ctx, activePlay ? ACTION_NOTIF_PAUSE : ACTION_NOTIF_PLAY, 2)
+            ).build();
+
+            Notification.Action nextAction = new Notification.Action.Builder(
+                    android.R.drawable.ic_media_next,
+                    "Bài tiếp",
+                    makeNotifActionPendingIntent(ctx, ACTION_NOTIF_NEXT, 3)
+            ).build();
+
+            Notification.Action exitAction = new Notification.Action.Builder(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Thoát",
+                    makeNotifActionPendingIntent(ctx, ACTION_NOTIF_EXIT, 4)
+            ).build();
+
+            String sub = casting
+                    ? "Đang phát Chromecast"
+                    : playing
+                        ? "Đang phát nhạc"
+                        : "Đã tạm dừng";
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(ctx, PLAYBACK_CHANNEL_ID)
+                    : new Notification.Builder(ctx);
+
+            builder.setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle(title != null && !title.trim().isEmpty() ? title : "TNhac")
+                    .setContentText(artist != null && !artist.trim().isEmpty() ? artist : "Trình phát nhạc")
+                    .setSubText(sub)
+                    .setContentIntent(contentIntent)
+                    .setOngoing(false)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .addAction(prevAction)
+                    .addAction(playPauseAction)
+                    .addAction(nextAction)
+                    .addAction(exitAction);
+
+            if (nativeMediaSession != null) {
+                builder.setStyle(new Notification.MediaStyle()
+                        .setMediaSession(nativeMediaSession.getSessionToken())
+                        .setShowActionsInCompactView(0, 1, 2));
+            }
+
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(PLAYBACK_NOTIFICATION_ID, builder.build());
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void acquireBackgroundLocks() {
+        try {
+            Context ctx = getAppCtx();
+            if (ctx == null) return;
+            if (cpuWakeLock == null) {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TNhac:PlaybackWakeLock");
+                    cpuWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+                cpuWakeLock.acquire(6 * 60 * 60 * 1000L);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            Context ctx = getAppCtx();
+            if (ctx == null) return;
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "TNhac:PlaybackWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseBackgroundLocks() {
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                cpuWakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void updateNativeMediaSession(
+            Context ctx,
+            boolean playing,
+            boolean casting,
+            String title,
+            String artist,
+            String album,
+            double durationSec,
+            double positionSec
+    ) {
+        if (ctx == null) return;
+        try {
+            if (nativeMediaSession == null) {
+                nativeMediaSession = new MediaSession(ctx, "TNhacMediaSession");
+                nativeMediaSession.setCallback(new MediaSession.Callback() {
+                    @Override
+                    public void onPlay() {
+                        dispatchMediaAction("play", -1L);
+                    }
+
+                    @Override
+                    public void onPause() {
+                        dispatchMediaAction("pause", -1L);
+                    }
+
+                    @Override
+                    public void onSkipToNext() {
+                        dispatchMediaAction("next", -1L);
+                    }
+
+                    @Override
+                    public void onSkipToPrevious() {
+                        dispatchMediaAction("prev", -1L);
+                    }
+
+                    @Override
+                    public void onSeekTo(long pos) {
+                        dispatchMediaAction("seek", pos);
+                    }
+                });
+                nativeMediaSession.setActive(true);
+            }
+
+            MediaMetadata.Builder meta = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title != null && !title.isEmpty() ? title : "TNhac")
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist != null && !artist.isEmpty() ? artist : "Trình phát nhạc")
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, album != null && !album.isEmpty() ? album : "TNhac");
+            long durationMs = (long) Math.max(0.0, durationSec * 1000.0);
+            if (durationMs > 0) {
+                meta.putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs);
+            }
+            nativeMediaSession.setMetadata(meta.build());
+
+            long actions = PlaybackState.ACTION_PLAY
+                    | PlaybackState.ACTION_PAUSE
+                    | PlaybackState.ACTION_PLAY_PAUSE
+                    | PlaybackState.ACTION_SKIP_TO_NEXT
+                    | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                    | PlaybackState.ACTION_SEEK_TO;
+            boolean activePlay = playing || casting;
+            long positionMs = (long) Math.max(0.0, positionSec * 1000.0);
+            PlaybackState state = new PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(
+                            activePlay ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                            positionMs,
+                            activePlay ? 1.0f : 0.0f
+                    )
+                    .build();
+            nativeMediaSession.setPlaybackState(state);
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseNativeMediaSession() {
+        try {
+            if (nativeMediaSession != null) {
+                nativeMediaSession.setActive(false);
+                nativeMediaSession.release();
+                nativeMediaSession = null;
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void updateBackgroundServiceState(
             boolean playing,
             boolean keepServerAlive,
@@ -1029,9 +1478,16 @@ public class OfflineMusicPlugin extends Plugin {
     ) {
         try {
             Context ctx = appContext != null ? appContext : getContext().getApplicationContext();
-            if (playing || keepServerAlive || casting) {
+            activelyPlayingStatic = playing;
+            keepServerAliveStatic = playing || keepServerAlive || casting;
+
+            if (keepServerAliveStatic) {
                 startLocalHttpServer();
+                acquireBackgroundLocks();
+            } else {
+                releaseBackgroundLocks();
             }
+
             String safeTitle = title != null && !title.trim().isEmpty() ? title : "Trình Phát TNhạc";
             String safeArtist = artist != null && !artist.trim().isEmpty() ? artist : "Đan len cute";
             String cleanCoverUrl = coverUrl != null ? coverUrl.trim() : "";
@@ -1063,25 +1519,14 @@ public class OfflineMusicPlugin extends Plugin {
             TnhacKnittedWidgetProvider.saveAndUpdateWidgets(ctx, safeTitle, safeArtist, playing || casting);
             TnhacLyricsWidgetProvider.saveAndUpdatePlayState(ctx, safeTitle, safeArtist, playing || casting);
 
-            Intent svc = new Intent(ctx, MusicPlaybackService.class);
-            svc.setAction(MusicPlaybackService.ACTION_UPDATE);
-            svc.putExtra("playing", playing);
-            svc.putExtra("keepServerAlive", keepServerAlive);
-            svc.putExtra("casting", casting);
-            svc.putExtra("title", title != null ? title : "TNhac");
-            svc.putExtra("artist", artist != null ? artist : "Trình phát nhạc Hi-Res");
-            svc.putExtra("album", album != null ? album : "TNhac");
-            svc.putExtra("durationMs", (long) Math.max(0.0, durationSec * 1000.0));
-            svc.putExtra("positionMs", (long) Math.max(0.0, positionSec * 1000.0));
-
-            if (playing || keepServerAlive || casting) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ctx.startForegroundService(svc);
-                } else {
-                    ctx.startService(svc);
-                }
-            } else if (MusicPlaybackService.isRunning()) {
-                ctx.startService(svc);
+            // Bỏ dịch vụ thường trú ForegroundService, nhưng vẫn giữ MediaSession + WakeLock để chạy nền và giữ thông báo thanh trạng thái
+            updateNativeMediaSession(ctx, playing, casting, title, artist, album, durationSec, positionSec);
+            stopLegacyPlaybackService(ctx);
+            boolean hasSelectedTrack = playing || casting || (artist != null && !"Chưa chọn bài hát".equals(artist.trim()));
+            if (hasSelectedTrack) {
+                postPlaybackStatusNotification(ctx, playing, casting, title, artist);
+            } else {
+                cancelPlaybackStatusNotification(ctx);
             }
         } catch (Exception ignored) {}
     }
@@ -3999,21 +4444,12 @@ const NETWORK_SECURITY_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>
 
 const MUSIC_PLAYBACK_SERVICE_JAVA = `package com.tnhac.player;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ServiceInfo;
-import android.media.MediaMetadata;
-import android.media.session.MediaSession;
-import android.media.session.PlaybackState;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
-import android.os.PowerManager;
 
 public class MusicPlaybackService extends Service {
     public static final String ACTION_UPDATE = "com.tnhac.player.ACTION_UPDATE";
@@ -4024,374 +4460,42 @@ public class MusicPlaybackService extends Service {
     public static final String ACTION_STOP = "com.tnhac.player.ACTION_STOP";
     public static final String ACTION_EXIT = "com.tnhac.player.ACTION_EXIT";
 
-    private static final String CHANNEL_ID = "tnhac_playback_channel";
     public static final int NOTIFICATION_ID = 38470;
 
-    private MediaSession mediaSession;
-    private PowerManager.WakeLock cpuWakeLock;
-    private WifiManager.WifiLock wifiLock;
-
-    private static volatile boolean serviceRunning = false;
-    private static volatile boolean keepAliveFlag = false;
-    private static volatile boolean currentPlayingStatic = false;
-    private boolean isForeground = false;
-    private boolean currentPlaying = false;
-    private boolean currentKeepServerAlive = false;
-    private boolean currentCasting = false;
-    private String currentTitle = "TNhac";
-    private String currentArtist = "Trình phát nhạc";
-    private String currentAlbum = "TNhac";
-    private long currentDurationMs = 0L;
-    private long currentPositionMs = 0L;
-
     public static boolean isRunning() {
-        return serviceRunning;
+        return false;
     }
 
     public static boolean isActivelyPlaying() {
-        return serviceRunning && currentPlayingStatic;
+        return OfflineMusicPlugin.isActivelyPlaying();
     }
 
     public static boolean shouldKeepServerAlive() {
-        return serviceRunning && keepAliveFlag;
-    }
-
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        serviceRunning = true;
-        createNotificationChannel();
-        mediaSession = new MediaSession(this, "TNhacMediaSession");
-        mediaSession.setCallback(new MediaSession.Callback() {
-            @Override
-            public void onPlay() {
-                OfflineMusicPlugin.dispatchMediaAction("play", -1L);
-            }
-
-            @Override
-            public void onPause() {
-                OfflineMusicPlugin.dispatchMediaAction("pause", -1L);
-            }
-
-            @Override
-            public void onSkipToNext() {
-                OfflineMusicPlugin.dispatchMediaAction("next", -1L);
-            }
-
-            @Override
-            public void onSkipToPrevious() {
-                OfflineMusicPlugin.dispatchMediaAction("prev", -1L);
-            }
-
-            @Override
-            public void onSeekTo(long pos) {
-                OfflineMusicPlugin.dispatchMediaAction("seek", pos);
-            }
-        });
-        mediaSession.setActive(true);
+        return false;
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null) {
-            return keepAliveFlag ? START_STICKY : START_NOT_STICKY;
-        }
-        String action = intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            keepAliveFlag = false;
-            currentPlaying = false;
-            currentPlayingStatic = false;
-            currentKeepServerAlive = false;
-            currentCasting = false;
-            releaseLocks();
-            stopForegroundCompat(true);
-            isForeground = false;
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (ACTION_EXIT.equals(action)) {
-            keepAliveFlag = false;
-            currentPlaying = false;
-            currentPlayingStatic = false;
-            currentKeepServerAlive = false;
-            currentCasting = false;
-            OfflineMusicPlugin.dispatchMediaAction("exit", -1L);
-            TnhacKnittedWidgetProvider.saveAndUpdateWidgets(this, currentTitle, currentArtist, false);
-            TnhacLyricsWidgetProvider.saveAndUpdatePlayState(this, currentTitle, currentArtist, false);
-            updateMediaSession();
-            releaseLocks();
-            stopForegroundCompat(true);
-            isForeground = false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Exception ignored) {}
+        try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
                 nm.cancel(NOTIFICATION_ID);
             }
-            stopSelf();
-            OfflineMusicPlugin.shutdownAndExitApp(getApplicationContext());
-            return START_NOT_STICKY;
-        }
-        if (ACTION_PLAY.equals(action)) {
-            OfflineMusicPlugin.dispatchMediaAction("play", -1L);
-            return START_STICKY;
-        }
-        if (ACTION_PAUSE.equals(action)) {
-            OfflineMusicPlugin.dispatchMediaAction("pause", -1L);
-            return START_STICKY;
-        }
-        if (ACTION_NEXT.equals(action)) {
-            OfflineMusicPlugin.dispatchMediaAction("next", -1L);
-            return START_STICKY;
-        }
-        if (ACTION_PREV.equals(action)) {
-            OfflineMusicPlugin.dispatchMediaAction("prev", -1L);
-            return START_STICKY;
-        }
-
-        currentPlaying = intent.getBooleanExtra("playing", false);
-        currentPlayingStatic = currentPlaying;
-        currentKeepServerAlive = intent.getBooleanExtra("keepServerAlive", false);
-        currentCasting = intent.getBooleanExtra("casting", false);
-        keepAliveFlag = currentPlaying || currentKeepServerAlive || currentCasting;
-
-        String t = intent.getStringExtra("title");
-        String a = intent.getStringExtra("artist");
-        String al = intent.getStringExtra("album");
-        if (t != null && !t.isEmpty()) currentTitle = t;
-        if (a != null && !a.isEmpty()) currentArtist = a;
-        if (al != null && !al.isEmpty()) currentAlbum = al;
-        currentDurationMs = Math.max(0L, intent.getLongExtra("durationMs", 0L));
-        currentPositionMs = Math.max(0L, intent.getLongExtra("positionMs", 0L));
-
-        updateMediaSession();
-        TnhacKnittedWidgetProvider.saveAndUpdateWidgets(
-                this,
-                currentTitle,
-                currentArtist,
-                currentPlaying || currentCasting
-        );
-        Notification notification = buildNotification();
-
-        if (currentPlaying || currentKeepServerAlive || currentCasting) {
-            acquireLocks();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-            isForeground = true;
-        } else {
-            releaseLocks();
-            if (isForeground) {
-                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm != null) {
-                    nm.notify(NOTIFICATION_ID, notification);
-                }
-                stopForegroundCompat(false);
-                isForeground = false;
-            }
-        }
-        return keepAliveFlag ? START_STICKY : START_NOT_STICKY;
-    }
-
-    @Override
-    public void onTaskRemoved(Intent rootIntent) {
-        if (!keepAliveFlag) {
-            releaseLocks();
-            stopForegroundCompat(true);
-            stopSelf();
-        }
-        super.onTaskRemoved(rootIntent);
-    }
-
-    @Override
-    public void onDestroy() {
-        serviceRunning = false;
-        keepAliveFlag = false;
-        currentPlayingStatic = false;
-        releaseLocks();
-        if (mediaSession != null) {
-            mediaSession.setActive(false);
-            mediaSession.release();
-            mediaSession = null;
-        }
-        super.onDestroy();
+        } catch (Exception ignored) {}
+        stopSelf();
+        return START_NOT_STICKY;
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         return null;
-    }
-
-    private void stopForegroundCompat(boolean removeNotification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(removeNotification ? STOP_FOREGROUND_REMOVE : STOP_FOREGROUND_DETACH);
-        } else {
-            stopForeground(removeNotification);
-        }
-    }
-
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Phát nhạc nền TNhac",
-                    NotificationManager.IMPORTANCE_LOW
-            );
-            channel.setDescription("Giữ nhạc & máy chủ HTTP phát Chromecast liên tục khi chạy nền");
-            channel.setShowBadge(false);
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.createNotificationChannel(channel);
-            }
-        }
-    }
-
-    private void updateMediaSession() {
-        if (mediaSession == null) return;
-        MediaMetadata.Builder meta = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum);
-        if (currentDurationMs > 0) {
-            meta.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
-        }
-        mediaSession.setMetadata(meta.build());
-
-        long actions = PlaybackState.ACTION_PLAY
-                | PlaybackState.ACTION_PAUSE
-                | PlaybackState.ACTION_PLAY_PAUSE
-                | PlaybackState.ACTION_SKIP_TO_NEXT
-                | PlaybackState.ACTION_SKIP_TO_PREVIOUS
-                | PlaybackState.ACTION_SEEK_TO;
-        PlaybackState state = new PlaybackState.Builder()
-                .setActions(actions)
-                .setState(
-                        (currentPlaying || currentCasting) ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        currentPositionMs,
-                        (currentPlaying || currentCasting) ? 1.0f : 0.0f
-                )
-                .build();
-        mediaSession.setPlaybackState(state);
-    }
-
-    private PendingIntent makeActionPendingIntent(String action, int reqCode) {
-        Intent i = new Intent(this, MusicPlaybackService.class);
-        i.setAction(action);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        return PendingIntent.getService(this, reqCode, i, flags);
-    }
-
-    private Notification buildNotification() {
-        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (launch == null) {
-            launch = new Intent(this, MainActivity.class);
-        }
-        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent contentIntent = PendingIntent.getActivity(
-                this,
-                0,
-                launch,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-
-        Notification.Action prevAction = new Notification.Action.Builder(
-                android.R.drawable.ic_media_previous,
-                "Bài trước",
-                makeActionPendingIntent(ACTION_PREV, 1)
-        ).build();
-
-        boolean activePlay = currentPlaying || currentCasting;
-        Notification.Action playPauseAction = new Notification.Action.Builder(
-                activePlay ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                activePlay ? "Tạm dừng" : "Phát tiếp",
-                makeActionPendingIntent(activePlay ? ACTION_PAUSE : ACTION_PLAY, 2)
-        ).build();
-
-        Notification.Action nextAction = new Notification.Action.Builder(
-                android.R.drawable.ic_media_next,
-                "Bài tiếp",
-                makeActionPendingIntent(ACTION_NEXT, 3)
-        ).build();
-
-        Notification.Action exitAction = new Notification.Action.Builder(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                "Thoát",
-                makeActionPendingIntent(ACTION_EXIT, 4)
-        ).build();
-
-        String sub = currentCasting
-                ? "Đang phát Chromecast · Giữ máy chủ chạy nền"
-                : currentPlaying
-                    ? "Đang phát nền"
-                    : currentKeepServerAlive
-                        ? "Máy chủ TNhac đang chạy nền"
-                        : "Đã tạm dừng";
-
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
-
-        builder.setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle(currentTitle)
-                .setContentText(currentArtist)
-                .setSubText(sub)
-                .setContentIntent(contentIntent)
-                .setOngoing(activePlay || currentKeepServerAlive)
-                .setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .addAction(prevAction)
-                .addAction(playPauseAction)
-                .addAction(nextAction)
-                .addAction(exitAction)
-                .setStyle(new Notification.MediaStyle()
-                        .setMediaSession(mediaSession.getSessionToken())
-                        .setShowActionsInCompactView(0, 1, 2));
-
-        return builder.build();
-    }
-
-    private void acquireLocks() {
-        try {
-            if (cpuWakeLock == null) {
-                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                if (pm != null) {
-                    cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TNhac:PlaybackWakeLock");
-                    cpuWakeLock.setReferenceCounted(false);
-                }
-            }
-            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
-                cpuWakeLock.acquire(6 * 60 * 60 * 1000L);
-            }
-        } catch (Exception ignored) {}
-
-        try {
-            if (wifiLock == null) {
-                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                if (wm != null) {
-                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
-                    wifiLock = wm.createWifiLock(mode, "TNhac:PlaybackWifiLock");
-                    wifiLock.setReferenceCounted(false);
-                }
-            }
-            if (wifiLock != null && !wifiLock.isHeld()) {
-                wifiLock.acquire();
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void releaseLocks() {
-        try {
-            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
-                cpuWakeLock.release();
-            }
-        } catch (Exception ignored) {}
-        try {
-            if (wifiLock != null && wifiLock.isHeld()) {
-                wifiLock.release();
-            }
-        } catch (Exception ignored) {}
     }
 }
 `;
@@ -5601,12 +5705,17 @@ function patchAndroidManifest(manifestPath) {
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
-    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
-    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
+    '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
   ];
+
+  // Bỏ quyền thường trú foreground service nếu đã tồn tại từ bản cũ, vẫn giữ POST_NOTIFICATIONS để hiện thanh thông báo
+  xml = xml
+    .replace(/\s*<uses-permission android:name="android\.permission\.FOREGROUND_SERVICE_MEDIA_PLAYBACK"\s*\/>/g, '')
+    .replace(/\s*<uses-permission android:name="android\.permission\.FOREGROUND_SERVICE"\s*\/>/g, '')
+    .replace(/\s*<service[\s\S]*?android:name="\.MusicPlaybackService"[\s\S]*?\/>/g, '');
 
   for (const perm of requiredPermissions) {
     const nameMatch = perm.match(/android:name="([^"]+)"/);
@@ -5671,13 +5780,6 @@ function patchAndroidManifest(manifestPath) {
     xml = xml.replace(
       '</application>',
       `    <receiver\n            android:name=".TnhacLyricsWidgetProvider"\n            android:exported="true"\n            android:label="Trình Phát TNhạc · Lời bài hát">\n            <intent-filter>\n                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n            </intent-filter>\n            <meta-data\n                android:name="android.appwidget.provider"\n                android:resource="@xml/tnhac_lyrics_widget_info" />\n        </receiver>\n    </application>`
-    );
-  }
-
-  if (!xml.includes('MusicPlaybackService')) {
-    xml = xml.replace(
-      '</application>',
-      `    <service\n            android:name=".MusicPlaybackService"\n            android:enabled="true"\n            android:exported="false"\n            android:foregroundServiceType="mediaPlayback" />\n    </application>`
     );
   }
 

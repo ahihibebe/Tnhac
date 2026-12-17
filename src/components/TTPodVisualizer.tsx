@@ -1894,10 +1894,10 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
           )}
         </div>
         {mode === 'bars' && (
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/45 via-slate-900/10 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/82 via-slate-950/58 to-slate-950/42" />
         )}
         {(mode === 'wave' || mode === 'disc') && (
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/35 via-slate-900/15 to-slate-950/15" />
+          <div className="absolute inset-0 bg-gradient-to-b from-slate-950/58 via-slate-950/68 to-slate-950/76" />
         )}
         {mode === 'lyrics' && (
           <div className="absolute inset-0 bg-slate-950/75" />

@@ -1,4 +1,5 @@
 import type { HapticVibrateStyle } from '../types/music';
+import { triggerNativeVibration } from './offlineScanner';
 
 export type UiSoundKind =
   | 'tap'
@@ -108,20 +109,36 @@ export function getUiHapticStyle(): HapticVibrateStyle {
   return uiHapticStyle;
 }
 
+function getHapticAmplitude(style: HapticVibrateStyle): number {
+  switch (style) {
+    case 'gentle':
+      return 115;
+    case 'crisp':
+      return 220;
+    case 'strong':
+      return 255;
+    case 'heartbeat':
+      return 215;
+    case 'standard':
+    default:
+      return 190;
+  }
+}
+
 function getHapticPattern(kind: UiSoundKind, style: HapticVibrateStyle): number | number[] {
   if (kind === 'dice') {
     switch (style) {
       case 'gentle':
-        return [22, 28, 34];
+        return [28, 28, 42];
       case 'crisp':
-        return [26, 24, 26, 24, 48];
+        return [30, 24, 30, 24, 54];
       case 'strong':
-        return [65, 36, 92];
+        return [70, 36, 98];
       case 'heartbeat':
-        return [44, 46, 78, 44, 44];
+        return [48, 46, 84, 44, 48];
       case 'standard':
       default:
-        return [38, 32, 62];
+        return [42, 32, 68];
     }
   }
 
@@ -130,20 +147,20 @@ function getHapticPattern(kind: UiSoundKind, style: HapticVibrateStyle): number 
 
   switch (style) {
     case 'gentle':
-      return isAccentAction ? [8, 16, 12] : isTapOnly ? 7 : 10;
+      return isAccentAction ? [14, 18, 18] : isTapOnly ? 12 : 15;
     case 'crisp':
-      return isAccentAction ? [12, 18, 18] : isTapOnly ? [8, 18, 10] : [11, 20, 15];
+      return isAccentAction ? [16, 20, 24] : isTapOnly ? [12, 18, 14] : [14, 20, 20];
     case 'strong':
-      return isAccentAction ? [24, 24, 34] : isTapOnly ? 18 : 24;
+      return isAccentAction ? [28, 24, 40] : isTapOnly ? 24 : 30;
     case 'heartbeat':
-      return isAccentAction ? [18, 30, 28] : isTapOnly ? [10, 24, 14] : [14, 28, 20];
+      return isAccentAction ? [22, 30, 34] : isTapOnly ? [14, 24, 18] : [18, 28, 26];
     case 'standard':
     default:
-      if (kind === 'play') return [16, 22, 24];
-      if (kind === 'favorite') return [14, 24, 24];
-      if (kind === 'pause' || kind === 'prev' || kind === 'next' || kind === 'select') return 16;
-      if (kind === 'toggle') return 14;
-      return 10;
+      if (kind === 'play') return [20, 22, 28];
+      if (kind === 'favorite') return [18, 24, 28];
+      if (kind === 'pause' || kind === 'prev' || kind === 'next' || kind === 'select') return 20;
+      if (kind === 'toggle') return 18;
+      return 15;
   }
 }
 
@@ -155,15 +172,21 @@ export function triggerUiHaptic(
     if (!uiHapticsEnabled) return;
     if (kind !== 'dice' && !uiMenuHapticsEnabled) return;
   }
-  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
   if (typeof document !== 'undefined' && document.hidden) return;
 
   const nowMs = performance.now();
   if (!options?.force && nowMs - lastHapticAt < 24) return;
   lastHapticAt = nowMs;
 
-  const pattern = getHapticPattern(kind, options?.styleOverride ?? uiHapticStyle);
+  const style = options?.styleOverride ?? uiHapticStyle;
+  const pattern = getHapticPattern(kind, style);
+  const amplitude = getHapticAmplitude(style);
 
+  if (triggerNativeVibration(pattern, amplitude)) {
+    return;
+  }
+
+  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
   try {
     navigator.vibrate(pattern);
   } catch {

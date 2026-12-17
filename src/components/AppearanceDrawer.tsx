@@ -1182,7 +1182,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                       const nextEnabled = settings.hapticVibrateEnabled === false;
                       setUiHapticsEnabled(nextEnabled);
                       if (nextEnabled) {
-                        triggerUiHaptic('toggle');
+                        triggerUiHaptic('toggle', { force: true });
                       }
                       playUiSound('toggle');
                       onChange({

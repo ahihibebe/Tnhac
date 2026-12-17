@@ -237,6 +237,10 @@ interface NativeOfflineMusicPlugin {
     title?: string;
     artist?: string;
   }): Promise<{ ok: boolean; deleted?: boolean }>;
+  vibratePattern?(opts: {
+    pattern: number[];
+    amplitude?: number;
+  }): Promise<{ ok: boolean }>;
 }
 
 interface PersistedOfflineRecord {
@@ -2128,3 +2132,18 @@ export async function exitNativeApp(): Promise<boolean> {
     return false;
   }
 }
+
+export function triggerNativeVibration(
+  pattern: number | number[],
+  amplitude = 200
+): boolean {
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.vibratePattern) return false;
+  const normalized = (Array.isArray(pattern) ? pattern : [pattern]).map((v) =>
+    Math.max(0, Math.round(Number(v) || 0))
+  );
+  if (normalized.length === 0) return false;
+  void plugin.vibratePattern({ pattern: normalized, amplitude }).catch(() => {});
+  return true;
+}
+
