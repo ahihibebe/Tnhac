@@ -684,7 +684,7 @@ export const MarioSeekbar = memo(function MarioSeekbar({
               : 'from-amber-400 via-orange-500 to-red-500';
 
   return (
-    <div className="relative flex-1 pt-10 pb-1.5 select-none">
+    <div className="relative flex-1 min-w-0 pt-9 sm:pt-10 pb-1.5 select-none">
       {/* Animated Runner & Character-Matched Goal Stage */}
       <div className="pointer-events-none relative h-0 overflow-visible">
         {/* 100% Goal Ornament adapted to the active character */}

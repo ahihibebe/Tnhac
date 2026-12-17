@@ -1169,8 +1169,9 @@ tr.tnhac-list-row:focus-visible {
     gap: clamp(0.45rem, 1.5vh, 0.9rem) clamp(0.75rem, 2.2vw, 1.5rem) !important;
     padding: clamp(0.5rem, 1.6vh, 1.15rem) clamp(0.75rem, 2.2vw, 1.5rem) !important;
     height: 100% !important;
-    min-height: 260px !important;
-    overflow: visible !important;
+    min-height: 240px !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
   }
 
   .tnhac-landscape-player-toolbar {
@@ -1193,7 +1194,7 @@ tr.tnhac-list-row:focus-visible {
     display: flex !important;
     flex-direction: column !important;
     justify-content: center !important;
-    gap: clamp(0.35rem, 1.4vh, 0.85rem) !important;
+    gap: clamp(0.25rem, 1.2vh, 0.85rem) !important;
     min-width: 0;
     min-height: 0;
     overflow: visible !important;
@@ -1209,17 +1210,17 @@ tr.tnhac-list-row:focus-visible {
   }
 
   .tnhac-landscape-transport-row {
-    gap: clamp(0.125rem, 0.8vw, 0.625rem) !important;
+    gap: clamp(0.1rem, 0.65vw, 0.625rem) !important;
   }
 
   .tnhac-landscape-ctrl-btn {
-    width: clamp(1.9rem, min(4.4vw, 8.2vh), 2.65rem) !important;
-    height: clamp(1.9rem, min(4.4vw, 8.2vh), 2.65rem) !important;
+    width: clamp(1.7rem, min(3.9vw, 7.8vh), 2.65rem) !important;
+    height: clamp(1.7rem, min(3.9vw, 7.8vh), 2.65rem) !important;
   }
 
   .tnhac-landscape-play-btn {
-    width: clamp(2.5rem, min(5.6vw, 10.5vh), 3.65rem) !important;
-    height: clamp(2.5rem, min(5.6vw, 10.5vh), 3.65rem) !important;
+    width: clamp(2.25rem, min(5.1vw, 10vh), 3.65rem) !important;
+    height: clamp(2.25rem, min(5.1vw, 10vh), 3.65rem) !important;
   }
 
   .tnhac-landscape-visualizer-root {

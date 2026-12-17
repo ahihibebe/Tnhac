@@ -137,6 +137,62 @@ function hexToRgb(hex?: string): { r: number; g: number; b: number } {
   return { r: 14, g: 165, b: 233 };
 }
 
+function mixWithWhite(
+  rgb: { r: number; g: number; b: number },
+  amount: number
+): { r: number; g: number; b: number } {
+  return {
+    r: Math.round(rgb.r + (255 - rgb.r) * amount),
+    g: Math.round(rgb.g + (255 - rgb.g) * amount),
+    b: Math.round(rgb.b + (255 - rgb.b) * amount),
+  };
+}
+
+function shiftHueRgb(
+  rgb: { r: number; g: number; b: number },
+  deg: number
+): { r: number; g: number; b: number } {
+  const r = rgb.r / 255;
+  const g = rgb.g / 255;
+  const b = rgb.b / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  let h = 0;
+  let s = 0;
+  const l = (max + min) / 2;
+
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+  }
+
+  const nextH = ((((h * 360 + deg) % 360) + 360) % 360) / 360;
+  const nextS = Math.max(0.76, s);
+  const nextL = Math.min(0.66, Math.max(0.54, l));
+
+  const hue2rgb = (p: number, q: number, t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+
+  const q = nextL < 0.5 ? nextL * (1 + nextS) : nextL + nextS - nextL * nextS;
+  const p = 2 * nextL - q;
+  return {
+    r: Math.round(hue2rgb(p, q, nextH + 1 / 3) * 255),
+    g: Math.round(hue2rgb(p, q, nextH) * 255),
+    b: Math.round(hue2rgb(p, q, nextH - 1 / 3) * 255),
+  };
+}
+
 interface SpectrumCanvasStageProps {
   analyser: AnalyserNode | null;
   isPlaying: boolean;
@@ -159,6 +215,29 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
   const peakHoldRef = useRef<number[]>(new Array(56).fill(0));
   const smoothBarsRef = useRef<number[]>(new Array(56).fill(0));
   const phaseRef = useRef<number>(0);
+  const bassAvgRef = useRef<number>(0.12);
+  const midAvgRef = useRef<number>(0.1);
+  const beatPulseRef = useRef<number>(0);
+  const beatSignRef = useRef<number>(1);
+  const beatCountRef = useRef<number>(0);
+  const lastBeatAtRef = useRef<number>(0);
+  const lastMidBeatAtRef = useRef<number>(0);
+  const smoothSwingRef = useRef<number>(0);
+  const smoothLiftRef = useRef<number>(0);
+  const wavePulsesRef = useRef<
+    Array<{
+      channel: 0 | 1;
+      cx: number;
+      vx: number;
+      sigma: number;
+      amp: number;
+      age: number;
+      life: number;
+    }>
+  >([]);
+  const discTimeRef = useRef<number>(0);
+  const discAngleRef = useRef<number>(0);
+  const discEnergyRef = useRef<number>(0.08);
 
   const modeRef = useRef<'bars' | 'wave' | 'disc'>(mode);
   const isPlayingRef = useRef<boolean>(isPlaying);
@@ -195,6 +274,16 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
       }
     };
 
+    let measuredDiscRadius = 0;
+    const syncDiscRadius = () => {
+      const discEl = canvas.parentElement?.parentElement?.querySelector<HTMLElement>(
+        '.tnhac-landscape-disc-center'
+      );
+      if (discEl && discEl.offsetWidth > 12) {
+        measuredDiscRadius = discEl.offsetWidth * 0.5;
+      }
+    };
+
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
@@ -205,7 +294,11 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
         canvas.width = nextW;
         canvas.height = nextH;
       }
+      syncDiscRadius();
     };
+
+    let lastModeDrawn: 'bars' | 'wave' | 'disc' | null = null;
+    let lastFrameAt = performance.now();
 
     let cachedGradKey = '';
     let cachedBarGrad: CanvasGradient | null = null;
@@ -213,13 +306,74 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
     let cachedReflectionFill = '';
     let cachedPeakFill = '';
 
+    let cachedLaserKey = '';
+    let cachedLaser1Outer = '';
+    let cachedLaser1Mid = '';
+    let cachedLaser1Core = '';
+    let cachedLaser2Outer = '';
+    let cachedLaser2Mid = '';
+    let cachedLaser2Core = '';
+    let cachedLaser3Outer = '';
+    let cachedLaser3Mid = '';
+    let cachedLaser3Core = '';
+    let cachedLaserSilverOuter = '';
+    let cachedLaserSilverMid = '';
+    let cachedLaserSilverCore = '';
+    let cachedDiscWhiteOuter = '';
+    let cachedDiscWhiteMid = '';
+    let cachedDiscWhiteCore = '';
+
+    const ensureLaserPalette = () => {
+      const laserKey = `${barColorRef.current}|${barOpacityRef.current.toFixed(2)}`;
+      if (laserKey === cachedLaserKey) return;
+      cachedLaserKey = laserKey;
+      const rgb1 = hexToRgb(barColorRef.current);
+      const rgb2 = shiftHueRgb(rgb1, 145);
+      const rgb3 = shiftHueRgb(rgb1, 240);
+      const core1 = mixWithWhite(rgb1, 0.72);
+      const core2 = mixWithWhite(rgb2, 0.78);
+      const core3 = mixWithWhite(rgb3, 0.78);
+      const silverTint = mixWithWhite(rgb2, 0.82);
+      const alpha = barOpacityRef.current;
+      const coreAlpha = Math.min(1, 0.45 + alpha * 0.55);
+
+      cachedLaser1Outer = `rgba(${rgb1.r}, ${rgb1.g}, ${rgb1.b}, ${(alpha * 0.28).toFixed(3)})`;
+      cachedLaser1Mid = `rgba(${rgb1.r}, ${rgb1.g}, ${rgb1.b}, ${Math.min(1, alpha * 0.94).toFixed(3)})`;
+      cachedLaser1Core = `rgba(${core1.r}, ${core1.g}, ${core1.b}, ${coreAlpha.toFixed(3)})`;
+
+      cachedLaser2Outer = `rgba(${rgb2.r}, ${rgb2.g}, ${rgb2.b}, ${(alpha * 0.24).toFixed(3)})`;
+      cachedLaser2Mid = `rgba(${rgb2.r}, ${rgb2.g}, ${rgb2.b}, ${Math.min(1, alpha * 0.9).toFixed(3)})`;
+      cachedLaser2Core = `rgba(${core2.r}, ${core2.g}, ${core2.b}, ${coreAlpha.toFixed(3)})`;
+
+      cachedLaser3Outer = `rgba(${rgb3.r}, ${rgb3.g}, ${rgb3.b}, ${(alpha * 0.24).toFixed(3)})`;
+      cachedLaser3Mid = `rgba(${rgb3.r}, ${rgb3.g}, ${rgb3.b}, ${Math.min(1, alpha * 0.9).toFixed(3)})`;
+      cachedLaser3Core = `rgba(${core3.r}, ${core3.g}, ${core3.b}, ${coreAlpha.toFixed(3)})`;
+
+      cachedLaserSilverOuter = `rgba(${silverTint.r}, ${silverTint.g}, ${silverTint.b}, ${(alpha * 0.22).toFixed(3)})`;
+      cachedLaserSilverMid = `rgba(232, 242, 255, ${Math.min(1, alpha * 0.88).toFixed(3)})`;
+      cachedLaserSilverCore = `rgba(255, 255, 255, ${Math.min(1, 0.62 + alpha * 0.38).toFixed(3)})`;
+
+      cachedDiscWhiteOuter = `rgba(255, 255, 255, ${(alpha * 0.28).toFixed(3)})`;
+      cachedDiscWhiteMid = `rgba(255, 255, 255, ${Math.min(1, 0.45 + alpha * 0.5).toFixed(3)})`;
+      cachedDiscWhiteCore = `rgba(255, 255, 255, ${Math.min(1, 0.78 + alpha * 0.22).toFixed(3)})`;
+    };
+
     const drawFrame = () => {
       if (canvas.width <= 1 || canvas.height <= 1) {
         resize();
         if (canvas.width <= 1 || canvas.height <= 1) return;
       }
 
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameAt) / 1000));
+      lastFrameAt = now;
+
       const activeMode = modeRef.current;
+      if (activeMode === 'disc' && (lastModeDrawn !== 'disc' || measuredDiscRadius <= 0)) {
+        syncDiscRadius();
+      }
+      lastModeDrawn = activeMode;
+
       const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       const width = canvas.width / dpr;
       const height = canvas.height / dpr;
@@ -241,7 +395,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
           timeData.fill(128);
         }
 
-        phaseRef.current += playing ? 0.045 : 0.012;
+        phaseRef.current += (playing ? 2.7 : 0.72) * dt;
 
         if (activeMode === 'bars') {
           const barCount = Math.min(48, Math.max(24, Math.floor(width / 14)));
@@ -321,80 +475,251 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
             drawRoundedBar(ctx, x, Math.max(4, peakY), barWidth, 2.5, 1.25);
           }
         } else if (activeMode === 'wave') {
+          ensureLaserPalette();
+
           const midY = height * 0.54;
-          const ampScale = height * 0.42;
+          const x0 = 0;
+          const x1 = width;
+          const spanW = Math.max(2, x1 - x0);
+          const pulses = wavePulsesRef.current;
 
-          let avgEnergy = 0;
+          let bassNow = 0;
+          let midNow = 0;
           if (activeAnalyser && playing) {
-            const energyBins = Math.min(32, freqData.length);
-            for (let i = 0; i < energyBins; i += 1) avgEnergy += freqData[i];
-            avgEnergy = avgEnergy / (Math.max(1, energyBins) * 255);
-          } else {
-            avgEnergy = 0.08;
-          }
+            const bassEnd = Math.min(freqData.length, 12);
+            for (let i = 0; i < bassEnd; i += 1) bassNow += freqData[i];
+            bassNow /= Math.max(1, bassEnd) * 255;
 
-          const layers = [
-            { color: 'rgba(14, 165, 233, 0.22)', fill: 'rgba(14, 165, 233, 0.06)', freq: 2.2, speed: 1.0, scale: 0.75 },
-            { color: 'rgba(2, 132, 199, 0.5)', fill: 'rgba(56, 189, 248, 0.09)', freq: 3.1, speed: 1.45, scale: 0.92 },
-            { color: '#0284c7', fill: 'rgba(14, 165, 233, 0.12)', freq: 1.6, speed: 0.85, scale: 1.0 },
-          ];
+            const midStart = Math.min(freqData.length, 12);
+            const midEnd = Math.min(freqData.length, 38);
+            for (let i = midStart; i < midEnd; i += 1) midNow += freqData[i];
+            midNow /= Math.max(1, midEnd - midStart) * 255;
 
-          for (let layerIdx = 0; layerIdx < layers.length; layerIdx += 1) {
-            const layer = layers[layerIdx];
-            ctx.beginPath();
-            const steps = 64;
-            for (let s = 0; s <= steps; s += 1) {
-              const ratio = s / steps;
-              const x = ratio * width;
-              const envelope = Math.sin(ratio * Math.PI);
-              const timeIdx = Math.min(timeData.length - 1, Math.floor(ratio * (timeData.length * 0.75)));
-              const liveSample = activeAnalyser && playing ? (timeData[timeIdx] - 128) / 128 : 0;
-              const harmonic =
-                Math.sin(ratio * Math.PI * layer.freq + phaseRef.current * layer.speed + layerIdx) *
-                (0.18 + avgEnergy * 0.65);
+            const prevBass = bassAvgRef.current;
+            bassAvgRef.current = prevBass * 0.89 + bassNow * 0.11;
+            const bassDelta = bassNow - prevBass * 1.06;
 
-              const y =
-                midY +
-                (liveSample * 0.65 + harmonic) * ampScale * layer.scale * envelope;
+            const prevMid = midAvgRef.current;
+            midAvgRef.current = prevMid * 0.89 + midNow * 0.11;
+            const midDelta = midNow - prevMid * 1.08;
 
-              if (s === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
+            const spawnPair = (strength: number) => {
+              beatCountRef.current += 1;
+              const idx = beatCountRef.current;
+              const baseCx = 0.2 + ((idx * 0.37) % 0.46);
+              const pairDir = idx % 2 === 0 ? 1 : -1;
+              const shift = baseCx < 0.45 ? 0.105 : -0.105;
+              const drift = 0.14 * pairDir;
+
+              // Cặp bầu sóng trắng bạc & màu chính tách đối xứng lên/xuống giao nhau theo beat
+              pulses.push({
+                channel: 0,
+                cx: baseCx,
+                vx: drift * 0.85,
+                sigma: 0.072,
+                amp: Math.min(1, 0.56 + strength * 0.48),
+                age: 0,
+                life: 0.88,
+              });
+              pulses.push({
+                channel: 1,
+                cx: Math.max(0.14, Math.min(0.86, baseCx + shift)),
+                vx: drift,
+                sigma: 0.086,
+                amp: Math.min(1.15, 0.72 + strength * 0.55),
+                age: 0,
+                life: 0.96,
+              });
+            };
+
+            if (bassDelta > 0.025 && now - lastBeatAtRef.current > 155) {
+              lastBeatAtRef.current = now;
+              const strength = Math.min(1, bassDelta * 5.2 + Math.max(0, bassNow - 0.35) * 0.55);
+              beatPulseRef.current = Math.max(beatPulseRef.current, 0.55 + strength * 0.45);
+              spawnPair(strength);
+            } else if (bassNow > 0.5 && now - lastBeatAtRef.current > 290) {
+              lastBeatAtRef.current = now;
+              const strength = Math.min(0.85, (bassNow - 0.32) * 1.15);
+              beatPulseRef.current = Math.max(beatPulseRef.current, 0.42 + strength * 0.4);
+              spawnPair(strength);
             }
 
-            ctx.strokeStyle = layer.color;
-            ctx.lineWidth = layerIdx === 2 ? 2.4 : 1.5;
+            if (midDelta > 0.032 && now - lastMidBeatAtRef.current > 210 && pulses.length < 7) {
+              lastMidBeatAtRef.current = now;
+              const mIdx = beatCountRef.current + 1;
+              const mCx = mIdx % 2 === 0 ? 0.84 : 0.16;
+              pulses.push({
+                channel: mIdx % 2 === 0 ? 1 : 0,
+                cx: mCx,
+                vx: mCx > 0.5 ? -0.1 : 0.1,
+                sigma: 0.064,
+                amp: Math.min(0.7, 0.34 + midDelta * 4.5),
+                age: 0,
+                life: 0.72,
+              });
+            }
+
+            while (pulses.length > 8) {
+              pulses.shift();
+            }
+          }
+
+          beatPulseRef.current *= Math.pow(0.03, dt);
+          if (!playing && beatPulseRef.current < 0.004) {
+            beatPulseRef.current = 0;
+          }
+
+          const ageStep = playing ? dt : dt * 3.8;
+          for (let p = pulses.length - 1; p >= 0; p -= 1) {
+            const pulse = pulses[p];
+            pulse.age += ageStep;
+            pulse.cx += pulse.vx * dt;
+            if (pulse.age >= pulse.life) {
+              pulses.splice(p, 1);
+            }
+          }
+
+          const beat = playing ? beatPulseRef.current : 0;
+          const segments = 96;
+          const xs: number[] = new Array(segments + 1);
+          const disp0: number[] = new Array(segments + 1);
+          const disp1: number[] = new Array(segments + 1);
+          const maxAmp = Math.min(height * 0.34, 74);
+
+          for (let i = 0; i <= segments; i += 1) {
+            const t = i / segments;
+            xs[i] = x0 + spanW * t;
+            let sum0 = 0;
+            let sum1 = 0;
+
+            for (let p = 0; p < pulses.length; p += 1) {
+              const pulse = pulses[p];
+              const d = (t - pulse.cx) / pulse.sigma;
+              if (Math.abs(d) > 3.2) continue;
+
+              const rise = Math.min(1, pulse.age / 0.085);
+              const fall = Math.pow(Math.max(0, 1 - pulse.age / pulse.life), 1.4);
+              const env = pulse.amp * Math.sin(rise * Math.PI * 0.5) * fall;
+              const gauss = Math.exp(-0.5 * d * d) * env;
+
+              if (pulse.channel === 0) sum0 += gauss;
+              else sum1 += gauss;
+            }
+
+            disp0[i] = maxAmp * Math.tanh(sum0);
+            disp1[i] = maxAmp * Math.tanh(sum1);
+          }
+
+          const traceSymmetricCurve = (disps: number[], sign: 1 | -1) => {
+            ctx.beginPath();
+            ctx.moveTo(xs[0], midY + sign * disps[0]);
+            for (let i = 1; i < xs.length - 1; i += 1) {
+              const xc = (xs[i] + xs[i + 1]) * 0.5;
+              const yc = midY + sign * ((disps[i] + disps[i + 1]) * 0.5);
+              ctx.quadraticCurveTo(xs[i], midY + sign * disps[i], xc, yc);
+            }
+            const last = xs.length - 1;
+            ctx.lineTo(xs[last], midY + sign * disps[last]);
+          };
+
+          const strokeChannelHalo = (disps: number[], outerColor: string, widthPx: number) => {
+            ctx.strokeStyle = outerColor;
+            ctx.lineWidth = widthPx;
+            traceSymmetricCurve(disps, -1);
+            ctx.stroke();
+            traceSymmetricCurve(disps, 1);
+            ctx.stroke();
+          };
+
+          const strokeChannelBeams = (
+            disps: number[],
+            midColor: string,
+            coreColor: string,
+            midWidth: number,
+            coreWidth: number
+          ) => {
+            ctx.strokeStyle = midColor;
+            ctx.lineWidth = midWidth;
+            traceSymmetricCurve(disps, -1);
+            ctx.stroke();
+            traceSymmetricCurve(disps, 1);
             ctx.stroke();
 
-            ctx.lineTo(width, midY);
-            ctx.lineTo(0, midY);
-            ctx.closePath();
-            ctx.fillStyle = layer.fill;
-            ctx.fill();
-          }
-        } else if (activeMode === 'disc') {
-          const cx = width / 2;
-          const cy = height / 2;
-          const baseRadius = Math.min(width, height) * 0.31;
-          const maxSpike = Math.min(width, height) * 0.14;
-          const bars = 56;
+            ctx.strokeStyle = coreColor;
+            ctx.lineWidth = coreWidth;
+            traceSymmetricCurve(disps, -1);
+            ctx.stroke();
+            traceSymmetricCurve(disps, 1);
+            ctx.stroke();
+          };
 
-          ctx.lineWidth = 2.5;
           ctx.lineCap = 'round';
-          for (let i = 0; i < bars; i += 1) {
-            const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
-            const binIdx = Math.min(freqData.length - 1, Math.floor((i / bars) * (freqData.length * 0.6)));
-            const val = activeAnalyser && playing ? freqData[binIdx] / 255 : 0.06 + 0.02 * Math.sin(phaseRef.current + i * 0.3);
-            const len = 6 + val * maxSpike;
+          ctx.lineJoin = 'round';
 
-            const x1 = cx + Math.cos(angle) * (baseRadius + 6);
-            const y1 = cy + Math.sin(angle) * (baseRadius + 6);
-            const x2 = cx + Math.cos(angle) * (baseRadius + 6 + len);
-            const y2 = cy + Math.sin(angle) * (baseRadius + 6 + len);
+          // Lớp quầng sáng laser nền
+          strokeChannelHalo(disp1, cachedLaser1Outer, 9.5 + beat * 4.5);
+          strokeChannelHalo(disp0, cachedLaserSilverOuter, 7.0 + beat * 3.0);
 
-            ctx.strokeStyle = i % 2 === 0 ? '#0284c7' : '#38bdf8';
+          // Cặp sóng đối xứng màu chính (trên & dưới tâm)
+          strokeChannelBeams(disp1, cachedLaser1Mid, cachedLaser1Core, 3.2 + beat * 0.9, 1.35);
+
+          // Cặp sóng đối xứng trắng bạc đan chéo (trên & dưới tâm)
+          strokeChannelBeams(disp0, cachedLaserSilverMid, cachedLaserSilverCore, 2.5 + beat * 0.7, 1.15);
+        } else if (activeMode === 'disc') {
+          ensureLaserPalette();
+
+          const cx = width * 0.5;
+          const cy = height * 0.5;
+          const fallbackRadius = width >= 640 ? 56 : 48;
+          const discRadius = Math.max(
+            32,
+            Math.min(Math.min(width, height) * 0.36, measuredDiscRadius > 0 ? measuredDiscRadius : fallbackRadius)
+          );
+
+          let rawEnergy = 0;
+          if (activeAnalyser && playing) {
+            const energyBins = Math.min(32, freqData.length);
+            for (let i = 0; i < energyBins; i += 1) rawEnergy += freqData[i];
+            rawEnergy /= Math.max(1, energyBins) * 255;
+          } else {
+            rawEnergy = 0.05;
+          }
+          discEnergyRef.current = discEnergyRef.current * 0.82 + rawEnergy * 0.18;
+          const energy = discEnergyRef.current;
+
+          // 3 đường cong tròn đối xứng quay lúc ngược, lúc xuôi mượt quanh đĩa
+          discTimeRef.current += dt * (playing ? 1.0 : 0.25);
+          const dirWave = Math.tanh(Math.sin(discTimeRef.current * 0.85) * 2.6);
+          const angularSpeed = playing ? 1.9 + energy * 2.2 : 0.28;
+          discAngleRef.current += dirWave * angularSpeed * dt;
+
+          // Bán kính hình tròn chuẩn bo sát đĩa xoay, không có sóng gợn
+          const ringRadius = Math.min(
+            Math.min(width, height) * 0.44,
+            discRadius + 10.5
+          );
+          const arcSpan = 1.48; // ~85 độ mỗi cung tròn đối xứng 120 độ
+
+          ctx.lineCap = 'round';
+
+          for (let k = 0; k < 3; k += 1) {
+            const centerAngle = discAngleRef.current + (k * Math.PI * 2) / 3;
+            const startAngle = centerAngle - arcSpan * 0.5;
+            const endAngle = centerAngle + arcSpan * 0.5;
+
             ctx.beginPath();
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(x2, y2);
+            ctx.arc(cx, cy, ringRadius, startAngle, endAngle);
+
+            ctx.strokeStyle = cachedDiscWhiteOuter;
+            ctx.lineWidth = 15 + energy * 3.0;
+            ctx.stroke();
+
+            ctx.strokeStyle = cachedDiscWhiteMid;
+            ctx.lineWidth = 8.5;
+            ctx.stroke();
+
+            ctx.strokeStyle = cachedDiscWhiteCore;
+            ctx.lineWidth = 3.0;
             ctx.stroke();
           }
         }
@@ -1447,7 +1772,7 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
       style={{
         touchAction: editingLyrics ? 'auto' : mode === 'lyrics' ? 'pan-y' : 'none',
       }}
-      className="tnhac-landscape-visualizer-root relative flex-1 w-full h-full min-h-[210px] sm:min-h-[260px] flex items-center justify-center select-none overflow-hidden rounded-2xl"
+      className="tnhac-landscape-visualizer-root relative flex-1 w-full h-full min-h-[145px] sm:min-h-[210px] flex items-center justify-center select-none overflow-hidden rounded-2xl"
     >
       {audioBadge && mode !== 'lyrics' && (
         <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex flex-col items-end gap-1">
@@ -1570,6 +1895,9 @@ export const TTPodVisualizer = memo(function TTPodVisualizer({
         </div>
         {mode === 'bars' && (
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/45 via-slate-900/10 to-transparent" />
+        )}
+        {(mode === 'wave' || mode === 'disc') && (
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/35 via-slate-900/15 to-slate-950/15" />
         )}
         {mode === 'lyrics' && (
           <div className="absolute inset-0 bg-slate-950/75" />

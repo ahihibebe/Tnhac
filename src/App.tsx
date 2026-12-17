@@ -4732,7 +4732,7 @@ export default function App() {
                   transform: playerDragY > 0 ? `translate3d(0, ${playerDragY}px, 0)` : undefined,
                   opacity: playerDragY > 0 ? Math.max(0.62, 1 - playerDragY / 260) : undefined,
                 }}
-                className={`tnhac-landscape-player-section flex-1 min-h-0 rounded-2xl tnhac-glass-3d-panel p-3 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 ${
+                className={`tnhac-landscape-player-section flex-1 min-h-0 rounded-2xl tnhac-glass-3d-panel p-2.5 sm:p-4 flex flex-col justify-between gap-2 sm:gap-2.5 overflow-x-hidden ${
                   isPlayerDragging ? '' : 'transition-[transform,opacity] duration-200 ease-out'
                 }`}
               >
@@ -5117,7 +5117,7 @@ export default function App() {
                 </div>
 
                 {/* Real-time TTPod Spectrum / Waveform / Karaoke Lyrics Stage */}
-                <div className="tnhac-landscape-player-stage flex-1 min-h-[220px] sm:min-h-[280px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
+                <div className="tnhac-landscape-player-stage flex-1 min-h-[145px] sm:min-h-[210px] flex flex-col rounded-2xl tnhac-glass-3d-inner overflow-hidden">
                   <TTPodVisualizer
                     analyser={analyserState}
                     active={activeTab === 'player' && !isAppHidden}
@@ -5148,7 +5148,7 @@ export default function App() {
                 </div>
 
                 {/* Centered Track Info + Single-Row 7 Transport Controls + Bottom Seekbar */}
-                <div className="tnhac-landscape-player-controls space-y-2 sm:space-y-2.5 pt-1.5 border-t border-slate-100">
+                <div className="tnhac-landscape-player-controls shrink-0 min-w-0 w-full space-y-1.5 sm:space-y-2.5 pt-1.5 border-t border-slate-100">
                   {audioError && <p className="text-xs text-red-600 font-medium text-center">{audioError}</p>}
 
                   {/* Track Info Row: Volume on Left + Centered Title/Artist/Size */}
@@ -5325,9 +5325,9 @@ export default function App() {
                   {/* Progress Seekbar above Transport Row */}
                   <div
                     data-no-player-swipe="true"
-                    className="flex items-end gap-2.5 sm:gap-3 pt-0.5"
+                    className="flex items-end gap-1.5 sm:gap-3 pt-0.5 min-w-0 w-full"
                   >
-                    <span className={`text-xs font-mono w-10 sm:w-11 text-right pb-0.5 tabular-nums ${uiTheme.timeText}`}>
+                    <span className={`text-[11px] sm:text-xs font-mono w-9 sm:w-11 shrink-0 text-right pb-0.5 tabular-nums ${uiTheme.timeText}`}>
                       {formatTime(currentTime)}
                     </span>
                     <MarioSeekbar
@@ -5340,13 +5340,13 @@ export default function App() {
                       uiColor={resolvedUiColor}
                       onSeek={handleSeek}
                     />
-                    <span className={`text-xs font-mono w-10 sm:w-11 pb-0.5 tabular-nums ${uiTheme.timeText}`}>
+                    <span className={`text-[11px] sm:text-xs font-mono w-9 sm:w-11 shrink-0 pb-0.5 tabular-nums ${uiTheme.timeText}`}>
                       {formatTime(duration)}
                     </span>
                   </div>
 
                   {/* Centered Single Transport Row */}
-                  <div className="tnhac-landscape-transport-row relative flex items-center justify-center gap-1 sm:gap-2.5 pt-0.5">
+                  <div className="tnhac-landscape-transport-row relative flex items-center justify-center gap-0.5 min-[360px]:gap-1 sm:gap-2.5 pt-0.5 min-w-0 w-full flex-nowrap">
                     <button
                       type="button"
                       onClick={() => {
@@ -5354,7 +5354,7 @@ export default function App() {
                         setShuffle((v) => !v);
                       }}
                       aria-label="Phát ngẫu nhiên"
-                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-[30px] h-[30px] min-[360px]:w-8 min-[360px]:h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                         shuffle ? uiTheme.ctrlActive : uiTheme.ctrlIdle
                       }`}
                     >
@@ -5368,7 +5368,7 @@ export default function App() {
                         cycleRepeatMode();
                       }}
                       aria-label="Chế độ lặp lại"
-                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-[30px] h-[30px] min-[360px]:w-8 min-[360px]:h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${
                         repeatMode !== 'off' ? uiTheme.ctrlActive : uiTheme.ctrlIdle
                       }`}
                       title={
@@ -5395,8 +5395,8 @@ export default function App() {
                       aria-label="Bài trước"
                       className={
                         isCatPawButton
-                          ? 'tnhac-btn-paw-ctrl-press tnhac-landscape-ctrl-btn w-9 h-9 sm:w-11 sm:h-11 shrink-0 aspect-square rounded-full border border-pink-200/95 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-3px_rgba(244,114,182,0.34)] overflow-hidden p-0'
-                          : 'tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100'
+                          ? 'tnhac-btn-paw-ctrl-press tnhac-landscape-ctrl-btn w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 sm:w-11 sm:h-11 shrink-0 aspect-square rounded-full border border-pink-200/95 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-3px_rgba(244,114,182,0.34)] overflow-hidden p-0'
+                          : 'tnhac-btn-press tnhac-landscape-ctrl-btn w-[30px] h-[30px] min-[360px]:w-8 min-[360px]:h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100'
                       }
                     >
                       {isCatPawButton ? (
@@ -5416,8 +5416,8 @@ export default function App() {
                       disabled={!currentTrack}
                       className={
                         isCatPawButton
-                          ? 'tnhac-btn-paw-press tnhac-landscape-play-btn w-12 h-12 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full border border-pink-300/90 bg-rose-50 disabled:opacity-50 flex items-center justify-center shadow-[0_4px_14px_-3px_rgba(244,114,182,0.42)] mx-0.5 sm:mx-1 overflow-hidden p-0'
-                          : `tnhac-btn-play-press tnhac-landscape-play-btn w-11 h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full ${uiTheme.solidBtn} text-white disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1`
+                          ? 'tnhac-btn-paw-press tnhac-landscape-play-btn w-11 h-11 min-[360px]:w-12 min-[360px]:h-12 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full border border-pink-300/90 bg-rose-50 disabled:opacity-50 flex items-center justify-center shadow-[0_4px_14px_-3px_rgba(244,114,182,0.42)] mx-0.5 sm:mx-1 overflow-hidden p-0'
+                          : `tnhac-btn-play-press tnhac-landscape-play-btn w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 sm:w-14 sm:h-14 shrink-0 aspect-square rounded-full ${uiTheme.solidBtn} text-white disabled:opacity-50 flex items-center justify-center shadow-sm mx-0.5 sm:mx-1`
                       }
                     >
                       {isCatPawButton ? (
@@ -5438,8 +5438,8 @@ export default function App() {
                       aria-label="Bài tiếp theo"
                       className={
                         isCatPawButton
-                          ? 'tnhac-btn-paw-ctrl-press tnhac-landscape-ctrl-btn w-9 h-9 sm:w-11 sm:h-11 shrink-0 aspect-square rounded-full border border-pink-200/95 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-3px_rgba(244,114,182,0.34)] overflow-hidden p-0'
-                          : 'tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100'
+                          ? 'tnhac-btn-paw-ctrl-press tnhac-landscape-ctrl-btn w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 sm:w-11 sm:h-11 shrink-0 aspect-square rounded-full border border-pink-200/95 bg-rose-50 flex items-center justify-center shadow-[0_3px_10px_-3px_rgba(244,114,182,0.34)] overflow-hidden p-0'
+                          : 'tnhac-btn-press tnhac-landscape-ctrl-btn w-[30px] h-[30px] min-[360px]:w-8 min-[360px]:h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100'
                       }
                     >
                       {isCatPawButton ? (
@@ -5464,7 +5464,7 @@ export default function App() {
                           ? 'Bỏ yêu thích'
                           : 'Thêm vào yêu thích'
                       }
-                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center disabled:opacity-40 ${
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-[30px] h-[30px] min-[360px]:w-8 min-[360px]:h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center disabled:opacity-40 ${
                         currentTrack && favorites.includes(currentTrack.id)
                           ? 'text-rose-600 bg-rose-50 shadow-2xs'
                           : uiTheme.favIdle
@@ -5488,7 +5488,7 @@ export default function App() {
                       }}
                       aria-label="Danh sách đang phát"
                       title="Mở bài đang phát trong Danh sách"
-                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${uiTheme.ctrlIdle}`}
+                      className={`tnhac-btn-press tnhac-landscape-ctrl-btn w-[30px] h-[30px] min-[360px]:w-8 min-[360px]:h-8 sm:w-10 sm:h-10 shrink-0 rounded-xl flex items-center justify-center ${uiTheme.ctrlIdle}`}
                     >
                       <ListMusic className="w-4 h-4" />
                     </button>
