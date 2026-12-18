@@ -67,6 +67,8 @@ import {
   setUiSoundsEnabled,
   triggerUiHaptic,
 } from '../utils/uiSounds';
+import { isCapacitorNative } from '../utils/api';
+import { openNativeExternalUrl } from '../utils/offlineScanner';
 
 interface AppearanceDrawerProps {
   open: boolean;
@@ -119,10 +121,19 @@ const VISUALIZER_BAR_COLOR_PRESETS = [
   { id: '#ffffff', label: 'Trắng sáng' },
 ];
 
-const INFO_FACEBOOK_URL = 'http://facebook.com/truongalone';
+const INFO_FACEBOOK_URL = 'https://www.facebook.com/truongalone';
 const INFO_MESSENGER_URL = 'https://m.me/truongalone';
 const INFO_BANK_NAME = 'MB Bank';
 const INFO_BANK_ACCOUNT = '220011026789';
+
+function handleOpenExternalInfoLink(
+  e: ReactMouseEvent<HTMLAnchorElement>,
+  url: string
+) {
+  if (!isCapacitorNative()) return;
+  e.preventDefault();
+  void openNativeExternalUrl(url);
+}
 
 async function copyInfoText(text: string): Promise<boolean> {
   try {
@@ -1834,6 +1845,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                     href={INFO_FACEBOOK_URL}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleOpenExternalInfoLink(e, INFO_FACEBOOK_URL)}
                     className="min-w-0 flex items-center gap-2 text-xs font-semibold text-sky-700 hover:underline truncate"
                   >
                     <UserRound className="w-3.5 h-3.5 shrink-0" />
@@ -1871,6 +1883,7 @@ export const AppearanceDrawer = memo(function AppearanceDrawer({
                     href={INFO_MESSENGER_URL}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleOpenExternalInfoLink(e, INFO_MESSENGER_URL)}
                     className="min-w-0 flex items-center gap-2 text-xs font-semibold text-sky-700 hover:underline truncate"
                   >
                     <MessageCircle className="w-3.5 h-3.5 shrink-0" />

@@ -1101,6 +1101,39 @@ public class OfflineMusicPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String raw = call.getString("url", "");
+        String trimmed = raw != null ? raw.trim() : "";
+        boolean opened = false;
+        String finalUrl = trimmed;
+        if (!trimmed.isEmpty()) {
+            if (!trimmed.matches("(?i)^https?://.*")) {
+                finalUrl = "https://" + trimmed.replaceFirst("^/+", "");
+            } else if (trimmed.regionMatches(true, 0, "http://", 0, 7)) {
+                finalUrl = "https://" + trimmed.substring(7);
+            }
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(finalUrl));
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                Activity act = getActivity();
+                Context ctx = getAppCtx();
+                if (act != null && !act.isFinishing()) {
+                    act.startActivity(intent);
+                    opened = true;
+                } else if (ctx != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                    opened = true;
+                }
+            } catch (Exception ignored) {}
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", opened);
+        ret.put("url", finalUrl);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void updateWidgetLyrics(PluginCall call) {
         try {
             Context ctx = appContext != null ? appContext : getContext().getApplicationContext();

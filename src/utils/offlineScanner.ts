@@ -241,6 +241,9 @@ interface NativeOfflineMusicPlugin {
     pattern: number[];
     amplitude?: number;
   }): Promise<{ ok: boolean }>;
+  openExternalUrl?(opts: {
+    url: string;
+  }): Promise<{ ok: boolean; url?: string }>;
 }
 
 interface PersistedOfflineRecord {
@@ -2145,5 +2148,26 @@ export function triggerNativeVibration(
   if (normalized.length === 0) return false;
   void plugin.vibratePattern({ pattern: normalized, amplitude }).catch(() => {});
   return true;
+}
+
+export function normalizeHttpsUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  if (/^http:\/\//i.test(trimmed)) return `https://${trimmed.slice(7)}`;
+  return `https://${trimmed.replace(/^\/+/, '')}`;
+}
+
+export async function openNativeExternalUrl(rawUrl: string): Promise<boolean> {
+  const safeUrl = normalizeHttpsUrl(rawUrl);
+  if (!safeUrl) return false;
+  const plugin = getNativeOfflinePlugin();
+  if (!plugin?.openExternalUrl) return false;
+  try {
+    const res = await plugin.openExternalUrl({ url: safeUrl });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
 }
 
