@@ -847,6 +847,7 @@ export default function App() {
   const directBlobCacheRef = useRef<Map<string, string>>(new Map());
   const widgetCoverDataCacheRef = useRef<Map<string, string>>(new Map());
   const rehydratedAudioUrlRef = useRef<{ trackId: string; url: string } | null>(null);
+  const preResolvedNextRef = useRef<{ trackId: string; url: string } | null>(null);
   const pausedResumeSeekRef = useRef<{ trackId: string; timeSec: number } | null>(null);
   const diagnoseInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const suppressingSyncBroadcastRef = useRef(false);
@@ -854,6 +855,8 @@ export default function App() {
   useCorsFallbackRef.current = useCorsFallback;
   const plainFallbackReasonRef = useRef<'none' | 'background' | 'cors'>('none');
   const backgroundRestoreInFlightRef = useRef(false);
+  const backgroundHandoffInFlightRef = useRef(false);
+  const [nativeMediaSyncSeq, setNativeMediaSyncSeq] = useState(0);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const volumeRef = useRef(volume);
@@ -1072,6 +1075,10 @@ export default function App() {
       if (rehydratedAudioUrlRef.current?.url.startsWith('blob:')) {
         URL.revokeObjectURL(rehydratedAudioUrlRef.current.url);
         rehydratedAudioUrlRef.current = null;
+      }
+      if (preResolvedNextRef.current?.url.startsWith('blob:')) {
+        URL.revokeObjectURL(preResolvedNextRef.current.url);
+        preResolvedNextRef.current = null;
       }
       directCache.forEach((url) => {
         if (url.startsWith('blob:')) URL.revokeObjectURL(url);
@@ -2368,7 +2375,17 @@ export default function App() {
         return;
       }
 
-      const streamUrl = await resolvePlayableStreamUrl(track);
+      let streamUrl = getTrackAudioUrl(track);
+      if (!streamUrl && preResolvedNextRef.current?.trackId === track.id) {
+        streamUrl = preResolvedNextRef.current.url;
+        preResolvedNextRef.current = null;
+        if (streamUrl.startsWith('blob:')) {
+          registerRehydratedAudioUrl(track.id, streamUrl);
+        }
+      }
+      if (!streamUrl) {
+        streamUrl = await resolvePlayableStreamUrl(track);
+      }
       if (playAttemptIdRef.current !== attemptId) return;
       if (!streamUrl) {
         setIsPlaying(false);
@@ -2379,9 +2396,8 @@ export default function App() {
       const playDirectlyOnPlain = async (reason: 'background' | 'cors' = 'background') => {
         const plainEl = plainAudioRef.current;
         if (!plainEl) return;
-        if (audioRef.current) {
-          releaseAudioElement(audioRef.current);
-        }
+        const prevPrimaryEl =
+          audioRef.current && audioRef.current !== plainEl ? audioRef.current : null;
         plainFallbackReasonRef.current = reason;
         setUseCorsFallback(true);
         useCorsFallbackRef.current = true;
@@ -2394,8 +2410,26 @@ export default function App() {
         } else {
           plainEl.currentTime = 0;
         }
+        const tryPlayPlain = async (allowRetry: boolean): Promise<void> => {
+          try {
+            await plainEl.play();
+          } catch (err) {
+            if (playAttemptIdRef.current !== attemptId) return;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            if (allowRetry) {
+              await new Promise<void>((r) => window.setTimeout(r, 140));
+              if (playAttemptIdRef.current !== attemptId) return;
+              plainEl.load();
+              return tryPlayPlain(false);
+            }
+            throw err;
+          }
+        };
         try {
-          await plainEl.play();
+          await tryPlayPlain(true);
+          if (prevPrimaryEl) {
+            releaseAudioElement(prevPrimaryEl);
+          }
           if (playAttemptIdRef.current !== attemptId) return;
           markPlayed();
           setIsPlaying(true);
@@ -2407,6 +2441,9 @@ export default function App() {
             });
           }
         } catch (err) {
+          if (prevPrimaryEl) {
+            releaseAudioElement(prevPrimaryEl);
+          }
           if (playAttemptIdRef.current !== attemptId) return;
           if (err instanceof DOMException && err.name === 'AbortError') return;
           diagnoseFailureRef.current(plainEl, true, track);
@@ -2414,7 +2451,7 @@ export default function App() {
       };
 
       // If screen is off on Android or already using native plain <audio> while hidden, route cleanly via plain <audio>
-      // to avoid WebAudio AudioContext underrun pops ("bụp") during background playback
+      // to avoid WebAudio AudioContext underrun pops ("bụp") or background suspension during next-track transitions
       if (isHidden && (useCorsFallbackRef.current || isCapacitorNative()) && plainAudioRef.current) {
         await playDirectlyOnPlain(
           plainFallbackReasonRef.current === 'cors' ? 'cors' : 'background'
@@ -2471,7 +2508,6 @@ export default function App() {
           audioCtxRef.current.state === 'suspended' &&
           plainAudioRef.current
         ) {
-          releaseAudioElement(audioEl);
           await playDirectlyOnPlain();
           return;
         }
@@ -2487,15 +2523,21 @@ export default function App() {
       } catch (err) {
         if (playAttemptIdRef.current !== attemptId) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (typeof document !== 'undefined' && document.hidden && plainAudioRef.current) {
+          await playDirectlyOnPlain('background');
+          return;
+        }
         diagnoseFailureRef.current(audioEl, false, track);
       }
     },
     [
       chromecast,
       ensureAudioGraph,
+      getTrackAudioUrl,
       muted,
       needsAudioGraph,
       recordTrackPlay,
+      registerRehydratedAudioUrl,
       releaseAudioElement,
       resolvePlayableStreamUrl,
       sync,
@@ -2506,6 +2548,7 @@ export default function App() {
   useEffect(() => {
     const activeEl = getActiveAudioEl();
     if (!activeEl || !currentTrack) return;
+    if (isPlayingRef.current) return;
     if (activeEl.dataset.trackId === currentTrack.id && activeEl.src) return;
     const streamUrl = getTrackAudioUrl(currentTrack);
     if (streamUrl) {
@@ -2786,6 +2829,7 @@ export default function App() {
       }
       audioEl.currentTime = timeSec;
       pushCurrentTime(timeSec, true);
+      setNativeMediaSyncSeq((s) => s + 1);
       if (
         typeof navigator !== 'undefined' &&
         'mediaSession' in navigator &&
@@ -2851,6 +2895,48 @@ export default function App() {
     if (playbackQueue.length <= 1) return null;
     return playbackQueue[(currentQueueIndex + 1) % playbackQueue.length] || null;
   }, [playbackQueue, currentQueueIndex]);
+
+  useEffect(() => {
+    if (!nextTrack || !isPlaying) return;
+    const direct = getTrackAudioUrl(nextTrack);
+    if (direct) {
+      const prev = preResolvedNextRef.current;
+      if (
+        prev &&
+        prev.url !== direct &&
+        prev.url.startsWith('blob:') &&
+        rehydratedAudioUrlRef.current?.url !== prev.url
+      ) {
+        URL.revokeObjectURL(prev.url);
+      }
+      preResolvedNextRef.current = { trackId: nextTrack.id, url: direct };
+      return;
+    }
+    if (preResolvedNextRef.current?.trackId === nextTrack.id && preResolvedNextRef.current.url) {
+      return;
+    }
+    if (nextTrack.source !== 'offline') return;
+    let cancelled = false;
+    void getOfflineTrackBlob(nextTrack)
+      .then((blob) => {
+        if (cancelled || !blob) return;
+        const url = URL.createObjectURL(blob);
+        const prev = preResolvedNextRef.current;
+        if (
+          prev &&
+          prev.url !== url &&
+          prev.url.startsWith('blob:') &&
+          rehydratedAudioUrlRef.current?.url !== prev.url
+        ) {
+          URL.revokeObjectURL(prev.url);
+        }
+        preResolvedNextRef.current = { trackId: nextTrack.id, url };
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [getTrackAudioUrl, isPlaying, nextTrack]);
 
   const handleSwipePrev = useCallback(() => {
     if (playbackQueue.length === 0) return;
@@ -3099,9 +3185,14 @@ export default function App() {
     if (repeatMode === 'one' && activeEl) {
       endedHandledAttemptRef.current = -1;
       activeEl.currentTime = 0;
-      activeEl.play().catch(() => {
-        if (currentTrack) playTrack(currentTrack);
-      });
+      activeEl
+        .play()
+        .then(() => {
+          setNativeMediaSyncSeq((s) => s + 1);
+        })
+        .catch(() => {
+          if (currentTrack) playTrack(currentTrack);
+        });
       return;
     }
     if (repeatMode === 'off') {
@@ -3224,6 +3315,80 @@ export default function App() {
       backgroundRestoreInFlightRef.current = false;
     }
   }, [ensureAudioGraph, releaseAudioElement, resolvePlayableStreamUrl, seekElementSafely]);
+
+  const handoffToBackgroundPlain = useCallback(async () => {
+    if (useCorsFallbackRef.current) return;
+    if (backgroundHandoffInFlightRef.current) return;
+    const audioEl = audioRef.current;
+    const plainEl = plainAudioRef.current;
+    if (!audioEl || !plainEl || !isPlayingRef.current) return;
+
+    const track = currentTrackRef.current;
+    const trackId = audioEl.dataset.trackId || track?.id || '';
+    const streamUrl =
+      audioEl.currentSrc ||
+      audioEl.src ||
+      (track ? await resolvePlayableStreamUrl(track) : '');
+    if (!streamUrl || !isPlayingRef.current || useCorsFallbackRef.current) return;
+
+    backgroundHandoffInFlightRef.current = true;
+    try {
+      const pos = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+      plainFallbackReasonRef.current = 'background';
+      useCorsFallbackRef.current = true;
+      setUseCorsFallback(true);
+      plainEl.preload = 'auto';
+      plainEl.volume = isCapacitorNative() ? 1 : volumeRef.current;
+      plainEl.muted = mutedRef.current;
+      plainEl.dataset.trackId = trackId;
+      if (plainEl.src !== streamUrl && !plainEl.src.endsWith(streamUrl)) {
+        plainEl.src = streamUrl;
+      }
+      if (pos > 0) {
+        seekElementSafely(plainEl, pos);
+      }
+      await plainEl.play();
+      releaseAudioElement(audioEl);
+    } catch {
+      plainFallbackReasonRef.current = 'none';
+      useCorsFallbackRef.current = false;
+      setUseCorsFallback(false);
+    } finally {
+      backgroundHandoffInFlightRef.current = false;
+    }
+  }, [releaseAudioElement, resolvePlayableStreamUrl, seekElementSafely]);
+  const handoffToBackgroundPlainRef = useRef(handoffToBackgroundPlain);
+  handoffToBackgroundPlainRef.current = handoffToBackgroundPlain;
+
+  // Watchdog to ensure ended tracks advance & suspended AudioContext hands off cleanly in background
+  useEffect(() => {
+    if (!isPlaying || chromecast.activeDevice) return;
+    const timer = window.setInterval(() => {
+      if (!isPlayingRef.current) return;
+      const activeEl = getActiveAudioEl();
+      if (!activeEl) return;
+      const dur = Number.isFinite(activeEl.duration) ? activeEl.duration : 0;
+      const cur = Number.isFinite(activeEl.currentTime) ? activeEl.currentTime : 0;
+      if (
+        activeEl.ended ||
+        (dur > 1 && cur >= dur - 0.22 && (activeEl.paused || (typeof document !== 'undefined' && document.hidden)))
+      ) {
+        handleTrackEndedRef.current();
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        document.hidden &&
+        isCapacitorNative() &&
+        !useCorsFallbackRef.current &&
+        audioCtxRef.current &&
+        audioCtxRef.current.state === 'suspended'
+      ) {
+        void handoffToBackgroundPlainRef.current();
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [chromecast.activeDevice, getActiveAudioEl, isPlaying]);
 
   // Trim image caches, release idle decoders & suspend WebAudio on background; recover when visible
   useEffect(() => {
@@ -3491,6 +3656,7 @@ export default function App() {
     currentTrack,
     getActiveAudioEl,
     isPlaying,
+    nativeMediaSyncSeq,
     sync.connected,
     sync.role,
     widgetCoverSeq,
@@ -3694,6 +3860,31 @@ export default function App() {
         runWidgetActionNowOrQueue('prev');
       } else if (action === 'seek' && typeof seekSec === 'number') {
         handleSeekRef.current(seekSec);
+      } else if (action === 'trackEndWatchdog') {
+        if (!chromecast.activeDevice && isPlayingRef.current) {
+          const activeEl = getActiveAudioEl();
+          if (activeEl) {
+            const dur = Number.isFinite(activeEl.duration) ? activeEl.duration : 0;
+            const cur = Number.isFinite(activeEl.currentTime) ? activeEl.currentTime : 0;
+            if (activeEl.ended || (dur > 1 && cur >= dur - 0.5)) {
+              handleTrackEndedRef.current();
+            } else if (
+              typeof document !== 'undefined' &&
+              document.hidden &&
+              isCapacitorNative() &&
+              !useCorsFallbackRef.current &&
+              audioCtxRef.current?.state === 'suspended'
+            ) {
+              void handoffToBackgroundPlainRef.current();
+            } else if (activeEl.paused) {
+              activeEl.play().catch(() => {
+                if (typeof document !== 'undefined' && document.hidden && isCapacitorNative()) {
+                  void handoffToBackgroundPlainRef.current();
+                }
+              });
+            }
+          }
+        }
       } else if (action === 'exit') {
         releaseAudioElement(audioRef.current);
         releaseAudioElement(plainAudioRef.current);
