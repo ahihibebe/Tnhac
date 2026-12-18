@@ -10,9 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -44,6 +43,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.tnhac.player.R
+import com.tnhac.player.model.LyricLine
 import com.tnhac.player.model.Track
 import com.tnhac.player.model.VisualizerMode
 import com.tnhac.player.player.VisualizerFrame
@@ -58,13 +58,24 @@ fun VisualizerStage(
     track: Track?,
     mode: VisualizerMode,
     barColorHex: Long,
+    barOpacity: Float,
+    defaultCoverUri: String,
+    defaultCoverOpacity: Float,
     isPlaying: Boolean,
     visualizerFrame: VisualizerFrame,
+    lyrics: List<LyricLine>,
+    rawLyrics: String,
+    activeLyricIndex: Int,
+    openLyricsEditorSeq: Int,
+    onSeekToSec: (Double) -> Unit,
+    onSaveLyrics: (String) -> Unit,
+    onDeleteLyrics: () -> Unit,
     onSwipeNext: () -> Unit,
     onSwipePrev: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accentColor = Color(barColorHex)
+    val clampedBarAlpha = barOpacity.coerceIn(0.10f, 1.0f)
     var dragAccum by remember { mutableFloatStateOf(0f) }
     var animClock by remember { mutableFloatStateOf(0f) }
     var discAngle by remember { mutableFloatStateOf(0f) }
@@ -80,8 +91,8 @@ fun VisualizerStage(
                 if (lastNs != 0L) {
                     val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     animClock += dt
-                    discAngle = (discAngle + dt * 38f) % 360f
-                    beatPulse = max(0f, beatPulse - dt * 2.6f)
+                    discAngle = (discAngle + dt * 36f) % 360f
+                    beatPulse = max(0f, beatPulse - dt * 2.5f)
                 }
                 lastNs = frameNs
             }
@@ -92,7 +103,7 @@ fun VisualizerStage(
         if (visualizerFrame.isLiveFft) {
             visualizerFrame.bands
         } else if (!isPlaying) {
-            List(28) { 0.04f }
+            List(28) { 0.05f }
         } else {
             List(28) { idx ->
                 val phase = animClock * (3.2f + (idx % 5) * 0.6f) + idx * 0.42f
@@ -124,28 +135,28 @@ fun VisualizerStage(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
-        label = "ring1"
+        label = "ring1",
     )
     val ring2Rot by arcTransition.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(tween(6500, easing = LinearEasing)),
-        label = "ring2"
+        label = "ring2",
     )
     val ring3Rot by arcTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(12000, easing = LinearEasing)),
-        label = "ring3"
+        label = "ring3",
     )
+
+    val effectiveCoverUri = track?.coverUri?.takeIf { it.isNotBlank() } ?: defaultCoverUri.takeIf { it.isNotBlank() }
 
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(28.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF0F172A))
-            .pointerInput(track?.id) {
+            .pointerInput(track?.id, mode) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccum = 0f },
                     onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
@@ -153,28 +164,35 @@ fun VisualizerStage(
                         if (dragAccum < -95f) onSwipeNext()
                         else if (dragAccum > 95f) onSwipePrev()
                         dragAccum = 0f
-                    }
+                    },
+                    onDragCancel = { dragAccum = 0f },
                 )
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Cover backdrop (darkened heavily in visualizer modes for legibility)
+        // Cover backdrop (uses custom default cover & opacity when track has no embedded cover)
         TrackCoverImage(
-            coverUri = track?.coverUri,
+            coverUri = effectiveCoverUri,
             contentDescription = track?.title ?: "Ảnh bìa",
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (track?.coverUri.isNullOrBlank()) defaultCoverOpacity.coerceIn(0f, 1f) else 1f),
         )
 
+        // Heavy cover darkening in BARS, WAVE, DISC, LYRICS so foreground visuals pop clearly
         if (mode != VisualizerMode.COVER) {
+            val topAlpha = if (mode == VisualizerMode.LYRICS) 0.72f else 0.58f
+            val midAlpha = if (mode == VisualizerMode.LYRICS) 0.68f else 0.54f
+            val botAlpha = if (mode == VisualizerMode.LYRICS) 0.84f else 0.78f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.62f),
-                                Color.Black.copy(alpha = 0.56f),
-                                Color.Black.copy(alpha = 0.78f),
+                                Color.Black.copy(alpha = topAlpha),
+                                Color.Black.copy(alpha = midAlpha),
+                                Color.Black.copy(alpha = botAlpha),
                             )
                         )
                     )
@@ -189,15 +207,16 @@ fun VisualizerStage(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 26.dp)
+                        .padding(horizontal = 16.dp, vertical = 18.dp)
                 ) {
                     val count = effectiveBands.size
                     val totalW = size.width
                     val h = size.height
                     val step = totalW / count
                     val barW = (step * 0.62f).coerceAtLeast(3.dp.toPx())
-                    val baselineY = h * 0.92f
-                    val maxBarH = h * 0.74f
+                    val baselineY = h * 0.84f
+                    val maxBarH = h * 0.68f
+                    val maxReflectH = h * 0.14f
 
                     for (i in 0 until count) {
                         val v = effectiveBands[i].coerceIn(0.03f, 1f)
@@ -213,9 +232,9 @@ fun VisualizerStage(
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.95f),
-                                    accentColor.copy(alpha = 0.92f),
-                                    accentColor.copy(alpha = 0.45f),
+                                    Color.White.copy(alpha = (0.95f * clampedBarAlpha).coerceAtMost(1f)),
+                                    accentColor.copy(alpha = (0.92f * clampedBarAlpha).coerceAtMost(1f)),
+                                    accentColor.copy(alpha = (0.45f * clampedBarAlpha).coerceAtMost(1f)),
                                 ),
                                 startY = top,
                                 endY = baselineY,
@@ -225,11 +244,28 @@ fun VisualizerStage(
                             cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                         )
 
-                        val capY = (baselineY - peakHeights[i] * maxBarH - 4.dp.toPx()).coerceAtLeast(0f)
+                        // Floor reflection underneath baseline
+                        val reflH = (barH * 0.22f).coerceAtMost(maxReflectH)
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.95f),
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    accentColor.copy(alpha = 0.26f * clampedBarAlpha),
+                                    Color.Transparent,
+                                ),
+                                startY = baselineY + 2.dp.toPx(),
+                                endY = baselineY + 2.dp.toPx() + reflH,
+                            ),
+                            topLeft = Offset(left, baselineY + 2.dp.toPx()),
+                            size = Size(barW, reflH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+
+                        // Crisp floating peak cap
+                        val capY = (baselineY - peakHeights[i] * maxBarH - 5.dp.toPx()).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.94f),
                             topLeft = Offset(left, capY),
-                            size = Size(barW, 3.dp.toPx()),
+                            size = Size(barW, 2.8.dp.toPx()),
                             cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                         )
                     }
@@ -245,10 +281,10 @@ fun VisualizerStage(
                     val w = size.width
                     val h = size.height
                     val midY = h * 0.5f
-                    val amp = ((0.18f + beatPulse * 0.82f) * (h * 0.25f)).coerceAtMost(h * 0.34f)
+                    val amp = ((0.18f + beatPulse * 0.82f) * (h * 0.26f)).coerceAtMost(h * 0.34f)
                     val segments = 96
 
-                    // Horizontal laser baseline
+                    // Horizontal laser centerline
                     drawLine(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
@@ -295,12 +331,12 @@ fun VisualizerStage(
 
                         drawPath(
                             path = upperAccent,
-                            color = accentColor.copy(alpha = 0.42f),
+                            color = accentColor.copy(alpha = 0.44f),
                             style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawPath(
                             path = lowerAccent,
-                            color = accentColor.copy(alpha = 0.42f),
+                            color = accentColor.copy(alpha = 0.44f),
                             style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawPath(
@@ -315,12 +351,12 @@ fun VisualizerStage(
                         )
                         drawPath(
                             path = upperSilver,
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = Color.White.copy(alpha = 0.92f),
                             style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawPath(
                             path = lowerSilver,
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = Color.White.copy(alpha = 0.92f),
                             style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
@@ -328,14 +364,14 @@ fun VisualizerStage(
             }
 
             VisualizerMode.DISC -> {
-                // 3 symmetrical white rotating arcs around spinning center disc
+                // 3 rotating white halo arcs around the spinning center vinyl disc
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val baseR = size.minDimension * 0.31f
+                    val baseR = size.minDimension * 0.28f
                     val rings = listOf(
-                        Triple(baseR * 1.15f, ring1Rot, 6.dp.toPx()),
-                        Triple(baseR * 1.32f, ring2Rot, 5.dp.toPx()),
-                        Triple(baseR * 1.48f, ring3Rot, 4.dp.toPx()),
+                        Triple(baseR * 1.15f, ring1Rot, 5.5.dp.toPx()),
+                        Triple(baseR * 1.32f, ring2Rot, 4.5.dp.toPx()),
+                        Triple(baseR * 1.48f, ring3Rot, 3.6.dp.toPx()),
                     )
                     rings.forEachIndexed { idx, (radius, rot, strokeW) ->
                         val topLeft = Offset(center.x - radius, center.y - radius)
@@ -344,7 +380,7 @@ fun VisualizerStage(
                         for (seg in 0 until 2) {
                             val angle = startA + seg * 180f
                             drawArc(
-                                color = Color.White.copy(alpha = 0.24f),
+                                color = Color.White.copy(alpha = 0.22f),
                                 startAngle = angle,
                                 sweepAngle = 116f,
                                 useCenter = false,
@@ -353,7 +389,7 @@ fun VisualizerStage(
                                 style = Stroke(width = strokeW * 2.1f, cap = StrokeCap.Round),
                             )
                             drawArc(
-                                color = Color.White.copy(alpha = 0.95f),
+                                color = Color.White.copy(alpha = 0.94f),
                                 startAngle = angle,
                                 sweepAngle = 116f,
                                 useCenter = false,
@@ -370,12 +406,12 @@ fun VisualizerStage(
                     shadowElevation = 10.dp,
                     color = Color(0xFF1E293B),
                     modifier = Modifier
-                        .size(156.dp)
-                        .graphicsLayer { rotationZ = discAngle }
+                        .size(144.dp)
+                        .graphicsLayer { rotationZ = discAngle },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         TrackCoverImage(
-                            coverUri = track?.coverUri,
+                            coverUri = effectiveCoverUri,
                             contentDescription = track?.title ?: "Đĩa nhạc",
                             modifier = Modifier
                                 .fillMaxSize()
@@ -384,12 +420,24 @@ fun VisualizerStage(
                         )
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(22.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.92f))
                         )
                     }
                 }
+            }
+
+            VisualizerMode.LYRICS -> {
+                InlineStageLyricsOverlay(
+                    lyrics = lyrics,
+                    rawLyrics = rawLyrics,
+                    activeIndex = activeLyricIndex,
+                    openEditorSeq = openLyricsEditorSeq,
+                    onSeekToSec = onSeekToSec,
+                    onSaveLyrics = onSaveLyrics,
+                    onDeleteLyrics = onDeleteLyrics,
+                )
             }
         }
     }
@@ -400,22 +448,26 @@ fun TrackCoverImage(
     coverUri: String?,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    defaultCoverUri: String? = null,
+    defaultCoverOpacity: Float = 1f,
 ) {
-    if (!coverUri.isNullOrBlank()) {
+    val resolvedUri = coverUri?.takeIf { it.isNotBlank() } ?: defaultCoverUri?.takeIf { it.isNotBlank() }
+    val imageAlpha = if (coverUri.isNullOrBlank()) defaultCoverOpacity.coerceIn(0f, 1f) else 1f
+    if (resolvedUri != null) {
         AsyncImage(
-            model = coverUri,
+            model = resolvedUri,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             error = painterResource(id = R.drawable.widget_knitted_default_icon),
             placeholder = painterResource(id = R.drawable.widget_knitted_default_icon),
-            modifier = modifier,
+            modifier = modifier.alpha(imageAlpha),
         )
     } else {
         Image(
             painter = painterResource(id = R.drawable.widget_knitted_default_icon),
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
-            modifier = modifier,
+            modifier = modifier.alpha(imageAlpha),
         )
     }
 }

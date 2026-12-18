@@ -1,58 +1,338 @@
 package com.tnhac.player.ui.theme
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tnhac.player.model.AppearanceSettings
+import com.tnhac.player.model.PlayButtonStyle
+import com.tnhac.player.model.UiThemeColor
 
 data class ColorPreset(val hex: Long, val label: String)
 
-val ACCENT_COLOR_PRESETS = listOf(
+val VISUALIZER_COLOR_PRESETS = listOf(
     ColorPreset(0xFF0EA5E9L, "Xanh trời"),
     ColorPreset(0xFF6366F1L, "Xanh chàm"),
     ColorPreset(0xFF10B981L, "Ngọc lục"),
     ColorPreset(0xFFF43F5EL, "Hồng đỏ"),
     ColorPreset(0xFFF59E0BL, "Vàng hổ phách"),
     ColorPreset(0xFFA855F7L, "Tím neon"),
+    ColorPreset(0xFFFFFFFFL, "Trắng sáng"),
 )
 
-val VISUALIZER_COLOR_PRESETS = ACCENT_COLOR_PRESETS + ColorPreset(0xFFFFFFFFL, "Trắng sáng")
+@Immutable
+data class TnhacUiPalette(
+    val colorId: UiThemeColor,
+    val label: String,
+    val accent: Color,
+    val accentStrong: Color,
+    val accentSoftBg: Color,
+    val accentBorder: Color,
+    val heading: Color,
+    val subtitle: Color,
+    val muted: Color,
+    val shellGradientTop: Color,
+    val shellGradientBottom: Color,
+    val activeRowBg: Color,
+    val chipActiveBg: Color,
+    val chipActiveBorder: Color,
+    val indicatorColor: Color,
+    val seekbarTrack: Color,
+    val seekbarFillStart: Color,
+    val seekbarFillEnd: Color,
+    val karaokeHighlight: Color,
+    val folderSelectedBorder: Color,
+)
+
+private val PINK_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.PINK,
+    label = "Hồng phấn",
+    accent = Color(0xFFDB2777),
+    accentStrong = Color(0xFFBE185D),
+    accentSoftBg = Color(0xFFFDF2F8),
+    accentBorder = Color(0xFFF9A8D4),
+    heading = Color(0xFF9D174D),
+    subtitle = Color(0xFFBE185D),
+    muted = Color(0xBD9D174D),
+    shellGradientTop = Color(0xFFFFF1F2),
+    shellGradientBottom = Color(0xFFFCE7F3),
+    activeRowBg = Color(0x8CFCE7F3),
+    chipActiveBg = Color(0xF2FDF2F8),
+    chipActiveBorder = Color(0xFFF472B6),
+    indicatorColor = Color(0xFFE63E88),
+    seekbarTrack = Color(0xE6FCE7F3),
+    seekbarFillStart = Color(0xFFF472B6),
+    seekbarFillEnd = Color(0xFFF43F5E),
+    karaokeHighlight = Color(0xFFF9A8D4),
+    folderSelectedBorder = Color(0xFFEC4899),
+)
+
+private val SKY_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.SKY,
+    label = "Xanh dương",
+    accent = Color(0xFF0284C7),
+    accentStrong = Color(0xFF0369A1),
+    accentSoftBg = Color(0xFFF0F9FF),
+    accentBorder = Color(0xFF7DD3FC),
+    heading = Color(0xFF0F172A),
+    subtitle = Color(0xFF475569),
+    muted = Color(0xFF64748B),
+    shellGradientTop = Color(0xFFF0F9FF),
+    shellGradientBottom = Color(0xFFE0E7FF),
+    activeRowBg = Color(0x8CE0F2FE),
+    chipActiveBg = Color(0xE6F0F9FF),
+    chipActiveBorder = Color(0xFF0EA5E9),
+    indicatorColor = Color(0xE60284C7),
+    seekbarTrack = Color(0xE6E2E8F0),
+    seekbarFillStart = Color(0xFF38BDF8),
+    seekbarFillEnd = Color(0xFF0284C7),
+    karaokeHighlight = Color(0xFF7DD3FC),
+    folderSelectedBorder = Color(0xFF0EA5E9),
+)
+
+private val VIOLET_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.VIOLET,
+    label = "Tím pastel",
+    accent = Color(0xFF7C3AED),
+    accentStrong = Color(0xFF6D28D9),
+    accentSoftBg = Color(0xFFF5F3FF),
+    accentBorder = Color(0xFFC4B5FD),
+    heading = Color(0xFF4C1D95),
+    subtitle = Color(0xFF6D28D9),
+    muted = Color(0xBD5B21B6),
+    shellGradientTop = Color(0xFFF5F3FF),
+    shellGradientBottom = Color(0xFFFAE8FF),
+    activeRowBg = Color(0x8CEDE9FE),
+    chipActiveBg = Color(0xF2F5F3FF),
+    chipActiveBorder = Color(0xFF8B5CF6),
+    indicatorColor = Color(0xE68B5CF6),
+    seekbarTrack = Color(0xE6EDE9FE),
+    seekbarFillStart = Color(0xFFA78BFA),
+    seekbarFillEnd = Color(0xFF9333EA),
+    karaokeHighlight = Color(0xFFC4B5FD),
+    folderSelectedBorder = Color(0xFF8B5CF6),
+)
+
+private val EMERALD_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.EMERALD,
+    label = "Xanh ngọc",
+    accent = Color(0xFF059669),
+    accentStrong = Color(0xFF047857),
+    accentSoftBg = Color(0xFFECFDF5),
+    accentBorder = Color(0xFF6EE7B7),
+    heading = Color(0xFF064E3B),
+    subtitle = Color(0xFF047857),
+    muted = Color(0xBD065F46),
+    shellGradientTop = Color(0xFFECFDF5),
+    shellGradientBottom = Color(0xFFCCFBF1),
+    activeRowBg = Color(0x8CD1FAE5),
+    chipActiveBg = Color(0xF2ECFDF5),
+    chipActiveBorder = Color(0xFF10B981),
+    indicatorColor = Color(0xE610B981),
+    seekbarTrack = Color(0xE6D1FAE5),
+    seekbarFillStart = Color(0xFF34D399),
+    seekbarFillEnd = Color(0xFF0D9488),
+    karaokeHighlight = Color(0xFF6EE7B7),
+    folderSelectedBorder = Color(0xFF10B981),
+)
+
+private val AMBER_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.AMBER,
+    label = "Hổ phách",
+    accent = Color(0xFFD97706),
+    accentStrong = Color(0xFFB45309),
+    accentSoftBg = Color(0xFFFFFBEB),
+    accentBorder = Color(0xFFFCD34D),
+    heading = Color(0xFF78350F),
+    subtitle = Color(0xFFB45309),
+    muted = Color(0xBD92400E),
+    shellGradientTop = Color(0xFFFFFBEB),
+    shellGradientBottom = Color(0xFFFFEDD5),
+    activeRowBg = Color(0x8CFEF3C7),
+    chipActiveBg = Color(0xF2FFFBEB),
+    chipActiveBorder = Color(0xFFF59E0B),
+    indicatorColor = Color(0xE6F59E0B),
+    seekbarTrack = Color(0xE6FEF3C7),
+    seekbarFillStart = Color(0xFFFBBF24),
+    seekbarFillEnd = Color(0xFFF97316),
+    karaokeHighlight = Color(0xFFFDE68A),
+    folderSelectedBorder = Color(0xFFF59E0B),
+)
+
+fun resolveUiPalette(appearance: AppearanceSettings): TnhacUiPalette {
+    val resolvedColor = when (appearance.uiThemeColor) {
+        UiThemeColor.AUTO -> if (appearance.playButtonStyle == PlayButtonStyle.CAT_PAW) UiThemeColor.PINK else UiThemeColor.SKY
+        else -> appearance.uiThemeColor
+    }
+    return when (resolvedColor) {
+        UiThemeColor.PINK, UiThemeColor.AUTO -> PINK_PALETTE
+        UiThemeColor.SKY -> SKY_PALETTE
+        UiThemeColor.VIOLET -> VIOLET_PALETTE
+        UiThemeColor.EMERALD -> EMERALD_PALETTE
+        UiThemeColor.AMBER -> AMBER_PALETTE
+    }
+}
+
+fun paletteForColor(color: UiThemeColor, fallbackStyle: PlayButtonStyle = PlayButtonStyle.CAT_PAW): TnhacUiPalette =
+    when (color) {
+        UiThemeColor.AUTO -> if (fallbackStyle == PlayButtonStyle.CAT_PAW) PINK_PALETTE else SKY_PALETTE
+        UiThemeColor.PINK -> PINK_PALETTE
+        UiThemeColor.SKY -> SKY_PALETTE
+        UiThemeColor.VIOLET -> VIOLET_PALETTE
+        UiThemeColor.EMERALD -> EMERALD_PALETTE
+        UiThemeColor.AMBER -> AMBER_PALETTE
+    }
+
+val LocalTnhacPalette = staticCompositionLocalOf { PINK_PALETTE }
 
 private val TnhacTypography = Typography(
-    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-    bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
-    labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp),
+    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+    bodyMedium = TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Normal),
+    labelMedium = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
 )
 
 @Composable
 fun TnhacTheme(
-    accentHex: Long = 0xFF0EA5E9L,
+    appearance: AppearanceSettings = AppearanceSettings(),
     content: @Composable () -> Unit,
 ) {
-    val accent = Color(accentHex)
+    val palette = resolveUiPalette(appearance)
     val colors = lightColorScheme(
-        primary = accent,
+        primary = palette.accent,
         onPrimary = Color.White,
-        primaryContainer = accent.copy(alpha = 0.14f),
-        onPrimaryContainer = Color(0xFF0F172A),
-        secondary = accent.copy(alpha = 0.85f),
-        background = Color(0xFFF8FAFC),
+        primaryContainer = palette.accentSoftBg,
+        onPrimaryContainer = palette.heading,
+        secondary = palette.accentStrong,
+        background = Color.White,
         surface = Color.White,
-        surfaceVariant = Color(0xFFF1F5F9),
-        onBackground = Color(0xFF0F172A),
-        onSurface = Color(0xFF0F172A),
-        onSurfaceVariant = Color(0xFF475569),
-        outline = Color(0xFFCBD5E1),
+        surfaceVariant = palette.accentSoftBg,
+        onBackground = palette.heading,
+        onSurface = palette.heading,
+        onSurfaceVariant = palette.muted,
+        outline = palette.accentBorder,
     )
 
-    MaterialTheme(
-        colorScheme = colors,
-        typography = TnhacTypography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalTnhacPalette provides palette) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = TnhacTypography,
+            content = content,
+        )
+    }
+}
+
+fun Modifier.tnhacGlassPanel(
+    shape: Shape,
+    alpha: Float = 0.68f,
+    glass3d: Boolean = true,
+    cornerRadius: Dp = 20.dp,
+): Modifier = composed {
+    val clamped = alpha.coerceIn(0.32f, 0.98f)
+    if (glass3d) {
+        val topAlpha = (clamped * 1.12f + 0.04f).coerceIn(0f, 0.98f)
+        val botAlpha = (clamped * 0.90f + 0.02f).coerceIn(0f, 0.96f)
+        this
+            .shadow(elevation = 6.dp, shape = shape, clip = false, ambientColor = Color(0x280F172A), spotColor = Color(0x220F172A))
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = topAlpha),
+                        Color.White.copy(alpha = clamped),
+                        Color(0xFFE2E8F0).copy(alpha = botAlpha),
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(900f, 1200f),
+                )
+            )
+            .drawBehind {
+                val strokePx = 1.4.dp.toPx()
+                val r = cornerRadius.toPx()
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.92f),
+                            Color(0xFF94A3B8).copy(alpha = 0.36f),
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = strokePx),
+                )
+            }
+    } else {
+        this
+            .clip(shape)
+            .background(Color.White.copy(alpha = clamped.coerceAtLeast(0.84f)))
+            .border(1.dp, Color(0xFFE2E8F0).copy(alpha = 0.92f), shape)
+    }
+}
+
+fun Modifier.tnhacGlassSub(
+    shape: Shape,
+    glass3d: Boolean = true,
+): Modifier = if (glass3d) {
+    this
+        .clip(shape)
+        .background(
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.80f),
+                    Color(0xFFF8FAFC).copy(alpha = 0.64f),
+                    Color(0xFFE2E8F0).copy(alpha = 0.54f),
+                )
+            )
+        )
+        .border(1.dp, Color.White.copy(alpha = 0.86f), shape)
+} else {
+    this
+        .clip(shape)
+        .background(Color(0xFFF8FAFC).copy(alpha = 0.92f))
+        .border(1.dp, Color(0xFFE2E8F0).copy(alpha = 0.92f), shape)
+}
+
+fun Modifier.tnhacGlassInner(
+    shape: Shape,
+    glass3d: Boolean = true,
+): Modifier = if (glass3d) {
+    this
+        .clip(shape)
+        .background(
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.34f),
+                    Color.White.copy(alpha = 0.10f),
+                    Color(0xFFF1F5F9).copy(alpha = 0.22f),
+                )
+            )
+        )
+        .border(1.dp, Color.White.copy(alpha = 0.72f), shape)
+} else {
+    this
+        .clip(shape)
+        .background(Color(0xFFF8FAFC).copy(alpha = 0.65f))
+        .border(1.dp, Color(0xFFE2E8F0).copy(alpha = 0.8f), shape)
 }

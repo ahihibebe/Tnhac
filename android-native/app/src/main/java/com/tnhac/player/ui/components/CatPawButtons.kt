@@ -1,0 +1,505 @@
+package com.tnhac.player.ui.components
+
+import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.tnhac.player.R
+import com.tnhac.player.model.PlayButtonStyle
+import com.tnhac.player.ui.theme.LocalTnhacPalette
+
+@Composable
+fun TnhacPlayButton(
+    style: PlayButtonStyle,
+    isPlaying: Boolean,
+    enabled: Boolean,
+    sizeDp: Dp = 54.dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTnhacPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.91f else 1f,
+        animationSpec = tween(110),
+        label = "playScale",
+    )
+
+    if (style == PlayButtonStyle.CAT_PAW) {
+        val transition = rememberInfiniteTransition(label = "pawWave")
+        val waveLeft by transition.animateFloat(
+            initialValue = -5f,
+            targetValue = 7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "toeLeft",
+        )
+        val waveRight by transition.animateFloat(
+            initialValue = 5f,
+            targetValue = -7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "toeRight",
+        )
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(sizeDp)
+                .scale(scale)
+                .shadow(
+                    elevation = 5.dp,
+                    shape = CircleShape,
+                    ambientColor = Color(0x66F472B6),
+                    spotColor = Color(0x66F472B6),
+                )
+                .clip(CircleShape)
+                .background(Color(0xFFFFF1F2))
+                .border(1.2.dp, Color(0xFFF9A8D4).copy(alpha = 0.92f), CircleShape)
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                ),
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val u = size.minDimension / 48f
+
+                // Soft cushion circle background
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFFFFBFD),
+                            Color(0xFFFDF2F8),
+                            Color(0xFFFCE7F3),
+                        ),
+                        center = Offset(17f * u, 13f * u),
+                        radius = 35f * u,
+                    ),
+                    radius = 22.5f * u,
+                    center = Offset(24f * u, 24f * u),
+                )
+
+                // Top plush highlight arc
+                drawArc(
+                    color = Color.White.copy(alpha = 0.85f),
+                    startAngle = -132f,
+                    sweepAngle = 84f,
+                    useCenter = false,
+                    topLeft = Offset(5.4f * u, 5.4f * u),
+                    size = Size(37.2f * u, 37.2f * u),
+                    style = Stroke(width = 1.6f * u, cap = StrokeCap.Round),
+                )
+
+                fun drawToeBean(cx: Float, cy: Float, rx: Float, ry: Float, angleDeg: Float) {
+                    rotate(degrees = angleDeg, pivot = Offset(cx * u, cy * u)) {
+                        drawOval(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0xFFFBCFE8), Color(0xFFF472B6)),
+                                startY = (cy - ry) * u,
+                                endY = (cy + ry) * u,
+                            ),
+                            topLeft = Offset((cx - rx) * u, (cy - ry) * u),
+                            size = Size(rx * 2f * u, ry * 2f * u),
+                        )
+                        drawOval(
+                            color = Color(0xFFEC4899).copy(alpha = 0.45f),
+                            topLeft = Offset((cx - rx) * u, (cy - ry) * u),
+                            size = Size(rx * 2f * u, ry * 2f * u),
+                            style = Stroke(width = 0.75f * u),
+                        )
+                        drawOval(
+                            color = Color(0xFFFFF1F2).copy(alpha = 0.85f),
+                            topLeft = Offset((cx - 0.7f - 1f) * u, (cy - 1.4f - 1.2f) * u),
+                            size = Size(2f * u, 2.5f * u),
+                        )
+                    }
+                }
+
+                // 4 Toe beans (inner two wave playfully while playing)
+                drawToeBean(11.1f, 19.1f, 3.1f, 4.0f, -24f)
+                drawToeBean(19.1f, 13.2f, 3.2f, 4.2f, -8f + if (isPlaying) waveLeft else 0f)
+                drawToeBean(28.9f, 13.2f, 3.2f, 4.2f, 8f + if (isPlaying) waveRight else 0f)
+                drawToeBean(36.9f, 19.1f, 3.1f, 4.0f, 24f)
+
+                // Large sculpted main paw pad
+                val padPath = Path().apply {
+                    moveTo(24f * u, 20.6f * u)
+                    cubicTo(27.2f * u, 20.6f * u, 29.4f * u, 22.6f * u, 31.4f * u, 24.7f * u)
+                    cubicTo(33.8f * u, 27.1f * u, 35.9f * u, 29.7f * u, 35.1f * u, 33.4f * u)
+                    cubicTo(34.4f * u, 36.8f * u, 31.1f * u, 38.8f * u, 28.0f * u, 38.2f * u)
+                    cubicTo(26.4f * u, 37.9f * u, 25.2f * u, 37.3f * u, 24.0f * u, 37.3f * u)
+                    cubicTo(22.8f * u, 37.3f * u, 21.6f * u, 37.9f * u, 20.0f * u, 38.2f * u)
+                    cubicTo(16.9f * u, 38.8f * u, 13.6f * u, 36.8f * u, 12.9f * u, 33.4f * u)
+                    cubicTo(12.1f * u, 29.7f * u, 14.2f * u, 27.1f * u, 16.6f * u, 24.7f * u)
+                    cubicTo(18.6f * u, 22.6f * u, 20.8f * u, 20.6f * u, 24.0f * u, 20.6f * u)
+                    close()
+                }
+                drawPath(
+                    path = padPath,
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFFF9A8D4), Color(0xFFF472B6), Color(0xFFEC4899)),
+                        start = Offset(14f * u, 20f * u),
+                        end = Offset(34f * u, 39f * u),
+                    ),
+                )
+                drawPath(
+                    path = padPath,
+                    color = Color(0xFFDB2777).copy(alpha = 0.44f),
+                    style = Stroke(width = 0.85f * u),
+                )
+
+                // Play or Pause bars inside main pad
+                if (isPlaying) {
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(20.1f * u, 25.6f * u),
+                        size = Size(2.7f * u, 9.2f * u),
+                        cornerRadius = CornerRadius(1.35f * u, 1.35f * u),
+                    )
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(25.2f * u, 25.6f * u),
+                        size = Size(2.7f * u, 9.2f * u),
+                        cornerRadius = CornerRadius(1.35f * u, 1.35f * u),
+                    )
+                } else {
+                    val triPath = Path().apply {
+                        moveTo(21.4f * u, 25.5f * u)
+                        lineTo(28.7f * u, 30.2f * u)
+                        lineTo(21.4f * u, 34.9f * u)
+                        close()
+                    }
+                    drawPath(path = triPath, color = Color.White)
+                    drawPath(
+                        path = triPath,
+                        color = Color.White,
+                        style = Stroke(width = 1.6f * u, join = StrokeJoin.Round),
+                    )
+                }
+            }
+        }
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(sizeDp)
+                .scale(scale)
+                .shadow(4.dp, CircleShape)
+                .clip(CircleShape)
+                .background(if (enabled) palette.accent else palette.accent.copy(alpha = 0.5f))
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                ),
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = if (isPlaying) "Tạm dừng" else "Phát nhạc",
+                tint = Color.White,
+                modifier = Modifier.size(sizeDp * 0.48f),
+            )
+        }
+    }
+}
+
+@Composable
+fun TnhacStepButton(
+    style: PlayButtonStyle,
+    isNext: Boolean,
+    sizeDp: Dp = 40.dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTnhacPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = tween(100),
+        label = "stepScale",
+    )
+
+    if (style == PlayButtonStyle.CAT_PAW) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(sizeDp)
+                .scale(scale)
+                .shadow(3.dp, CircleShape, ambientColor = Color(0x52F472B6), spotColor = Color(0x52F472B6))
+                .clip(CircleShape)
+                .background(Color(0xFFFFF1F2))
+                .border(1.dp, Color(0xFFFBCFE8), CircleShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                ),
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val u = size.minDimension / 36f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFFFFBFD), Color(0xFFFDF2F8), Color(0xFFFCE7F3)),
+                        center = Offset(12.6f * u, 10f * u),
+                        radius = 26f * u,
+                    ),
+                    radius = 16.8f * u,
+                    center = Offset(18f * u, 18f * u),
+                )
+                // Tiny pastel toe-bean dots
+                drawCircle(color = Color(0xFFF9A8D4).copy(alpha = 0.85f), radius = 1.4f * u, center = Offset(14.5f * u, 7.5f * u))
+                drawCircle(color = Color(0xFFF9A8D4).copy(alpha = 0.85f), radius = 1.4f * u, center = Offset(21.5f * u, 7.5f * u))
+
+                val padBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFF472B6), Color(0xFFDB2777)),
+                    start = Offset(10f * u, 12f * u),
+                    end = Offset(26f * u, 24f * u),
+                )
+                if (!isNext) {
+                    drawRoundRect(
+                        brush = padBrush,
+                        topLeft = Offset(10.2f * u, 12.6f * u),
+                        size = Size(2.7f * u, 10.8f * u),
+                        cornerRadius = CornerRadius(1.35f * u, 1.35f * u),
+                    )
+                    val tri = Path().apply {
+                        moveTo(24.2f * u, 13.0f * u)
+                        lineTo(14.5f * u, 18.0f * u)
+                        lineTo(24.2f * u, 23.0f * u)
+                        close()
+                    }
+                    drawPath(tri, brush = padBrush)
+                    drawPath(tri, brush = padBrush, style = Stroke(width = 1.8f * u, join = StrokeJoin.Round))
+                } else {
+                    val tri = Path().apply {
+                        moveTo(11.8f * u, 13.0f * u)
+                        lineTo(21.5f * u, 18.0f * u)
+                        lineTo(11.8f * u, 23.0f * u)
+                        close()
+                    }
+                    drawPath(tri, brush = padBrush)
+                    drawPath(tri, brush = padBrush, style = Stroke(width = 1.8f * u, join = StrokeJoin.Round))
+                    drawRoundRect(
+                        brush = padBrush,
+                        topLeft = Offset(23.1f * u, 12.6f * u),
+                        size = Size(2.7f * u, 10.8f * u),
+                        cornerRadius = CornerRadius(1.35f * u, 1.35f * u),
+                    )
+                }
+            }
+        }
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(sizeDp)
+                .scale(scale)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                ),
+        ) {
+            Icon(
+                imageVector = if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                contentDescription = if (isNext) "Bài tiếp theo" else "Bài trước",
+                tint = palette.heading,
+                modifier = Modifier.size(sizeDp * 0.56f),
+            )
+        }
+    }
+}
+
+@Composable
+fun MiniPlayerWaveform(
+    active: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "miniWave")
+    val b0 by transition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(460, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "b0",
+    )
+    val b1 by transition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(380, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "b1",
+    )
+    val b2 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(520, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "b2",
+    )
+    val b3 by transition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(420, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "b3",
+    )
+    val scales = if (active) listOf(b0, b1, b2, b3) else listOf(0.35f, 0.55f, 0.42f, 0.30f)
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+        modifier = modifier.height(14.dp),
+    ) {
+        scales.forEach { f ->
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight(f)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (active) accentColor else Color(0xFF94A3B8).copy(alpha = 0.75f))
+            )
+        }
+    }
+}
+
+@Composable
+fun OscillatingKnittedBadge(
+    isPlaying: Boolean,
+    sizeDp: Dp = 17.dp,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "knittedSpin")
+    val angle by transition.animateFloat(
+        initialValue = -14f,
+        targetValue = 14f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = EaseInOutSine), RepeatMode.Reverse),
+        label = "osc",
+    )
+    Box(
+        modifier = modifier
+            .size(sizeDp)
+            .graphicsLayer { rotationZ = if (isPlaying) angle else 0f }
+            .clip(CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+            .background(Color(0xFFF5EFE2)),
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.widget_knitted_default_icon),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+fun TTPodDiceIcon(
+    tint: Color,
+    shakeSeq: Int,
+    modifier: Modifier = Modifier,
+) {
+    val spin by animateFloatAsState(
+        targetValue = shakeSeq * 360f,
+        animationSpec = tween(durationMillis = 480, easing = LinearEasing),
+        label = "diceSpin",
+    )
+    Canvas(
+        modifier = modifier
+            .size(18.dp)
+            .graphicsLayer { rotationZ = spin }
+    ) {
+        val u = size.minDimension / 24f
+        // Tilted die body
+        rotate(degrees = -12f, pivot = Offset(9.8f * u, 13.5f * u)) {
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(3.8f * u, 7.5f * u),
+                size = Size(12f * u, 12f * u),
+                cornerRadius = CornerRadius(2.6f * u, 2.6f * u),
+                style = Stroke(width = 1.9f * u),
+            )
+            drawCircle(color = tint, radius = 1.05f * u, center = Offset(7.2f * u, 10.9f * u))
+            drawCircle(color = tint, radius = 1.05f * u, center = Offset(9.8f * u, 13.5f * u))
+            drawCircle(color = tint, radius = 1.05f * u, center = Offset(12.4f * u, 16.1f * u))
+        }
+        // Motion arc + arrow tip
+        val arcPath = Path().apply {
+            moveTo(13.2f * u, 4.3f * u)
+            quadraticTo(19.5f * u, 5.2f * u, 20.5f * u, 11.9f * u)
+        }
+        drawPath(
+            path = arcPath,
+            color = tint,
+            style = Stroke(width = 1.9f * u, cap = StrokeCap.Round),
+        )
+        val arrowPath = Path().apply {
+            moveTo(18.1f * u, 10.1f * u)
+            lineTo(20.5f * u, 12.4f * u)
+            lineTo(22.6f * u, 9.9f * u)
+        }
+        drawPath(
+            path = arrowPath,
+            color = tint,
+            style = Stroke(width = 1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}

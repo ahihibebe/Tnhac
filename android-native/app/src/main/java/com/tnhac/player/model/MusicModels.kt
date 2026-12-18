@@ -1,6 +1,7 @@
 package com.tnhac.player.model
 
 import androidx.compose.runtime.Immutable
+import java.util.Locale
 
 enum class TrackSource {
     OFFLINE,
@@ -8,21 +9,22 @@ enum class TrackSource {
 }
 
 enum class VisualizerMode(val id: String, val label: String) {
-    COVER("cover", "Ảnh bìa"),
     BARS("bars", "Sóng cột"),
     WAVE("wave", "Sóng lượn"),
-    DISC("disc", "Đĩa xoay");
+    DISC("disc", "Đĩa xoay"),
+    COVER("cover", "Ảnh bìa"),
+    LYRICS("lyrics", "Lời bài hát");
 
     companion object {
         fun fromId(id: String?): VisualizerMode =
-            entries.firstOrNull { it.id == id } ?: WAVE
+            entries.firstOrNull { it.id == id } ?: BARS
     }
 }
 
 enum class RepeatMode(val id: String, val label: String) {
-    ALL("all", "Lặp danh sách"),
+    ALL("all", "Lặp tất cả"),
     ONE("one", "Lặp 1 bài"),
-    OFF("off", "Phát một lượt");
+    OFF("off", "Không lặp");
 
     fun next(): RepeatMode = when (this) {
         ALL -> ONE
@@ -37,24 +39,25 @@ enum class RepeatMode(val id: String, val label: String) {
 }
 
 enum class EqPreset(val id: String, val label: String, val gainsDb: List<Float>) {
-    FLAT("flat", "Phẳng", listOf(0f, 0f, 0f, 0f, 0f)),
-    POP("pop", "Pop", listOf(1.5f, 3.0f, 4.0f, 2.0f, -1.0f)),
-    ROCK("rock", "Rock", listOf(4.5f, 2.5f, -1.0f, 3.0f, 4.5f)),
-    BASS("bass", "Siêu trầm", listOf(6.0f, 4.0f, 0.5f, 0f, 1.0f)),
-    VOCAL("vocal", "Giọng hát", listOf(-2.0f, 0.5f, 4.0f, 3.5f, 1.0f)),
-    JAZZ("jazz", "Jazz", listOf(2.5f, 1.0f, -1.5f, 2.5f, 3.5f)),
-    CLASSICAL("classical", "Cổ điển", listOf(3.0f, 2.0f, -1.0f, 2.5f, 4.0f));
+    FLAT("flat", "Mặc định", listOf(0f, 0f, 0f, 0f, 0f)),
+    WARM_BASS("warm", "Bass ấm", listOf(5.0f, 3.5f, 0.5f, -0.5f, 0.5f)),
+    CRYSTAL("crystal", "Trong trẻo", listOf(-0.5f, 0.5f, 2.5f, 4.0f, 5.0f)),
+    ACOUSTIC("acoustic", "Acoustic", listOf(2.5f, 1.5f, 2.0f, 3.0f, 2.5f)),
+    VOCAL("vocal", "Giọng hát", listOf(-2.0f, 0.5f, 4.5f, 3.5f, 1.0f));
 
     companion object {
-        fun fromId(id: String?): EqPreset =
-            entries.firstOrNull { it.id == id } ?: FLAT
+        fun fromId(id: String?): EqPreset = when (id) {
+            "bass" -> WARM_BASS
+            "pop", "rock", "jazz", "classical" -> CRYSTAL
+            else -> entries.firstOrNull { it.id == id } ?: FLAT
+        }
     }
 }
 
-enum class HapticStrength(val id: String, val label: String, val amplitude: Int, val durationMs: Long) {
-    SOFT("soft", "Nhẹ", 110, 14L),
-    MEDIUM("medium", "Vừa", 185, 22L),
-    STRONG("strong", "Mạnh", 255, 32L);
+enum class HapticStrength(val id: String, val label: String, val hint: String, val amplitude: Int, val durationMs: Long) {
+    SOFT("soft", "Nhẹ", "Rung nhẹ nhàng, tinh tế", 95, 14L),
+    MEDIUM("medium", "Tiêu chuẩn", "Cân bằng", 175, 22L),
+    STRONG("strong", "Mạnh", "Phản hồi rõ ràng", 255, 34L);
 
     companion object {
         fun fromId(id: String?): HapticStrength =
@@ -62,14 +65,65 @@ enum class HapticStrength(val id: String, val label: String, val amplitude: Int,
     }
 }
 
+enum class PlayButtonStyle(val id: String, val label: String) {
+    CAT_PAW("cat-paw", "Đệm chân mèo"),
+    CLASSIC("classic", "Cổ điển");
+
+    companion object {
+        fun fromId(id: String?): PlayButtonStyle =
+            entries.firstOrNull { it.id == id } ?: CAT_PAW
+    }
+}
+
+enum class SeekbarStyle(val id: String, val label: String) {
+    CAT_YARN("cat-yarn", "Mèo vờn len"),
+    STAR_YARN("star-mario", "Cuộn len"),
+    PANDA("ice-mario", "Gấu trúc lăn"),
+    BIKE("luigi", "Cô gái đạp xe"),
+    SNAIL("pixel-mario", "Ốc sên nhạc"),
+    FIRE_MARIO("fire-mario", "Mario Lửa");
+
+    companion object {
+        fun fromId(id: String?): SeekbarStyle =
+            entries.firstOrNull { it.id == id } ?: CAT_YARN
+    }
+}
+
+enum class UiThemeColor(val id: String, val label: String, val swatchHex: Long) {
+    AUTO("auto", "Tự động", 0xFFEC4899L),
+    PINK("pink", "Hồng phấn", 0xFFEC4899L),
+    SKY("sky", "Xanh dương", 0xFF0284C7L),
+    VIOLET("violet", "Tím pastel", 0xFF7C3AEDL),
+    EMERALD("emerald", "Xanh ngọc", 0xFF059669L),
+    AMBER("amber", "Hổ phách", 0xFFD97706L);
+
+    companion object {
+        fun fromId(id: String?): UiThemeColor =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class OfflineSortBy(val id: String, val label: String) {
+    NAME("name", "Theo tên"),
+    MOST_PLAYED("mostPlayed", "Nghe nhiều");
+
+    companion object {
+        fun fromId(id: String?): OfflineSortBy =
+            entries.firstOrNull { it.id == id } ?: NAME
+    }
+}
+
 enum class FormatFilter(val id: String, val label: String) {
     ALL("all", "Tất cả"),
+    HIRES("hires", "Hi-Res"),
+    LOSSLESS("lossless", "Lossless"),
     FLAC("flac", "FLAC"),
     WAV("wav", "WAV"),
     MP3("mp3", "MP3"),
-    M4A("m4a", "M4A"),
+    M4A("m4a", "M4A / AAC"),
     OGG("ogg", "OGG"),
-    HIRES("hires", "Hi-Res"),
+    K320("320", "320k"),
+    K128("128", "128k"),
     FAVORITES("favorites", "Yêu thích");
 }
 
@@ -93,31 +147,76 @@ data class Track(
     val source: TrackSource = TrackSource.OFFLINE,
     val filePath: String? = null,
     val lyrics: String? = null,
+    val playCount: Int = 0,
 ) {
     val isHiRes: Boolean
-        get() = sampleRateHz > 48_000 || bitDepth > 16 || (isLossless && format.equals("FLAC", true))
+        get() = sampleRateHz > 48_000 || bitDepth > 16
+
+    val isHiFi: Boolean
+        get() = isLossless || format.uppercase(Locale.ROOT) in setOf("FLAC", "WAV", "ALAC", "AIFF")
+
+    fun estimatedBitrateKbps(): Int {
+        if (bitrateKbps > 0) return bitrateKbps
+        if (durationSec > 0.0 && fileSizeBytes > 0L) {
+            return ((fileSizeBytes * 8.0) / (durationSec * 1000.0)).toInt()
+        }
+        return 0
+    }
 
     fun qualityBadge(): String {
         val parts = mutableListOf<String>()
-        if (format.isNotBlank()) parts += format.uppercase()
+        if (format.isNotBlank()) parts += format.uppercase(Locale.ROOT)
         if (bitDepth > 0 && sampleRateHz > 0) {
             val khz = if (sampleRateHz % 1000 == 0) {
                 "${sampleRateHz / 1000}kHz"
             } else {
-                String.format(java.util.Locale.US, "%.1fkHz", sampleRateHz / 1000.0)
+                String.format(Locale.US, "%.1fkHz", sampleRateHz / 1000.0)
             }
             parts += "${bitDepth}bit/$khz"
         } else if (sampleRateHz > 0) {
             val khz = if (sampleRateHz % 1000 == 0) {
                 "${sampleRateHz / 1000}kHz"
             } else {
-                String.format(java.util.Locale.US, "%.1fkHz", sampleRateHz / 1000.0)
+                String.format(Locale.US, "%.1fkHz", sampleRateHz / 1000.0)
             }
             parts += khz
         } else if (bitrateKbps > 0) {
-            parts += "${bitrateKbps}kbps"
+            parts += "${bitrateKbps}k"
         }
         return parts.joinToString(" · ")
+    }
+
+    fun bitAndKhzShort(): String {
+        if (bitDepth > 0 && sampleRateHz > 0) {
+            val khz = if (sampleRateHz % 1000 == 0) {
+                "${sampleRateHz / 1000}kHz"
+            } else {
+                String.format(Locale.US, "%.1fkHz", sampleRateHz / 1000.0)
+            }
+            return "${bitDepth}bit/$khz"
+        }
+        if (sampleRateHz > 0) {
+            return if (sampleRateHz % 1000 == 0) "${sampleRateHz / 1000}kHz" else String.format(Locale.US, "%.1fkHz", sampleRateHz / 1000.0)
+        }
+        val kbps = estimatedBitrateKbps()
+        return if (kbps > 0) "${kbps}k" else ""
+    }
+
+    fun matchesFilter(filter: FormatFilter, favoriteIds: Set<String>): Boolean {
+        val fmt = format.uppercase(Locale.ROOT)
+        return when (filter) {
+            FormatFilter.ALL -> true
+            FormatFilter.HIRES -> isHiRes
+            FormatFilter.LOSSLESS -> isHiFi
+            FormatFilter.FLAC -> fmt == "FLAC"
+            FormatFilter.WAV -> fmt == "WAV"
+            FormatFilter.MP3 -> fmt == "MP3"
+            FormatFilter.M4A -> fmt in setOf("M4A", "AAC", "ALAC")
+            FormatFilter.OGG -> fmt in setOf("OGG", "OPUS")
+            FormatFilter.K320 -> !isHiFi && (estimatedBitrateKbps() >= 290 || fileName.contains("320") || title.contains("320"))
+            FormatFilter.K128 -> !isHiFi && estimatedBitrateKbps() in 1..191
+            FormatFilter.FAVORITES -> favoriteIds.contains(id)
+        }
     }
 }
 
@@ -129,16 +228,31 @@ data class LyricLine(
 
 @Immutable
 data class AppearanceSettings(
-    val visualizerMode: VisualizerMode = VisualizerMode.WAVE,
+    val visualizerMode: VisualizerMode = VisualizerMode.BARS,
     val barColorHex: Long = 0xFF0EA5E9L,
-    val themeColorHex: Long = 0xFF0EA5E9L,
+    val visualizerBarOpacity: Float = 0.72f,
+    val uiThemeColor: UiThemeColor = UiThemeColor.AUTO,
+    val playButtonStyle: PlayButtonStyle = PlayButtonStyle.CAT_PAW,
+    val seekbarStyle: SeekbarStyle = SeekbarStyle.CAT_YARN,
     val wallpaperUri: String = "",
-    val blurRadiusDp: Float = 10f,
+    val blurRadiusDp: Float = 12f,
     val whiteVeilOpacity: Float = 0.72f,
-    val cardOpacity: Float = 0.86f,
+    val cardOpacity: Float = 0.68f,
+    val barOpacity: Float = 0.72f,
+    val miniBarGlassOpacity: Float = 0.24f,
+    val glass3dEnabled: Boolean = true,
+    val defaultCoverUri: String = "",
+    val defaultCoverOpacity: Float = 1.0f,
     val hapticsEnabled: Boolean = true,
+    val menuHapticEnabled: Boolean = true,
     val hapticStrength: HapticStrength = HapticStrength.MEDIUM,
+    val shakeToNextEnabled: Boolean = true,
+    val marqueeLines: List<String> = DEFAULT_MARQUEE_LINES,
     val eqPreset: EqPreset = EqPreset.FLAT,
+)
+
+val DEFAULT_MARQUEE_LINES = listOf(
+    "Chúc các thầy nghe nhạc vui vẻ sinh đẻ nhiều",
 )
 
 @Immutable

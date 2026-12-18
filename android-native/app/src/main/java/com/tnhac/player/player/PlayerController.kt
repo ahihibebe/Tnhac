@@ -2,7 +2,11 @@ package com.tnhac.player.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -16,10 +20,10 @@ import com.tnhac.player.data.OfflineMusicRepository
 import com.tnhac.player.data.OnlineMusicRepository
 import com.tnhac.player.data.SettingsStore
 import com.tnhac.player.model.AppearanceSettings
-import com.tnhac.player.model.EqPreset
 import com.tnhac.player.model.FormatFilter
 import com.tnhac.player.model.HapticStrength
 import com.tnhac.player.model.LyricLine
+import com.tnhac.player.model.OfflineSortBy
 import com.tnhac.player.model.RepeatMode
 import com.tnhac.player.model.SleepTimerUiState
 import com.tnhac.player.model.Track
@@ -36,6 +40,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+enum class LibrarySourceFilter {
+    ALL,
+    ONLINE,
+    OFFLINE,
+}
+
+@Immutable
+data class SystemAudioRouteState(
+    val volumeFraction: Float = 0.7f,
+    val isMuted: Boolean = false,
+    val isBluetooth: Boolean = false,
+    val deviceName: String = "",
+)
 
 @Immutable
 data class PlayerUiState(
@@ -53,18 +73,24 @@ data class PlayerUiState(
     val favoriteIds: Set<String> = emptySet(),
     val appearance: AppearanceSettings = AppearanceSettings(),
     val sleepTimer: SleepTimerUiState = SleepTimerUiState(),
-    val formatFilter: FormatFilter = FormatFilter.ALL,
+    val onlineFormatFilter: FormatFilter = FormatFilter.ALL,
+    val offlineFormatFilter: FormatFilter = FormatFilter.ALL,
+    val offlineSortBy: OfflineSortBy = OfflineSortBy.NAME,
     val searchQuery: String = "",
-    val activeSourceTab: TrackSource = TrackSource.OFFLINE,
+    val librarySourceFilter: LibrarySourceFilter = LibrarySourceFilter.ALL,
     val serverUrl: String = "",
     val isScanningOffline: Boolean = false,
     val isLoadingOnline: Boolean = false,
     val statusMessage: String = "",
+    val systemAudio: SystemAudioRouteState = SystemAudioRouteState(),
+    val diceShakeSeq: Int = 0,
+    val jumpToListSeq: Int = 0,
 )
 
 class PlayerController(context: Context) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(appContext)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _uiState = MutableStateFlow(
@@ -73,7 +99,9 @@ class PlayerController(context: Context) {
             repeatMode = settingsStore.loadRepeatMode(),
             favoriteIds = settingsStore.loadFavorites(),
             appearance = settingsStore.loadAppearance(),
+            offlineSortBy = settingsStore.loadOfflineSort(),
             serverUrl = settingsStore.loadServerUrl(),
+            systemAudio = readSystemAudioState(),
         )
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -83,10 +111,12 @@ class PlayerController(context: Context) {
     private var progressJob: Job? = null
     private var sleepClockJob: Job? = null
     private var queuedTracks: List<Track> = emptyList()
+    private var unmutedVolumeFraction: Float = 0.7f
+    private var lastShakeAtMs: Long = 0L
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _uiState.update { it.copy(isPlaying = isPlaying) }
+            _uiState.update { it.copy(isPlaying = isPlaying, systemAudio = readSystemAudioState()) }
             if (isPlaying) startProgressLoop() else progressJob?.cancel()
         }
 
@@ -94,7 +124,7 @@ class PlayerController(context: Context) {
             val id = mediaItem?.mediaId ?: return
             val matched = findTrackById(id) ?: return
             handleSleepTrackTransition(reason)
-            onActiveTrackChanged(matched)
+            onActiveTrackChanged(matched, countPlay = true)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -110,6 +140,7 @@ class PlayerController(context: Context) {
     }
 
     fun connect() {
+        refreshSystemAudio()
         if (controllerFuture != null) return
         val token = SessionToken(appContext, ComponentName(appContext, TnhacPlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
@@ -124,13 +155,14 @@ class PlayerController(context: Context) {
                 val playingId = ctrl.currentMediaItem?.mediaId
                 val matched = playingId?.let { findTrackById(it) }
                 if (matched != null) {
-                    onActiveTrackChanged(matched)
+                    onActiveTrackChanged(matched, countPlay = false)
                 }
                 _uiState.update {
                     it.copy(
                         isPlaying = ctrl.isPlaying,
                         positionMs = ctrl.currentPosition.coerceAtLeast(0L),
                         durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: (matched?.durationSec?.times(1000)?.toLong() ?: 0L),
+                        systemAudio = readSystemAudioState(),
                     )
                 }
                 if (ctrl.isPlaying) startProgressLoop()
@@ -147,10 +179,85 @@ class PlayerController(context: Context) {
         mediaController = null
     }
 
+    fun stopAndPrepareExit() {
+        cancelSleepTimer()
+        progressJob?.cancel()
+        mediaController?.stop()
+        AudioFxEngine.release()
+        runCatching {
+            appContext.stopService(Intent(appContext, TnhacPlaybackService::class.java))
+        }
+    }
+
     fun setUiVisibility(visible: Boolean) {
         val mode = _uiState.value.appearance.visualizerMode
-        val wantsVisualizer = mode != VisualizerMode.COVER
+        val wantsVisualizer = mode == VisualizerMode.BARS || mode == VisualizerMode.WAVE || mode == VisualizerMode.DISC
         AudioFxEngine.setVisualizerActive(appContext, wantsVisualizer, visible)
+        if (visible) refreshSystemAudio()
+    }
+
+    fun refreshSystemAudio() {
+        _uiState.update { it.copy(systemAudio = readSystemAudioState()) }
+    }
+
+    fun setSystemVolumeFraction(fraction: Float) {
+        val am = audioManager ?: return
+        val clamped = fraction.coerceIn(0f, 1f)
+        if (clamped > 0f) unmutedVolumeFraction = clamped
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetVol = (clamped * maxVol).roundToInt().coerceIn(0, maxVol)
+        runCatching {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+        }
+        _uiState.update {
+            it.copy(
+                systemAudio = readSystemAudioState().copy(
+                    volumeFraction = clamped,
+                    isMuted = clamped <= 0.001f,
+                )
+            )
+        }
+    }
+
+    fun toggleMuteSystemVolume() {
+        val current = readSystemAudioState()
+        if (current.isMuted || current.volumeFraction <= 0.01f) {
+            setSystemVolumeFraction(unmutedVolumeFraction.coerceAtLeast(0.45f))
+        } else {
+            unmutedVolumeFraction = current.volumeFraction
+            setSystemVolumeFraction(0f)
+        }
+        menuHaptic(0.8f)
+    }
+
+    private fun readSystemAudioState(): SystemAudioRouteState {
+        val am = audioManager ?: return SystemAudioRouteState()
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+        val frac = curVol.toFloat() / maxVol.toFloat()
+        if (frac > 0.02f) unmutedVolumeFraction = frac
+
+        var isBt = false
+        var btName = ""
+        runCatching {
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val btDev = outputs.firstOrNull { dev ->
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+            }
+            if (btDev != null) {
+                isBt = true
+                btName = btDev.productName?.toString()?.trim().orEmpty()
+            }
+        }
+        return SystemAudioRouteState(
+            volumeFraction = frac,
+            isMuted = curVol == 0,
+            isBluetooth = isBt,
+            deviceName = btName,
+        )
     }
 
     fun scanOfflineLibrary() {
@@ -161,7 +268,7 @@ class PlayerController(context: Context) {
             val treeTracks = settingsStore.loadFolderTreeUri()?.let { rawUri ->
                 runCatching { OfflineMusicRepository.scanFolderTree(appContext, Uri.parse(rawUri)) }.getOrDefault(emptyList())
             }.orEmpty()
-            val merged = mergeTrackLists(mediaTracks, treeTracks)
+            val merged = mergeTrackLists(mediaTracks, treeTracks).map { applyLocalOverrides(it) }
             applyLoadedOfflineTracks(merged, "Đã tìm thấy ${merged.size} bài hát offline")
         }
     }
@@ -171,8 +278,18 @@ class PlayerController(context: Context) {
             settingsStore.saveFolderTreeUri(treeUri.toString())
             _uiState.update { it.copy(isScanningOffline = true, statusMessage = "Đang quét thư mục đã chọn...") }
             val treeTracks = OfflineMusicRepository.scanFolderTree(appContext, treeUri)
-            val merged = mergeTrackLists(_uiState.value.offlineTracks, treeTracks)
+            val merged = mergeTrackLists(_uiState.value.offlineTracks, treeTracks).map { applyLocalOverrides(it) }
             applyLoadedOfflineTracks(merged, "Đã quét ${treeTracks.size} bài từ thư mục")
+        }
+    }
+
+    fun clearOfflineLibrary() {
+        settingsStore.saveFolderTreeUri(null)
+        _uiState.update {
+            it.copy(
+                offlineTracks = emptyList(),
+                statusMessage = "Đã xóa danh sách Offline đã quét",
+            )
         }
     }
 
@@ -191,7 +308,7 @@ class PlayerController(context: Context) {
             )
         }
         if (resolvedCurrent != null && _uiState.value.currentTrack == null) {
-            onActiveTrackChanged(resolvedCurrent)
+            onActiveTrackChanged(resolvedCurrent, countPlay = false)
         }
     }
 
@@ -209,11 +326,12 @@ class PlayerController(context: Context) {
             _uiState.update { it.copy(isLoadingOnline = true) }
             val res = OnlineMusicRepository.fetchTracks(targetUrl)
             res.onSuccess { list ->
+                val enriched = list.map { applyLocalOverrides(it) }
                 _uiState.update {
                     it.copy(
-                        onlineTracks = list,
+                        onlineTracks = enriched,
                         isLoadingOnline = false,
-                        statusMessage = if (list.isNotEmpty()) "Đã tải ${list.size} bài Online" else "Kho Online chưa có bài hát",
+                        statusMessage = if (enriched.isNotEmpty()) "Đã tải ${enriched.size} bài Online" else "Kho Online chưa có bài hát",
                     )
                 }
             }.onFailure { err ->
@@ -238,7 +356,7 @@ class PlayerController(context: Context) {
         applyShuffleAndRepeatToController(ctrl)
         ctrl.prepare()
         ctrl.play()
-        onActiveTrackChanged(safeQueue[targetIdx])
+        onActiveTrackChanged(safeQueue[targetIdx], countPlay = true)
         haptic(0.9f)
     }
 
@@ -294,6 +412,23 @@ class PlayerController(context: Context) {
         ctrl.play()
     }
 
+    fun shakeRandomNext(fromSensor: Boolean = false) {
+        if (fromSensor && !_uiState.value.appearance.shakeToNextEnabled) return
+        val now = System.currentTimeMillis()
+        if (fromSensor && now - lastShakeAtMs < 1300L) return
+        lastShakeAtMs = now
+
+        val pool = queuedTracks.ifEmpty { currentVisiblePool() }
+        if (pool.isEmpty()) return
+        haptic(1.15f)
+        _uiState.update { it.copy(diceShakeSeq = it.diceShakeSeq + 1) }
+
+        val currentId = _uiState.value.currentTrack?.id
+        val candidates = if (pool.size > 1) pool.filter { it.id != currentId } else pool
+        val picked = candidates[Random.nextInt(candidates.size)]
+        playTrackFromQueue(picked, pool)
+    }
+
     fun seekToMs(positionMs: Long) {
         val ctrl = mediaController ?: return
         val clamped = positionMs.coerceAtLeast(0L)
@@ -330,15 +465,62 @@ class PlayerController(context: Context) {
         _uiState.update { it.copy(searchQuery = query) }
     }
 
-    fun setFormatFilter(filter: FormatFilter) {
-        _uiState.update { it.copy(formatFilter = filter) }
-        haptic(0.65f)
+    fun setOnlineFormatFilter(filter: FormatFilter) {
+        _uiState.update { it.copy(onlineFormatFilter = filter) }
+        menuHaptic(0.65f)
     }
 
-    fun setActiveSourceTab(source: TrackSource) {
-        _uiState.update { it.copy(activeSourceTab = source) }
-        if (source == TrackSource.ONLINE && _uiState.value.onlineTracks.isEmpty() && _uiState.value.serverUrl.isNotBlank()) {
+    fun setOfflineFormatFilter(filter: FormatFilter) {
+        _uiState.update { it.copy(offlineFormatFilter = filter) }
+        menuHaptic(0.65f)
+    }
+
+    fun setOfflineSortBy(sortBy: OfflineSortBy) {
+        settingsStore.saveOfflineSort(sortBy)
+        _uiState.update { it.copy(offlineSortBy = sortBy) }
+        menuHaptic(0.7f)
+    }
+
+    fun setLibrarySourceFilter(source: LibrarySourceFilter) {
+        _uiState.update { it.copy(librarySourceFilter = source) }
+        menuHaptic(0.7f)
+        if ((source == LibrarySourceFilter.ONLINE || source == LibrarySourceFilter.ALL) &&
+            _uiState.value.onlineTracks.isEmpty() && _uiState.value.serverUrl.isNotBlank()
+        ) {
             refreshOnlineTracks()
+        }
+    }
+
+    fun requestJumpToList() {
+        _uiState.update { it.copy(jumpToListSeq = it.jumpToListSeq + 1) }
+        menuHaptic(0.75f)
+    }
+
+    fun updateCurrentTrackTag(title: String, artist: String, album: String) {
+        val track = _uiState.value.currentTrack ?: return
+        val cleanTitle = title.trim().ifBlank { track.title }
+        val cleanArtist = artist.trim().ifBlank { track.artist }
+        val cleanAlbum = album.trim().ifBlank { track.album }
+        settingsStore.saveTrackTagOverrides(track.id, cleanTitle, cleanArtist, cleanAlbum)
+        val updatedTrack = track.copy(title = cleanTitle, artist = cleanArtist, album = cleanAlbum)
+        replaceTrackInState(updatedTrack)
+    }
+
+    fun updateCurrentTrackCover(coverUri: String?) {
+        val track = _uiState.value.currentTrack ?: return
+        settingsStore.saveTrackCoverOverride(track.id, coverUri)
+        val updatedTrack = track.copy(coverUri = coverUri)
+        replaceTrackInState(updatedTrack)
+    }
+
+    private fun replaceTrackInState(updated: Track) {
+        queuedTracks = queuedTracks.map { if (it.id == updated.id) updated else it }
+        _uiState.update { state ->
+            state.copy(
+                currentTrack = if (state.currentTrack?.id == updated.id) updated else state.currentTrack,
+                offlineTracks = state.offlineTracks.map { if (it.id == updated.id) updated else it },
+                onlineTracks = state.onlineTracks.map { if (it.id == updated.id) updated else it },
+            )
         }
     }
 
@@ -350,7 +532,10 @@ class PlayerController(context: Context) {
         settingsStore.saveAppearance(next)
         _uiState.update { it.copy(appearance = next) }
         AudioFxEngine.setEqPreset(next.eqPreset)
-        AudioFxEngine.setVisualizerActive(appContext, next.visualizerMode != VisualizerMode.COVER, true)
+        val wantsVis = next.visualizerMode == VisualizerMode.BARS ||
+            next.visualizerMode == VisualizerMode.WAVE ||
+            next.visualizerMode == VisualizerMode.DISC
+        AudioFxEngine.setVisualizerActive(appContext, wantsVis, true)
         if (forceHaptic) {
             HapticFeedbackHelper.trigger(appContext, next.hapticsEnabled, next.hapticStrength, 1.15f)
         }
@@ -361,7 +546,7 @@ class PlayerController(context: Context) {
     }
 
     fun triggerUiTapHaptic() {
-        haptic(0.75f)
+        menuHaptic(0.75f)
     }
 
     fun saveLyricsForCurrentTrack(lrcText: String) {
@@ -374,9 +559,13 @@ class PlayerController(context: Context) {
                 currentRawLyrics = lrcText,
                 currentLyrics = parsed,
                 activeLyricIndex = activeIdx,
-                statusMessage = "Đã lưu lời bài hát",
+                statusMessage = if (lrcText.isBlank()) "Đã xóa lời bài hát" else "Đã lưu lời bài hát",
             )
         }
+    }
+
+    fun deleteLyricsForCurrentTrack() {
+        saveLyricsForCurrentTrack("")
     }
 
     fun startMinutesSleepTimer(minutes: Int) {
@@ -399,12 +588,17 @@ class PlayerController(context: Context) {
                     cancelSleepTimer()
                     break
                 }
-                val remMin = ((remMs + 59_999L) / 60_000L).toInt()
+                val remSec = ((remMs + 999L) / 1000L).toInt()
+                val label = if (remSec >= 60) {
+                    "${(remSec + 59) / 60}p"
+                } else {
+                    "${remSec}s"
+                }
                 _uiState.update {
                     it.copy(
                         sleepTimer = it.sleepTimer.copy(
                             active = true,
-                            remainingLabel = "${remMin}p",
+                            remainingLabel = label,
                         )
                     )
                 }
@@ -456,13 +650,15 @@ class PlayerController(context: Context) {
         }
     }
 
-    private fun onActiveTrackChanged(track: Track) {
+    private fun onActiveTrackChanged(track: Track, countPlay: Boolean) {
         settingsStore.saveLastTrackId(track.id)
+        val newCount = if (countPlay) settingsStore.incrementPlayCount(track.id) else settingsStore.getPlayCount(track.id)
+        val trackWithMeta = applyLocalOverrides(track).copy(playCount = newCount)
         scope.launch {
-            val enriched = if (track.source == TrackSource.OFFLINE && (track.bitDepth == 0 || track.sampleRateHz <= 44100)) {
-                OfflineMusicRepository.probeAudioSpec(appContext, track)
+            val enriched = if (trackWithMeta.source == TrackSource.OFFLINE && (trackWithMeta.bitDepth == 0 || trackWithMeta.sampleRateHz <= 44100)) {
+                OfflineMusicRepository.probeAudioSpec(appContext, trackWithMeta)
             } else {
-                track
+                trackWithMeta
             }
             val rawLyrics = enriched.lyrics?.takeIf { it.isNotBlank() }
                 ?: LrcParser.loadCompanionLrc(appContext, settingsStore, enriched).orEmpty()
@@ -472,7 +668,7 @@ class PlayerController(context: Context) {
             val posMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
             _uiState.update { state ->
-                val updatedOffline = if (enriched != track && enriched.source == TrackSource.OFFLINE) {
+                val updatedOffline = if (enriched.source == TrackSource.OFFLINE) {
                     state.offlineTracks.map { if (it.id == enriched.id) enriched else it }
                 } else state.offlineTracks
                 state.copy(
@@ -486,6 +682,21 @@ class PlayerController(context: Context) {
                 )
             }
         }
+    }
+
+    private fun applyLocalOverrides(track: Track): Track {
+        val titleOv = settingsStore.loadTrackTitleOverride(track.id)
+        val artistOv = settingsStore.loadTrackArtistOverride(track.id)
+        val albumOv = settingsStore.loadTrackAlbumOverride(track.id)
+        val coverOv = settingsStore.loadTrackCoverOverride(track.id)
+        val plays = settingsStore.getPlayCount(track.id)
+        return track.copy(
+            title = titleOv ?: track.title,
+            artist = artistOv ?: track.artist,
+            album = albumOv ?: track.album,
+            coverUri = coverOv ?: track.coverUri,
+            playCount = plays,
+        )
     }
 
     private fun startProgressLoop() {
@@ -546,11 +757,7 @@ class PlayerController(context: Context) {
             ?: _uiState.value.onlineTracks.firstOrNull { it.id == id }
 
     private fun currentVisiblePool(): List<Track> =
-        if (_uiState.value.activeSourceTab == TrackSource.ONLINE && _uiState.value.onlineTracks.isNotEmpty()) {
-            _uiState.value.onlineTracks
-        } else {
-            _uiState.value.offlineTracks.ifEmpty { _uiState.value.onlineTracks }
-        }
+        _uiState.value.offlineTracks.ifEmpty { _uiState.value.onlineTracks }
 
     private fun mergeTrackLists(base: List<Track>, extras: List<Track>): List<Track> {
         if (extras.isEmpty()) return base
@@ -570,5 +777,12 @@ class PlayerController(context: Context) {
     private fun haptic(multiplier: Float) {
         val ap = _uiState.value.appearance
         HapticFeedbackHelper.trigger(appContext, ap.hapticsEnabled, ap.hapticStrength, multiplier)
+    }
+
+    private fun menuHaptic(multiplier: Float) {
+        val ap = _uiState.value.appearance
+        if (ap.menuHapticEnabled) {
+            HapticFeedbackHelper.trigger(appContext, ap.hapticsEnabled, ap.hapticStrength, multiplier)
+        }
     }
 }
