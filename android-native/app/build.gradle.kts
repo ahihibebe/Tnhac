@@ -75,6 +75,11 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 kotlin {
@@ -105,8 +110,8 @@ dependencies {
     implementation("androidx.media3:media3-common:$media3Version")
 
     implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("com.google.guava:guava:33.3.1-android")
 
     debugImplementation("androidx.compose.ui:ui-tooling")

@@ -101,6 +101,8 @@ jobs:
           BT37="$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'build-tools;37\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)"
           if [ -n "$BT37" ]; then
             "$SDKMANAGER" --sdk_root="$SDK_DIR" "$BT37" || true
+          else
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "build-tools;36.0.0" || true
           fi
 
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
@@ -213,7 +215,7 @@ jobs:
           chmod +x gradlew
           for attempt in 1 2 3; do
             echo "Gradle assembleRelease attempt $attempt..."
-            if ./gradlew assembleRelease --no-daemon --max-workers=2; then
+            if ./gradlew assembleRelease --no-daemon --max-workers=2 --stacktrace; then
               exit 0
             fi
             sleep $((attempt * 8))

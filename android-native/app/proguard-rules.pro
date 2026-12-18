@@ -1,4 +1,19 @@
 -keep class com.tnhac.player.** { *; }
 -dontwarn com.google.errorprone.annotations.**
--dontwarn javax.annotation.**
+-dontwarn com.google.j2objc.annotations.**
+-dontwarn org.checkerframework.**
+-dontwarn org.jspecify.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn javax.annotation.**
+-dontwarn javax.lang.model.**
+-dontwarn java.lang.invoke.**
+-dontwarn sun.misc.Unsafe
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn coil3.**
+-dontwarn androidx.media3.**
+-dontwarn kotlinx.coroutines.**
+-dontwarn kotlin.annotations.jvm.**

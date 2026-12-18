@@ -1,5 +1,8 @@
 package com.tnhac.player.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -37,11 +40,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -54,9 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,7 +90,10 @@ fun SettingsSheet(
     var copiedKey by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val copyToClipboard = { text: String ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("TNhac", text))
+    }
     val appearance = state.appearance
 
     ModalBottomSheet(
@@ -102,7 +106,7 @@ fun SettingsSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f),
         ) {
-            TabRow(selectedTabIndex = activeTab) {
+            PrimaryTabRow(selectedTabIndex = activeTab) {
                 Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("Giao diện") })
                 Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("Equalizer") })
                 Tab(selected = activeTab == 2, onClick = { activeTab = 2 }, text = { Text("Thông tin") })
@@ -359,7 +363,7 @@ fun SettingsSheet(
                                         }
                                     },
                                     onCopy = {
-                                        clipboard.setText(AnnotatedString(INFO_FACEBOOK_URL))
+                                        copyToClipboard(INFO_FACEBOOK_URL)
                                         copiedKey = "fb"
                                     },
                                 )
@@ -374,7 +378,7 @@ fun SettingsSheet(
                                         }
                                     },
                                     onCopy = {
-                                        clipboard.setText(AnnotatedString(INFO_MESSENGER_URL))
+                                        copyToClipboard(INFO_MESSENGER_URL)
                                         copiedKey = "msg"
                                     },
                                 )
@@ -390,7 +394,7 @@ fun SettingsSheet(
                                         Text(INFO_BANK_ACCOUNT, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                     }
                                     OutlinedButton(onClick = {
-                                        clipboard.setText(AnnotatedString(INFO_BANK_ACCOUNT))
+                                        copyToClipboard(INFO_BANK_ACCOUNT)
                                         copiedKey = "bank"
                                     }) {
                                         Text(if (copiedKey == "bank") "Đã chép" else "Chép STK", fontSize = 12.sp)
