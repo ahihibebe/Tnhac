@@ -85,25 +85,7 @@ jobs:
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
           )
 
-          if ! "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-37"; then
-            PKG37="$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | head -n 1 || true)"
-            if [ -n "$PKG37" ]; then
-              "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "$PKG37"
-            else
-              "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools"
-            fi
-          fi
-
-          if [ ! -d "$SDK_DIR/platforms/android-37" ] && [ -d "$SDK_DIR/platforms/android-37.0" ]; then
-            ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
-          fi
-
-          BT37="$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'build-tools;37\.[0-9]+\.[0-9]+' | sort -V | tail -n 1 || true)"
-          if [ -n "$BT37" ]; then
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "$BT37" || true
-          else
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "build-tools;36.0.0" || true
-          fi
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
@@ -215,7 +197,7 @@ jobs:
           chmod +x gradlew
           for attempt in 1 2 3; do
             echo "Gradle assembleRelease attempt $attempt..."
-            if ./gradlew assembleRelease --no-daemon --max-workers=2 --stacktrace; then
+            if ./gradlew assembleRelease --no-daemon --max-workers=2 --stacktrace --console=plain; then
               exit 0
             fi
             sleep $((attempt * 8))
