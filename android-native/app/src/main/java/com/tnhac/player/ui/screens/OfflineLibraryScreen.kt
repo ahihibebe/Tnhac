@@ -70,6 +70,7 @@ import com.tnhac.player.model.FormatFilter
 import com.tnhac.player.model.OfflineSortBy
 import com.tnhac.player.model.Track
 import com.tnhac.player.player.PlayerUiState
+import com.tnhac.player.ui.components.PlaylistCuteScrollbar
 import com.tnhac.player.ui.components.TrackCoverImage
 import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.tnhacGlassPanel
@@ -363,18 +364,33 @@ fun OfflineLibraryScreen(
 
                         HorizontalDivider(color = Color.White.copy(alpha = 0.45f))
 
-                        OfflineTrackRowsList(
-                            tracks = filteredTracks,
-                            currentTrackId = state.currentTrack?.id,
-                            listState = listState,
-                            onPlayTrack = { t -> onPlayTrack(t, filteredTracks) },
-                            emptyHint = if (state.offlineTracks.isEmpty()) {
-                                "Danh sách chưa có bài hát nào. Bấm biểu tượng Thư mục hoặc Làm mới ở góc trên phải để quét nhạc."
-                            } else {
-                                "Không tìm thấy bài hát phù hợp."
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            OfflineTrackRowsList(
+                                tracks = filteredTracks,
+                                currentTrackId = state.currentTrack?.id,
+                                listState = listState,
+                                onPlayTrack = { t -> onPlayTrack(t, filteredTracks) },
+                                emptyHint = if (state.offlineTracks.isEmpty()) {
+                                    "Danh sách chưa có bài hát nào. Bấm biểu tượng Thư mục hoặc Làm mới ở góc trên phải để quét nhạc."
+                                } else {
+                                    "Không tìm thấy bài hát phù hợp."
+                                },
+                                hasRightScrollbar = filteredTracks.size > 6,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            PlaylistCuteScrollbar(
+                                listState = listState,
+                                itemCount = filteredTracks.size,
+                                getItemTitle = { idx -> filteredTracks.getOrNull(idx)?.title.orEmpty() },
+                                scrollbarStyle = appearance.playlistScrollbarStyle,
+                                seekbarStyle = appearance.seekbarStyle,
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
+                        }
                     }
 
                     // Tab 1: Thống kê
@@ -577,6 +593,7 @@ private fun OfflineTrackRowsList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onPlayTrack: (Track) -> Unit,
     emptyHint: String,
+    hasRightScrollbar: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTnhacPalette.current
@@ -594,7 +611,7 @@ private fun OfflineTrackRowsList(
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(bottom = 16.dp, end = if (hasRightScrollbar) 24.dp else 0.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->

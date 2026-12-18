@@ -1,5 +1,7 @@
 package com.tnhac.player.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -19,11 +21,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
@@ -35,14 +39,18 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +87,7 @@ import androidx.compose.ui.window.Popup
 import com.tnhac.player.model.AppearanceSettings
 import com.tnhac.player.model.EqPreset
 import com.tnhac.player.model.RepeatMode
+import com.tnhac.player.model.SleepTimerUiState
 import com.tnhac.player.model.Track
 import com.tnhac.player.model.TrackSource
 import com.tnhac.player.model.VisualizerMode
@@ -92,6 +103,7 @@ import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.tnhacGlassInner
 import com.tnhac.player.ui.theme.tnhacGlassPanel
 import com.tnhac.player.ui.theme.tnhacGlassSub
+import java.util.Calendar
 import java.util.Locale
 
 @Composable
@@ -108,12 +120,14 @@ fun PlayerScreen(
     onToggleFavorite: (String) -> Unit,
     onJumpToList: () -> Unit,
     onUpdateAppearance: ((AppearanceSettings) -> AppearanceSettings, Boolean) -> Unit,
+    onSearchLyricsOnline: (String?, String?) -> Unit,
     onSaveLyrics: (String) -> Unit,
     onDeleteLyrics: () -> Unit,
     onUpdateTrackTag: (String, String, String) -> Unit,
     onPickTrackCover: () -> Unit,
-    onClearTrackCover: () -> Unit,
+    onUpdateTrackCoverUri: (String?) -> Unit,
     onStartMinutesSleep: (Int) -> Unit,
+    onStartClockSleep: (Int, Int) -> Unit,
     onStartTracksSleep: (Int) -> Unit,
     onCancelSleep: () -> Unit,
     onSetSystemVolume: (Float) -> Unit,
@@ -131,9 +145,19 @@ fun PlayerScreen(
     var moreMenuOpen by remember { mutableStateOf(false) }
     var volumePopupOpen by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
-    var showTagDialog by remember { mutableStateOf(false) }
-    var showCoverDialog by remember { mutableStateOf(false) }
+    var editModalInitialTab by remember { mutableStateOf<Int?>(null) }
     var openLyricsEditorSeq by remember { mutableIntStateOf(0) }
+
+    val cardShakeX = remember { Animatable(0f) }
+    LaunchedEffect(state.diceShakeSeq) {
+        if (state.diceShakeSeq > 0) {
+            cardShakeX.animateTo(-10f, tween(55))
+            cardShakeX.animateTo(10f, tween(65))
+            cardShakeX.animateTo(-6f, tween(60))
+            cardShakeX.animateTo(6f, tween(60))
+            cardShakeX.animateTo(0f, tween(70))
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -146,6 +170,7 @@ fun PlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { translationX = cardShakeX.value }
                 .tnhacGlassPanel(
                     shape = RoundedCornerShape(glassCorner),
                     alpha = appearance.cardOpacity,
@@ -158,13 +183,11 @@ fun PlayerScreen(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                // Single-Row Player Toolbar
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    // Left group: Dice Shake + Visualizer Mode Selector
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -260,7 +283,6 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Right group: Active Sleep Badge + 5-Band EQ Selector + 3-Dot More Menu
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -396,7 +418,7 @@ fun PlayerScreen(
                                     enabled = track != null,
                                     onClick = {
                                         moreMenuOpen = false
-                                        showTagDialog = true
+                                        editModalInitialTab = 0
                                     },
                                 )
                                 DropdownMenuItem(
@@ -405,7 +427,7 @@ fun PlayerScreen(
                                     enabled = track != null,
                                     onClick = {
                                         moreMenuOpen = false
-                                        showCoverDialog = true
+                                        editModalInitialTab = 1
                                     },
                                 )
                                 DropdownMenuItem(
@@ -458,7 +480,6 @@ fun PlayerScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                // Stage Area (adapts smoothly to portrait and landscape)
                 if (isWide) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -480,13 +501,22 @@ fun PlayerScreen(
                                 barOpacity = appearance.visualizerBarOpacity,
                                 defaultCoverUri = appearance.defaultCoverUri,
                                 defaultCoverOpacity = appearance.defaultCoverOpacity,
+                                defaultCoverScale = appearance.defaultCoverScale,
+                                defaultCoverOffsetX = appearance.defaultCoverOffsetX,
+                                defaultCoverOffsetY = appearance.defaultCoverOffsetY,
                                 isPlaying = state.isPlaying,
                                 visualizerFrame = visualizerFrame,
                                 lyrics = state.currentLyrics,
                                 rawLyrics = state.currentRawLyrics,
                                 activeLyricIndex = state.activeLyricIndex,
+                                positionMs = state.positionMs,
+                                durationMs = state.durationMs,
+                                isSearchingLyrics = state.isSearchingLyrics,
+                                lyricsSearchError = state.lyricsSearchError,
                                 openLyricsEditorSeq = openLyricsEditorSeq,
                                 onSeekToSec = { sec -> onSeekMs((sec * 1000.0).toLong()) },
+                                onTogglePlayPause = onTogglePlayPause,
+                                onSearchLyricsOnline = onSearchLyricsOnline,
                                 onSaveLyrics = onSaveLyrics,
                                 onDeleteLyrics = onDeleteLyrics,
                                 onSwipeNext = onNext,
@@ -533,13 +563,22 @@ fun PlayerScreen(
                             barOpacity = appearance.visualizerBarOpacity,
                             defaultCoverUri = appearance.defaultCoverUri,
                             defaultCoverOpacity = appearance.defaultCoverOpacity,
+                            defaultCoverScale = appearance.defaultCoverScale,
+                            defaultCoverOffsetX = appearance.defaultCoverOffsetX,
+                            defaultCoverOffsetY = appearance.defaultCoverOffsetY,
                             isPlaying = state.isPlaying,
                             visualizerFrame = visualizerFrame,
                             lyrics = state.currentLyrics,
                             rawLyrics = state.currentRawLyrics,
                             activeLyricIndex = state.activeLyricIndex,
+                            positionMs = state.positionMs,
+                            durationMs = state.durationMs,
+                            isSearchingLyrics = state.isSearchingLyrics,
+                            lyricsSearchError = state.lyricsSearchError,
                             openLyricsEditorSeq = openLyricsEditorSeq,
                             onSeekToSec = { sec -> onSeekMs((sec * 1000.0).toLong()) },
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSearchLyricsOnline = onSearchLyricsOnline,
                             onSaveLyrics = onSaveLyrics,
                             onDeleteLyrics = onDeleteLyrics,
                             onSwipeNext = onNext,
@@ -574,11 +613,14 @@ fun PlayerScreen(
     }
 
     if (showSleepDialog) {
-        SleepTimerDialog(
-            active = state.sleepTimer.active,
-            currentLabel = state.sleepTimer.remainingLabel,
+        SleepTimerDialogV168(
+            sleepState = state.sleepTimer,
             onSelectMinutes = {
                 onStartMinutesSleep(it)
+                showSleepDialog = false
+            },
+            onSelectClock = { h, m ->
+                onStartClockSleep(h, m)
                 showSleepDialog = false
             },
             onSelectTracks = {
@@ -593,29 +635,24 @@ fun PlayerScreen(
         )
     }
 
-    if (showTagDialog && track != null) {
-        EditTrackTagDialog(
+    val activeEditTab = editModalInitialTab
+    if (activeEditTab != null && track != null) {
+        TrackEditModalV168(
             track = track,
-            onSave = { title, artist, album ->
+            initialTab = activeEditTab,
+            onSaveTag = { title, artist, album ->
                 onUpdateTrackTag(title, artist, album)
-                showTagDialog = false
+                editModalInitialTab = null
             },
-            onDismiss = { showTagDialog = false },
-        )
-    }
-
-    if (showCoverDialog && track != null) {
-        EditTrackCoverDialog(
-            track = track,
-            onPickCover = {
-                showCoverDialog = false
+            onPickCoverFile = {
+                editModalInitialTab = null
                 onPickTrackCover()
             },
-            onResetCover = {
-                onClearTrackCover()
-                showCoverDialog = false
+            onApplyCoverUri = { uriOrNull ->
+                onUpdateTrackCoverUri(uriOrNull)
+                editModalInitialTab = null
             },
-            onDismiss = { showCoverDialog = false },
+            onDismiss = { editModalInitialTab = null },
         )
     }
 }
@@ -649,7 +686,6 @@ private fun PlayerControlsSection(
     ) {
         HorizontalDivider(color = Color(0xFFE2E8F0).copy(alpha = 0.7f))
 
-        // 3-column Track Info Row: Volume on Left + Centered Title/Artist/Size + Balancing Spacer
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -803,7 +839,6 @@ private fun PlayerControlsSection(
             Spacer(Modifier.width(38.dp))
         }
 
-        // Mario / Cat-Yarn Seekbar Row ABOVE Transport Controls
         Row(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -841,7 +876,6 @@ private fun PlayerControlsSection(
             )
         }
 
-        // Single-Row 7 Transport Controls: Shuffle | Repeat | Prev | Play | Next | Favorite | Queue
         Row(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
@@ -960,159 +994,355 @@ private fun visualizerIcon(mode: VisualizerMode): ImageVector = when (mode) {
 }
 
 @Composable
-private fun SleepTimerDialog(
-    active: Boolean,
-    currentLabel: String,
+private fun SleepTimerDialogV168(
+    sleepState: SleepTimerUiState,
     onSelectMinutes: (Int) -> Unit,
+    onSelectClock: (Int, Int) -> Unit,
     onSelectTracks: (Int) -> Unit,
     onCancelTimer: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalTnhacPalette.current
+    var modeTab by remember { mutableIntStateOf(if (sleepState.active && sleepState.remainingTracks == null) 1 else 0) }
+    var trackCount by remember { mutableIntStateOf(sleepState.remainingTracks ?: 3) }
+
+    val initCal = remember {
+        Calendar.getInstance().apply { add(Calendar.MINUTE, 30) }
+    }
+    var targetHour by remember { mutableIntStateOf(initCal.get(Calendar.HOUR_OF_DAY)) }
+    var targetMin by remember { mutableIntStateOf(initCal.get(Calendar.MINUTE)) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Hẹn giờ ngủ", fontWeight = FontWeight.Bold) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(20.dp))
+                Text("Hẹn giờ tắt nhạc", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (active) {
-                    Text(
-                        text = "Đang bật: còn $currentLabel",
-                        color = palette.accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Text("Theo thời gian:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(10, 20, 30, 60).forEach { min ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.accentSoftBg)
-                                .border(1.dp, palette.accentBorder, RoundedCornerShape(10.dp))
-                                .clickable { onSelectMinutes(min) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Text("${min}p", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accentStrong)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (sleepState.active) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFE0E7FF))
+                            .border(1.dp, Color(0xFFA5B4FC), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (sleepState.remainingTracks != null) {
+                                    "Còn ${sleepState.remainingTracks} bài hát"
+                                } else {
+                                    val tm = if (sleepState.isTomorrow) " (ngày mai)" else ""
+                                    "Dừng lúc ${sleepState.targetTimeLabel}$tm"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF4338CA),
+                            )
+                            Text(
+                                text = sleepState.remainingLabel,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF312E81),
+                            )
+                        }
+                        TextButton(onClick = onCancelTimer) {
+                            Text("Tắt", fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
                         }
                     }
                 }
-                Text("Theo số bài hát:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1, 3, 5, 10).forEach { cnt ->
+
+                // 2 Tabs matching v1.68 SleepTimerModal
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color(0xFFF1F5F9))
+                        .padding(3.dp),
+                ) {
+                    listOf("Theo số bài", "Đến giờ").forEachIndexed { idx, label ->
+                        val sel = modeTab == idx
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFFF1F5F9))
-                                .clickable { onSelectTracks(cnt) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) Color.White else Color.Transparent)
+                                .clickable { modeTab = idx }
+                                .padding(vertical = 7.dp),
                         ) {
-                            Text("$cnt bài", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) palette.accent else Color(0xFF64748B),
+                            )
                         }
+                    }
+                }
+
+                if (modeTab == 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(1, 2, 3, 5, 10).forEach { cnt ->
+                            val sel = trackCount == cnt
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) palette.chipActiveBg else Color(0xFFF1F5F9))
+                                    .border(1.dp, if (sel) palette.accent else Color.Transparent, RoundedCornerShape(9.dp))
+                                    .clickable { trackCount = cnt }
+                                    .padding(vertical = 7.dp),
+                            ) {
+                                Text("$cnt", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (sel) palette.accent else Color(0xFF334155))
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        IconButton(
+                            onClick = { trackCount = (trackCount - 1).coerceIn(1, 99) },
+                            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFF1F5F9)),
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Giảm")
+                        }
+                        Text(
+                            text = "$trackCount bài",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                        IconButton(
+                            onClick = { trackCount = (trackCount + 1).coerceIn(1, 99) },
+                            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFF1F5F9)),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Tăng")
+                        }
+                    }
+
+                    Button(
+                        onClick = { onSelectTracks(trackCount) },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Dừng sau $trackCount bài hát", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(15, 30, 45, 60).forEach { mins ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(palette.accentSoftBg)
+                                    .border(1.dp, palette.accentBorder, RoundedCornerShape(9.dp))
+                                    .clickable { onSelectMinutes(mins) }
+                                    .padding(vertical = 7.dp),
+                            ) {
+                                Text("+${mins}p", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(onClick = { targetHour = (targetHour + 1) % 24 }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Add, contentDescription = null)
+                            }
+                            Text(String.format(Locale.US, "%02d", targetHour), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                            IconButton(onClick = { targetHour = (targetHour + 23) % 24 }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Remove, contentDescription = null)
+                            }
+                        }
+                        Text(":", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 10.dp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(onClick = { targetMin = (targetMin + 5) % 60 }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Add, contentDescription = null)
+                            }
+                            Text(String.format(Locale.US, "%02d", targetMin), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                            IconButton(onClick = { targetMin = (targetMin + 55) % 60 }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Remove, contentDescription = null)
+                            }
+                        }
+                    }
+
+                    val targetStr = String.format(Locale.US, "%02d:%02d", targetHour, targetMin)
+                    Button(
+                        onClick = { onSelectClock(targetHour, targetMin) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Hẹn dừng lúc $targetStr", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         },
         confirmButton = {
-            if (active) {
-                Button(onClick = onCancelTimer) { Text("Hủy hẹn giờ") }
-            } else {
-                TextButton(onClick = onDismiss) { Text("Đóng") }
+            if (sleepState.active) {
+                TextButton(onClick = onCancelTimer) {
+                    Text("Tắt hẹn giờ", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold)
+                }
             }
         },
         dismissButton = {
-            if (active) {
-                OutlinedButton(onClick = onDismiss) { Text("Đóng") }
-            }
+            TextButton(onClick = onDismiss) { Text("Đóng") }
         },
     )
 }
 
 @Composable
-private fun EditTrackTagDialog(
+private fun TrackEditModalV168(
     track: Track,
-    onSave: (String, String, String) -> Unit,
+    initialTab: Int,
+    onSaveTag: (String, String, String) -> Unit,
+    onPickCoverFile: () -> Unit,
+    onApplyCoverUri: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val palette = LocalTnhacPalette.current
+    var activeTab by remember(track.id, initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var titleDraft by remember(track.id) { mutableStateOf(track.title) }
     var artistDraft by remember(track.id) { mutableStateOf(track.artist) }
     var albumDraft by remember(track.id) { mutableStateOf(track.album) }
+    var coverUrlDraft by remember(track.id) { mutableStateOf(track.coverUri ?: "") }
+    val originalCover = remember(track.id) { track.coverUri }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit tag bài hát", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = titleDraft,
-                    onValueChange = { titleDraft = it },
-                    label = { Text("Tên bài hát") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = artistDraft,
-                    onValueChange = { artistDraft = it },
-                    label = { Text("Ca sĩ") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = albumDraft,
-                    onValueChange = { albumDraft = it },
-                    label = { Text("Album") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onSave(titleDraft, artistDraft, albumDraft) }) { Text("Lưu") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Hủy") }
-        },
-    )
-}
-
-@Composable
-private fun EditTrackCoverDialog(
-    track: Track,
-    onPickCover: () -> Unit,
-    onResetCover: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Ảnh cover bài hát", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                TrackCoverImage(
-                    coverUri = track.coverUri,
-                    contentDescription = track.title,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Chỉnh sửa thông tin bài hát", fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
-                        .size(140.dp)
-                        .clip(RoundedCornerShape(16.dp)),
-                )
-                Text(
-                    text = track.title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                )
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFF1F5F9))
+                        .padding(3.dp),
+                ) {
+                    listOf("Edit tag", "Ảnh cover bài hát").forEachIndexed { idx, label ->
+                        val sel = activeTab == idx
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) Color.White else Color.Transparent)
+                                .clickable { activeTab = idx }
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) palette.accent else Color(0xFF64748B),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        text = {
+            if (activeTab == 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = titleDraft,
+                        onValueChange = { titleDraft = it },
+                        label = { Text("Tên bài hát") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = artistDraft,
+                        onValueChange = { artistDraft = it },
+                        label = { Text("Ca sĩ") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = albumDraft,
+                        onValueChange = { albumDraft = it },
+                        label = { Text("Album") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TrackCoverImage(
+                        coverUri = coverUrlDraft.ifBlank { null },
+                        contentDescription = track.title,
+                        modifier = Modifier
+                            .size(124.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(14.dp)),
+                    )
+                    OutlinedTextField(
+                        value = coverUrlDraft,
+                        onValueChange = { coverUrlDraft = it },
+                        label = { Text("Link ảnh cover (https://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = onPickCoverFile, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Chọn từ máy", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { coverUrlDraft = "" },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Xóa cover", fontSize = 11.sp)
+                        }
+                    }
+                    if (coverUrlDraft != (originalCover ?: "")) {
+                        TextButton(onClick = { coverUrlDraft = originalCover ?: "" }) {
+                            Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Hoàn tác", fontSize = 11.5.sp)
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
-            Button(onClick = onPickCover) { Text("Chọn ảnh từ máy") }
+            if (activeTab == 0) {
+                Button(onClick = { onSaveTag(titleDraft, artistDraft, albumDraft) }) { Text("Lưu") }
+            } else {
+                Button(onClick = { onApplyCoverUri(coverUrlDraft.trim().takeIf { it.isNotEmpty() }) }) { Text("Áp dụng") }
+            }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onResetCover) { Text("Mặc định") }
-                TextButton(onClick = onDismiss) { Text("Đóng") }
-            }
+            TextButton(onClick = onDismiss) { Text("Đóng") }
         },
     )
 }

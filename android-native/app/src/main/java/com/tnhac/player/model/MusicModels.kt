@@ -54,14 +54,19 @@ enum class EqPreset(val id: String, val label: String, val gainsDb: List<Float>)
     }
 }
 
-enum class HapticStrength(val id: String, val label: String, val hint: String, val amplitude: Int, val durationMs: Long) {
-    SOFT("soft", "Nhẹ", "Rung nhẹ nhàng, tinh tế", 95, 14L),
-    MEDIUM("medium", "Tiêu chuẩn", "Cân bằng", 175, 22L),
-    STRONG("strong", "Mạnh", "Phản hồi rõ ràng", 255, 34L);
+enum class HapticStrength(val id: String, val label: String, val hint: String, val amplitude: Int) {
+    GENTLE("gentle", "Nhẹ nhàng", "Êm nhẹ", 115),
+    STANDARD("standard", "Tiêu chuẩn", "Cân bằng", 190),
+    CRISP("crisp", "Gõ nhịp", "2 nhịp gọn", 220),
+    STRONG("strong", "Mạnh mẽ", "Rõ lực", 255),
+    HEARTBEAT("heartbeat", "Nhịp tim", "Nhấn nhịp", 215);
 
     companion object {
-        fun fromId(id: String?): HapticStrength =
-            entries.firstOrNull { it.id == id } ?: MEDIUM
+        fun fromId(id: String?): HapticStrength = when (id) {
+            "soft" -> GENTLE
+            "medium" -> STANDARD
+            else -> entries.firstOrNull { it.id == id } ?: STANDARD
+        }
     }
 }
 
@@ -85,7 +90,20 @@ enum class SeekbarStyle(val id: String, val label: String) {
 
     companion object {
         fun fromId(id: String?): SeekbarStyle =
-            entries.firstOrNull { it.id == id } ?: CAT_YARN
+            entries.firstOrNull { it.id == id } ?: SNAIL
+    }
+}
+
+enum class PlaylistScrollbarStyle(val id: String, val label: String) {
+    CUTE_CAT("cute-cat", "Mèo đu dây"),
+    YARN_ROLL("yarn-roll", "Cuộn len"),
+    CAT_PAW("cat-paw", "Chân mèo"),
+    MUSIC_CLOUD("music-cloud", "Mây nhạc"),
+    MARIO("mario", "Nhân vật");
+
+    companion object {
+        fun fromId(id: String?): PlaylistScrollbarStyle =
+            entries.firstOrNull { it.id == id } ?: CUTE_CAT
     }
 }
 
@@ -233,7 +251,8 @@ data class AppearanceSettings(
     val visualizerBarOpacity: Float = 0.72f,
     val uiThemeColor: UiThemeColor = UiThemeColor.AUTO,
     val playButtonStyle: PlayButtonStyle = PlayButtonStyle.CAT_PAW,
-    val seekbarStyle: SeekbarStyle = SeekbarStyle.CAT_YARN,
+    val seekbarStyle: SeekbarStyle = SeekbarStyle.SNAIL,
+    val playlistScrollbarStyle: PlaylistScrollbarStyle = PlaylistScrollbarStyle.CUTE_CAT,
     val wallpaperUri: String = "",
     val blurRadiusDp: Float = 12f,
     val whiteVeilOpacity: Float = 0.72f,
@@ -243,11 +262,19 @@ data class AppearanceSettings(
     val glass3dEnabled: Boolean = true,
     val defaultCoverUri: String = "",
     val defaultCoverOpacity: Float = 1.0f,
+    val defaultCoverScale: Float = 100f,
+    val defaultCoverOffsetX: Float = 0f,
+    val defaultCoverOffsetY: Float = 0f,
+    val widgetSize: String = "medium",
+    val widgetGlassOpacity: Float = 0.22f,
+    val knittedWidgetEnabled: Boolean = true,
+    val buttonSoundsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val menuHapticEnabled: Boolean = true,
-    val hapticStrength: HapticStrength = HapticStrength.MEDIUM,
+    val hapticStrength: HapticStrength = HapticStrength.STANDARD,
     val shakeToNextEnabled: Boolean = true,
     val marqueeLines: List<String> = DEFAULT_MARQUEE_LINES,
+    val marqueeFileName: String = "",
     val eqPreset: EqPreset = EqPreset.FLAT,
 )
 
@@ -261,4 +288,7 @@ data class SleepTimerUiState(
     val remainingLabel: String = "",
     val remainingTracks: Int? = null,
     val targetEpochMs: Long? = null,
+    val isClockTimer: Boolean = false,
+    val targetTimeLabel: String = "",
+    val isTomorrow: Boolean = false,
 )

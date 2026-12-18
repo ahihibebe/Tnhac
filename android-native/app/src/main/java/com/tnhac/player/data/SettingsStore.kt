@@ -9,6 +9,7 @@ import com.tnhac.player.model.EqPreset
 import com.tnhac.player.model.HapticStrength
 import com.tnhac.player.model.OfflineSortBy
 import com.tnhac.player.model.PlayButtonStyle
+import com.tnhac.player.model.PlaylistScrollbarStyle
 import com.tnhac.player.model.RepeatMode
 import com.tnhac.player.model.SeekbarStyle
 import com.tnhac.player.model.UiThemeColor
@@ -31,7 +32,10 @@ class SettingsStore(context: Context) {
             visualizerBarOpacity = prefs.getFloat("visualizer_bar_opacity", 0.72f),
             uiThemeColor = UiThemeColor.fromId(prefs.getString("ui_theme_color", UiThemeColor.AUTO.id)),
             playButtonStyle = PlayButtonStyle.fromId(prefs.getString("play_button_style", PlayButtonStyle.CAT_PAW.id)),
-            seekbarStyle = SeekbarStyle.fromId(prefs.getString("seekbar_style", SeekbarStyle.CAT_YARN.id)),
+            seekbarStyle = SeekbarStyle.fromId(prefs.getString("seekbar_style", SeekbarStyle.SNAIL.id)),
+            playlistScrollbarStyle = PlaylistScrollbarStyle.fromId(
+                prefs.getString("playlist_scrollbar_style", PlaylistScrollbarStyle.CUTE_CAT.id)
+            ),
             wallpaperUri = prefs.getString("wallpaper_uri", "") ?: "",
             blurRadiusDp = prefs.getFloat("blur_radius_dp", 12f),
             whiteVeilOpacity = prefs.getFloat("white_veil_opacity", 0.72f),
@@ -41,11 +45,19 @@ class SettingsStore(context: Context) {
             glass3dEnabled = prefs.getBoolean("glass_3d_enabled", true),
             defaultCoverUri = prefs.getString("default_cover_uri", "") ?: "",
             defaultCoverOpacity = prefs.getFloat("default_cover_opacity", 1.0f),
+            defaultCoverScale = prefs.getFloat("default_cover_scale", 100f),
+            defaultCoverOffsetX = prefs.getFloat("default_cover_offset_x", 0f),
+            defaultCoverOffsetY = prefs.getFloat("default_cover_offset_y", 0f),
+            widgetSize = prefs.getString("widget_size", "medium") ?: "medium",
+            widgetGlassOpacity = prefs.getFloat("widget_glass_opacity", 0.22f),
+            knittedWidgetEnabled = prefs.getBoolean("knitted_widget_enabled", true),
+            buttonSoundsEnabled = prefs.getBoolean("button_sounds_enabled", true),
             hapticsEnabled = prefs.getBoolean("haptics_enabled", true),
             menuHapticEnabled = prefs.getBoolean("menu_haptic_enabled", true),
-            hapticStrength = HapticStrength.fromId(prefs.getString("haptic_strength", HapticStrength.MEDIUM.id)),
+            hapticStrength = HapticStrength.fromId(prefs.getString("haptic_strength", HapticStrength.STANDARD.id)),
             shakeToNextEnabled = prefs.getBoolean("shake_to_next_enabled", true),
             marqueeLines = marqueeLines,
+            marqueeFileName = prefs.getString("marquee_file_name", "") ?: "",
             eqPreset = EqPreset.fromId(prefs.getString("eq_preset", EqPreset.FLAT.id)),
         )
     }
@@ -58,6 +70,7 @@ class SettingsStore(context: Context) {
             .putString("ui_theme_color", settings.uiThemeColor.id)
             .putString("play_button_style", settings.playButtonStyle.id)
             .putString("seekbar_style", settings.seekbarStyle.id)
+            .putString("playlist_scrollbar_style", settings.playlistScrollbarStyle.id)
             .putString("wallpaper_uri", settings.wallpaperUri)
             .putFloat("blur_radius_dp", settings.blurRadiusDp)
             .putFloat("white_veil_opacity", settings.whiteVeilOpacity)
@@ -67,11 +80,19 @@ class SettingsStore(context: Context) {
             .putBoolean("glass_3d_enabled", settings.glass3dEnabled)
             .putString("default_cover_uri", settings.defaultCoverUri)
             .putFloat("default_cover_opacity", settings.defaultCoverOpacity)
+            .putFloat("default_cover_scale", settings.defaultCoverScale)
+            .putFloat("default_cover_offset_x", settings.defaultCoverOffsetX)
+            .putFloat("default_cover_offset_y", settings.defaultCoverOffsetY)
+            .putString("widget_size", settings.widgetSize)
+            .putFloat("widget_glass_opacity", settings.widgetGlassOpacity)
+            .putBoolean("knitted_widget_enabled", settings.knittedWidgetEnabled)
+            .putBoolean("button_sounds_enabled", settings.buttonSoundsEnabled)
             .putBoolean("haptics_enabled", settings.hapticsEnabled)
             .putBoolean("menu_haptic_enabled", settings.menuHapticEnabled)
             .putString("haptic_strength", settings.hapticStrength.id)
             .putBoolean("shake_to_next_enabled", settings.shakeToNextEnabled)
             .putString("marquee_lines", settings.marqueeLines.joinToString("\n"))
+            .putString("marquee_file_name", settings.marqueeFileName)
             .putString("eq_preset", settings.eqPreset.id)
             .apply()
     }

@@ -66,6 +66,19 @@ function installIconsAndDrawables() {
     );
   }
 
+  const builtinAssets = [
+    ['simple_minimal_cover_1796907660006.jpg', 'default_minimal_cover.jpg'],
+    ['wallpaper_minimal_clouds_1796010502154.jpg', 'wallpaper_minimal_clouds.jpg'],
+    ['wallpaper_botanical_glass_1796010501962.jpg', 'wallpaper_botanical_glass.jpg'],
+    ['wallpaper_acoustic_studio_1796010502263.jpg', 'wallpaper_acoustic_studio.jpg'],
+  ];
+  for (const [srcName, destName] of builtinAssets) {
+    const srcFile = path.join(rootDir, 'src', 'assets', 'images', srcName);
+    if (fs.existsSync(srcFile)) {
+      fs.copyFileSync(srcFile, path.join(drawableNodpiDir, destName));
+    }
+  }
+
   const iconsSrcDir = path.join(rootDir, 'public', 'android-icons');
   const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
   if (fs.existsSync(iconsSrcDir)) {

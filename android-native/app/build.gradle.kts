@@ -8,7 +8,7 @@ val envVersionName = System.getenv("APK_VERSION_NAME")
     ?.replace("\"", "")
     ?.replace("\\", "")
     ?.trim()
-    ?.takeIf { it.isNotEmpty() } ?: "1.0.0"
+    ?.takeIf { it.isNotEmpty() } ?: "1.68.0"
 val envServerUrl = System.getenv("TNHAC_SERVER_URL")
     ?.replace("\"", "")
     ?.replace("\\", "")

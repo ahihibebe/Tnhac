@@ -81,6 +81,8 @@ data class PlayerUiState(
     val serverUrl: String = "",
     val isScanningOffline: Boolean = false,
     val isLoadingOnline: Boolean = false,
+    val isSearchingLyrics: Boolean = false,
+    val lyricsSearchError: String = "",
     val statusMessage: String = "",
     val systemAudio: SystemAudioRouteState = SystemAudioRouteState(),
     val diceShakeSeq: Int = 0,
@@ -357,12 +359,11 @@ class PlayerController(context: Context) {
         ctrl.prepare()
         ctrl.play()
         onActiveTrackChanged(safeQueue[targetIdx], countPlay = true)
-        haptic(0.9f)
+        feedback(HapticEvent.PLAY, isMenu = false)
     }
 
     fun togglePlayPause() {
         val ctrl = mediaController ?: return
-        haptic(1.0f)
         if (ctrl.mediaItemCount == 0) {
             val activeList = currentVisiblePool()
             val target = _uiState.value.currentTrack ?: activeList.firstOrNull() ?: return
@@ -370,8 +371,10 @@ class PlayerController(context: Context) {
             return
         }
         if (ctrl.isPlaying) {
+            feedback(HapticEvent.PAUSE, isMenu = false)
             ctrl.pause()
         } else {
+            feedback(HapticEvent.PLAY, isMenu = false)
             if (ctrl.playbackState == Player.STATE_IDLE || ctrl.playbackState == Player.STATE_ENDED) {
                 if (ctrl.playbackState == Player.STATE_ENDED) ctrl.seekTo(0L)
                 ctrl.prepare()
@@ -382,7 +385,7 @@ class PlayerController(context: Context) {
 
     fun nextTrack() {
         val ctrl = mediaController ?: return
-        haptic(0.85f)
+        feedback(HapticEvent.NEXT, isMenu = false)
         if (ctrl.mediaItemCount == 0) {
             val pool = currentVisiblePool()
             val first = pool.firstOrNull() ?: return
@@ -399,7 +402,7 @@ class PlayerController(context: Context) {
 
     fun previousTrack() {
         val ctrl = mediaController ?: return
-        haptic(0.85f)
+        feedback(HapticEvent.PREV, isMenu = false)
         if (ctrl.currentPosition > 3000L) {
             ctrl.seekTo(0L)
             return
@@ -420,7 +423,7 @@ class PlayerController(context: Context) {
 
         val pool = queuedTracks.ifEmpty { currentVisiblePool() }
         if (pool.isEmpty()) return
-        haptic(1.15f)
+        feedback(HapticEvent.DICE, isMenu = false)
         _uiState.update { it.copy(diceShakeSeq = it.diceShakeSeq + 1) }
 
         val currentId = _uiState.value.currentTrack?.id
@@ -441,7 +444,7 @@ class PlayerController(context: Context) {
         settingsStore.saveShuffle(next)
         _uiState.update { it.copy(shuffleEnabled = next) }
         mediaController?.shuffleModeEnabled = next
-        haptic(0.8f)
+        feedback(HapticEvent.TOGGLE, isMenu = false)
     }
 
     fun cycleRepeatMode() {
@@ -449,7 +452,7 @@ class PlayerController(context: Context) {
         settingsStore.saveRepeatMode(next)
         _uiState.update { it.copy(repeatMode = next) }
         mediaController?.repeatMode = toMedia3RepeatMode(next)
-        haptic(0.8f)
+        feedback(HapticEvent.SELECT, isMenu = false)
     }
 
     fun toggleFavorite(trackId: String) {
@@ -458,7 +461,7 @@ class PlayerController(context: Context) {
         }
         settingsStore.saveFavorites(next)
         _uiState.update { it.copy(favoriteIds = next) }
-        haptic(0.95f)
+        feedback(HapticEvent.FAVORITE, isMenu = false)
     }
 
     fun setSearchQuery(query: String) {
@@ -467,23 +470,23 @@ class PlayerController(context: Context) {
 
     fun setOnlineFormatFilter(filter: FormatFilter) {
         _uiState.update { it.copy(onlineFormatFilter = filter) }
-        menuHaptic(0.65f)
+        feedback(HapticEvent.SELECT, isMenu = true)
     }
 
     fun setOfflineFormatFilter(filter: FormatFilter) {
         _uiState.update { it.copy(offlineFormatFilter = filter) }
-        menuHaptic(0.65f)
+        feedback(HapticEvent.SELECT, isMenu = true)
     }
 
     fun setOfflineSortBy(sortBy: OfflineSortBy) {
         settingsStore.saveOfflineSort(sortBy)
         _uiState.update { it.copy(offlineSortBy = sortBy) }
-        menuHaptic(0.7f)
+        feedback(HapticEvent.SELECT, isMenu = true)
     }
 
     fun setLibrarySourceFilter(source: LibrarySourceFilter) {
         _uiState.update { it.copy(librarySourceFilter = source) }
-        menuHaptic(0.7f)
+        feedback(HapticEvent.SELECT, isMenu = true)
         if ((source == LibrarySourceFilter.ONLINE || source == LibrarySourceFilter.ALL) &&
             _uiState.value.onlineTracks.isEmpty() && _uiState.value.serverUrl.isNotBlank()
         ) {
@@ -493,7 +496,7 @@ class PlayerController(context: Context) {
 
     fun requestJumpToList() {
         _uiState.update { it.copy(jumpToListSeq = it.jumpToListSeq + 1) }
-        menuHaptic(0.75f)
+        feedback(HapticEvent.TAP, isMenu = true)
     }
 
     fun updateCurrentTrackTag(title: String, artist: String, album: String) {
@@ -504,6 +507,7 @@ class PlayerController(context: Context) {
         settingsStore.saveTrackTagOverrides(track.id, cleanTitle, cleanArtist, cleanAlbum)
         val updatedTrack = track.copy(title = cleanTitle, artist = cleanArtist, album = cleanAlbum)
         replaceTrackInState(updatedTrack)
+        feedback(HapticEvent.SELECT, isMenu = true)
     }
 
     fun updateCurrentTrackCover(coverUri: String?) {
@@ -511,6 +515,7 @@ class PlayerController(context: Context) {
         settingsStore.saveTrackCoverOverride(track.id, coverUri)
         val updatedTrack = track.copy(coverUri = coverUri)
         replaceTrackInState(updatedTrack)
+        feedback(HapticEvent.SELECT, isMenu = true)
     }
 
     private fun replaceTrackInState(updated: Track) {
@@ -537,16 +542,76 @@ class PlayerController(context: Context) {
             next.visualizerMode == VisualizerMode.DISC
         AudioFxEngine.setVisualizerActive(appContext, wantsVis, true)
         if (forceHaptic) {
-            HapticFeedbackHelper.trigger(appContext, next.hapticsEnabled, next.hapticStrength, 1.15f)
+            HapticFeedbackHelper.trigger(appContext, next.hapticsEnabled, next.hapticStrength, HapticEvent.DICE, force = true)
         }
     }
 
     fun previewHaptic(strength: HapticStrength) {
-        HapticFeedbackHelper.trigger(appContext, true, strength, 1.15f)
+        HapticFeedbackHelper.trigger(appContext, true, strength, HapticEvent.DICE, force = true)
     }
 
-    fun triggerUiTapHaptic() {
-        menuHaptic(0.75f)
+    fun triggerUiTapHaptic(event: HapticEvent = HapticEvent.TAP) {
+        feedback(event, isMenu = true)
+    }
+
+    fun importMarqueeFromTxtUri(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val content = appContext.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    .orEmpty()
+                val parsed = content.split('\n', '\r')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (parsed.isNotEmpty()) {
+                    val fileName = runCatching {
+                        androidx.documentfile.provider.DocumentFile.fromSingleUri(appContext, uri)?.name
+                    }.getOrNull().orEmpty().ifBlank { "marquee.txt" }
+                    updateAppearance({ it.copy(marqueeLines = parsed, marqueeFileName = fileName) }, false)
+                    _uiState.update { it.copy(statusMessage = "Đã nạp ${parsed.size} dòng chữ chạy từ $fileName") }
+                }
+            }
+        }
+    }
+
+    fun searchLyricsOnline(overrideTitle: String? = null, overrideArtist: String? = null) {
+        val track = _uiState.value.currentTrack ?: return
+        if (_uiState.value.isSearchingLyrics) return
+        val searchTitle = overrideTitle?.trim()?.takeIf { it.isNotEmpty() } ?: track.title
+        val searchArtist = overrideArtist?.trim() ?: track.artist
+        scope.launch {
+            _uiState.update { it.copy(isSearchingLyrics = true, lyricsSearchError = "") }
+            val result = OnlineMusicRepository.searchOnlineLyrics(
+                rawTitle = searchTitle,
+                rawArtist = searchArtist,
+                durationSec = track.durationSec,
+                fileName = track.fileName,
+                serverBaseUrl = _uiState.value.serverUrl,
+            )
+            result.onSuccess { found ->
+                LrcParser.saveLrcToStorage(appContext, settingsStore, track, found.lyrics)
+                val parsed = LrcParser.parse(found.lyrics)
+                val activeIdx = LrcParser.findActiveLineIndex(parsed, _uiState.value.positionMs / 1000.0)
+                _uiState.update {
+                    it.copy(
+                        isSearchingLyrics = false,
+                        lyricsSearchError = "",
+                        currentRawLyrics = found.lyrics,
+                        currentLyrics = parsed,
+                        activeLyricIndex = activeIdx,
+                        statusMessage = if (found.synced) "Đã tải lời đồng bộ karaoke" else "Đã tải lời bài hát",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingLyrics = false,
+                        lyricsSearchError = err.message ?: "Không tìm thấy lời bài hát.",
+                    )
+                }
+            }
+        }
     }
 
     fun saveLyricsForCurrentTrack(lrcText: String) {
@@ -559,6 +624,7 @@ class PlayerController(context: Context) {
                 currentRawLyrics = lrcText,
                 currentLyrics = parsed,
                 activeLyricIndex = activeIdx,
+                lyricsSearchError = "",
                 statusMessage = if (lrcText.isBlank()) "Đã xóa lời bài hát" else "Đã lưu lời bài hát",
             )
         }
@@ -569,14 +635,47 @@ class PlayerController(context: Context) {
     }
 
     fun startMinutesSleepTimer(minutes: Int) {
-        sleepClockJob?.cancel()
         val targetMs = System.currentTimeMillis() + minutes.coerceAtLeast(1) * 60_000L
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = targetMs }
+        val hhmm = String.format(java.util.Locale.US, "%02d:%02d", cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
+        startEpochSleepTimer(targetMs, isClock = false, targetTimeLabel = hhmm, isTomorrow = false)
+    }
+
+    fun startClockSleepTimer(hour: Int, minute: Int) {
+        val now = java.util.Calendar.getInstance()
+        val target = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(java.util.Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        var tomorrow = false
+        if (target.timeInMillis <= now.timeInMillis) {
+            target.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            tomorrow = true
+        }
+        val hhmm = String.format(java.util.Locale.US, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        startEpochSleepTimer(target.timeInMillis, isClock = true, targetTimeLabel = hhmm, isTomorrow = tomorrow)
+    }
+
+    private fun startEpochSleepTimer(targetMs: Long, isClock: Boolean, targetTimeLabel: String, isTomorrow: Boolean) {
+        sleepClockJob?.cancel()
+        fun formatRemaining(remMs: Long): String {
+            val totalSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(0)
+            val h = totalSec / 3600
+            val m = (totalSec % 3600) / 60
+            val s = totalSec % 60
+            return String.format(java.util.Locale.US, "%02d:%02d:%02d", h, m, s)
+        }
         _uiState.update {
             it.copy(
                 sleepTimer = SleepTimerUiState(
                     active = true,
-                    remainingLabel = "${minutes}p",
+                    remainingLabel = formatRemaining(targetMs - System.currentTimeMillis()),
                     targetEpochMs = targetMs,
+                    isClockTimer = isClock,
+                    targetTimeLabel = targetTimeLabel,
+                    isTomorrow = isTomorrow,
                 )
             )
         }
@@ -588,24 +687,18 @@ class PlayerController(context: Context) {
                     cancelSleepTimer()
                     break
                 }
-                val remSec = ((remMs + 999L) / 1000L).toInt()
-                val label = if (remSec >= 60) {
-                    "${(remSec + 59) / 60}p"
-                } else {
-                    "${remSec}s"
-                }
                 _uiState.update {
                     it.copy(
                         sleepTimer = it.sleepTimer.copy(
                             active = true,
-                            remainingLabel = label,
+                            remainingLabel = formatRemaining(remMs),
                         )
                     )
                 }
                 delay(1000L)
             }
         }
-        haptic(0.9f)
+        feedback(HapticEvent.SELECT, isMenu = false)
     }
 
     fun startTrackSleepTimer(trackCount: Int) {
@@ -620,7 +713,7 @@ class PlayerController(context: Context) {
                 )
             )
         }
-        haptic(0.9f)
+        feedback(HapticEvent.SELECT, isMenu = false)
     }
 
     fun cancelSleepTimer() {
@@ -677,6 +770,8 @@ class PlayerController(context: Context) {
                     currentRawLyrics = rawLyrics,
                     currentLyrics = parsed,
                     activeLyricIndex = LrcParser.findActiveLineIndex(parsed, posMs / 1000.0),
+                    isSearchingLyrics = false,
+                    lyricsSearchError = "",
                     durationMs = durMs,
                     positionMs = posMs,
                 )
@@ -774,15 +869,15 @@ class PlayerController(context: Context) {
         return merged
     }
 
-    private fun haptic(multiplier: Float) {
+    private fun feedback(event: HapticEvent, isMenu: Boolean) {
         val ap = _uiState.value.appearance
-        HapticFeedbackHelper.trigger(appContext, ap.hapticsEnabled, ap.hapticStrength, multiplier)
+        UiSoundHelper.play(ap.buttonSoundsEnabled, event)
+        if (!isMenu || ap.menuHapticEnabled) {
+            HapticFeedbackHelper.trigger(appContext, ap.hapticsEnabled, ap.hapticStrength, event)
+        }
     }
 
     private fun menuHaptic(multiplier: Float) {
-        val ap = _uiState.value.appearance
-        if (ap.menuHapticEnabled) {
-            HapticFeedbackHelper.trigger(appContext, ap.hapticsEnabled, ap.hapticStrength, multiplier)
-        }
+        feedback(HapticEvent.TAP, isMenu = true)
     }
 }

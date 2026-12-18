@@ -17,13 +17,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tnhac.player.R
 import com.tnhac.player.model.PlayButtonStyle
 import com.tnhac.player.ui.theme.LocalTnhacPalette
@@ -503,3 +510,218 @@ fun TTPodDiceIcon(
         )
     }
 }
+
+@Composable
+fun HapticSignalBars(
+    strength: com.tnhac.player.model.HapticStrength,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val heights = when (strength) {
+        com.tnhac.player.model.HapticStrength.GENTLE -> listOf(0.45f, 0.25f, 0.25f)
+        com.tnhac.player.model.HapticStrength.STANDARD -> listOf(0.55f, 0.80f, 0.35f)
+        com.tnhac.player.model.HapticStrength.CRISP -> listOf(0.95f, 0.30f, 0.95f)
+        com.tnhac.player.model.HapticStrength.STRONG -> listOf(0.75f, 0.92f, 1.0f)
+        com.tnhac.player.model.HapticStrength.HEARTBEAT -> listOf(0.45f, 1.0f, 0.65f)
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+        modifier = modifier.height(14.dp),
+    ) {
+        heights.forEach { frac ->
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight(frac)
+                    .clip(RoundedCornerShape(50))
+                    .background(tint)
+            )
+        }
+    }
+}
+
+@Composable
+fun PlayButtonStylePreview(
+    style: PlayButtonStyle,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    TnhacPlayButton(
+        style = style,
+        isPlaying = false,
+        enabled = true,
+        sizeDp = 34.dp,
+        onClick = {},
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun KnittedPlayerWidgetPreview(
+    track: com.tnhac.player.model.Track?,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    widgetSize: String,
+    widgetGlassOpacity: Float,
+    playButtonStyle: PlayButtonStyle,
+    defaultCoverUri: String,
+    defaultCoverOpacity: Float,
+    onCycleWidgetSize: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTnhacPalette.current
+    val glassAlpha = widgetGlassOpacity.coerceIn(0.06f, 0.75f)
+    val cardHeight = when (widgetSize) {
+        "compact" -> 74.dp
+        "large" -> 122.dp
+        else -> 94.dp
+    }
+    val sizeLabel = when (widgetSize) {
+        "compact" -> "Nhỏ"
+        "large" -> "Lớn"
+        else -> "Vừa"
+    }
+    val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0.35f
+
+    Box(
+        modifier = modifier
+            .height(cardHeight)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = glassAlpha))
+            .border(1.2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (widgetSize == "compact") 44.dp else 54.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(12.dp)),
+                ) {
+                    TrackCoverImage(
+                        coverUri = track?.coverUri,
+                        defaultCoverUri = defaultCoverUri.ifBlank { null },
+                        defaultCoverOpacity = defaultCoverOpacity,
+                        contentDescription = track?.title ?: "Widget",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        OscillatingKnittedBadge(isPlaying = isPlaying, sizeDp = 15.dp)
+                        Text(
+                            text = track?.title ?: "Trình Phát TNhạc",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.heading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        MiniPlayerWaveform(active = isPlaying, accentColor = palette.accent)
+                    }
+                    Text(
+                        text = track?.artist?.takeIf { it.isNotBlank() } ?: "Widget TNhạc · $sizeLabel",
+                        fontSize = 10.5.sp,
+                        color = palette.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(Modifier.width(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TnhacStepButton(style = playButtonStyle, isNext = false, sizeDp = 28.dp, onClick = onPrev)
+                    TnhacPlayButton(
+                        style = playButtonStyle,
+                        isPlaying = isPlaying,
+                        enabled = true,
+                        sizeDp = 34.dp,
+                        onClick = onTogglePlayPause,
+                    )
+                    TnhacStepButton(style = playButtonStyle, isNext = true, sizeDp = 28.dp, onClick = onNext)
+                }
+            }
+
+            if (widgetSize != "compact") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.seekbarTrack),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(frac)
+                                .background(palette.accent)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accentSoftBg)
+                            .border(1.dp, palette.accentBorder, RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCycleWidgetSize)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "Cỡ: $sizeLabel →",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.accentSoftBg)
+                        .clickable(onClick = onCycleWidgetSize)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "Cỡ: $sizeLabel →",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                    )
+                }
+            }
+        }
+    }
+}
+

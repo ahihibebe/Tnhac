@@ -11,6 +11,7 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -53,13 +54,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.FormatListNumbered
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +98,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.tnhac.player.model.DEFAULT_MARQUEE_LINES
 import com.tnhac.player.player.AudioFxEngine
+import com.tnhac.player.player.HapticEvent
 import com.tnhac.player.player.PlayerController
 import com.tnhac.player.player.PlayerUiState
 import com.tnhac.player.player.VisualizerFrame
@@ -104,8 +116,8 @@ import com.tnhac.player.ui.screens.formatDurationMs
 import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.TnhacTheme
 import com.tnhac.player.ui.theme.tnhacGlassPanel
+import com.tnhac.player.ui.theme.tnhacGlassSub
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -185,6 +197,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 }
 
+private fun resolveBuiltinWallpaperRes(uri: String): Int? = when (uri) {
+    "builtin://clouds" -> R.drawable.wallpaper_minimal_clouds
+    "builtin://botanical" -> R.drawable.wallpaper_botanical_glass
+    "builtin://studio" -> R.drawable.wallpaper_acoustic_studio
+    else -> null
+}
+
 @Composable
 private fun TnhacNativeRoot(
     controller: PlayerController,
@@ -198,6 +217,7 @@ private fun TnhacNativeRoot(
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
     var settingsOpen by remember { mutableStateOf(false) }
+    var castModalOpen by remember { mutableStateOf(false) }
 
     val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -270,6 +290,14 @@ private fun TnhacNativeRoot(
         }
     }
 
+    val marqueeTxtPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            controller.importMarqueeFromTxtUri(uri)
+        }
+    }
+
     LaunchedEffect(Unit) {
         val needed = buildList {
             if (ContextCompat.checkSelfPermission(context, audioPerm) != PackageManager.PERMISSION_GRANTED) {
@@ -303,8 +331,22 @@ private fun TnhacNativeRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Wallpaper or pastel gradient shell backdrop
-        if (appearance.wallpaperUri.isNotBlank()) {
+        val builtinRes = resolveBuiltinWallpaperRes(appearance.wallpaperUri)
+        if (builtinRes != null) {
+            Image(
+                painter = painterResource(id = builtinRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(appearance.blurRadiusDp.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = appearance.whiteVeilOpacity))
+            )
+        } else if (appearance.wallpaperUri.isNotBlank()) {
             AsyncImage(
                 model = appearance.wallpaperUri,
                 contentDescription = null,
@@ -340,14 +382,14 @@ private fun TnhacNativeRoot(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.White.copy(alpha = appearance.barOpacity.coerceIn(0.25f, 0.96f))),
+                        .background(Color.White.copy(alpha = appearance.barOpacity.coerceIn(0.05f, 0.96f))),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .windowInsetsPadding(WindowInsets.statusBars)
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -371,14 +413,14 @@ private fun TnhacNativeRoot(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Trình Phát TNhạc",
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = palette.heading,
                                 maxLines = 1,
                             )
                         }
 
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -405,13 +447,33 @@ private fun TnhacNativeRoot(
                                     .basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dp),
                             )
                         }
+
+                        Spacer(Modifier.width(6.dp))
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .tnhacGlassSub(RoundedCornerShape(9.dp), appearance.glass3dEnabled)
+                                .clickable {
+                                    controller.triggerUiTapHaptic()
+                                    controller.refreshSystemAudio()
+                                    castModalOpen = true
+                                },
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.systemAudio.isBluetooth) Icons.Rounded.Bluetooth else Icons.Rounded.Cast,
+                                contentDescription = "Phát qua thiết bị ngoài",
+                                tint = if (uiState.systemAudio.isBluetooth) Color(0xFF0284C7) else palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.72f))
                 }
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Docked Mini-Player whenever user is on Library or Playlist tab
                     val currentTrack = uiState.currentTrack
                     if (pagerState.currentPage != 0 && currentTrack != null) {
                         val progressFraction = if (uiState.durationMs > 0L) {
@@ -424,12 +486,11 @@ private fun TnhacNativeRoot(
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                 .tnhacGlassPanel(
                                     shape = RoundedCornerShape(16.dp),
-                                    alpha = appearance.miniBarGlassOpacity.coerceAtLeast(0.45f),
+                                    alpha = appearance.miniBarGlassOpacity.coerceIn(0.08f, 0.95f),
                                     glass3d = appearance.glass3dEnabled,
                                     cornerRadius = 16.dp,
                                 ),
                         ) {
-                            // Top 3.dp progress ribbon
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -469,6 +530,9 @@ private fun TnhacNativeRoot(
                                             coverUri = currentTrack.coverUri,
                                             defaultCoverUri = appearance.defaultCoverUri.ifBlank { null },
                                             defaultCoverOpacity = appearance.defaultCoverOpacity,
+                                            defaultCoverScale = appearance.defaultCoverScale,
+                                            defaultCoverOffsetX = appearance.defaultCoverOffsetX,
+                                            defaultCoverOffsetY = appearance.defaultCoverOffsetY,
                                             contentDescription = currentTrack.title,
                                             modifier = Modifier.fillMaxSize(),
                                         )
@@ -553,7 +617,6 @@ private fun TnhacNativeRoot(
                         }
                     }
 
-                    // Bottom 4-Tab Bar with sliding 1/4-width top accent indicator
                     val activeBottomTab = if (settingsOpen) 3 else pagerState.currentPage
                     val spinningTransition = rememberInfiniteTransition(label = "tabDisc")
                     val discAngle by spinningTransition.animateFloat(
@@ -566,7 +629,7 @@ private fun TnhacNativeRoot(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.White.copy(alpha = appearance.barOpacity.coerceIn(0.30f, 0.96f)))
+                            .background(Color.White.copy(alpha = appearance.barOpacity.coerceIn(0.05f, 0.96f)))
                             .windowInsetsPadding(WindowInsets.navigationBars),
                     ) {
                         HorizontalDivider(color = Color.White.copy(alpha = 0.72f))
@@ -682,12 +745,14 @@ private fun TnhacNativeRoot(
                         onToggleFavorite = controller::toggleFavorite,
                         onJumpToList = controller::requestJumpToList,
                         onUpdateAppearance = controller::updateAppearance,
+                        onSearchLyricsOnline = controller::searchLyricsOnline,
                         onSaveLyrics = controller::saveLyricsForCurrentTrack,
                         onDeleteLyrics = controller::deleteLyricsForCurrentTrack,
                         onUpdateTrackTag = controller::updateCurrentTrackTag,
                         onPickTrackCover = { trackCoverPickerLauncher.launch(arrayOf("image/*")) },
-                        onClearTrackCover = { controller.updateCurrentTrackCover(null) },
+                        onUpdateTrackCoverUri = controller::updateCurrentTrackCover,
                         onStartMinutesSleep = controller::startMinutesSleepTimer,
+                        onStartClockSleep = controller::startClockSleepTimer,
                         onStartTracksSleep = controller::startTrackSleepTimer,
                         onCancelSleep = controller::cancelSleepTimer,
                         onSetSystemVolume = controller::setSystemVolumeFraction,
@@ -733,11 +798,119 @@ private fun TnhacNativeRoot(
             onPreviewHaptic = controller::previewHaptic,
             onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*")) },
             onPickDefaultCover = { defaultCoverPickerLauncher.launch(arrayOf("image/*")) },
+            onImportMarqueeTxt = { marqueeTxtPickerLauncher.launch(arrayOf("text/plain")) },
             onPickOfflineFolder = { folderPickerLauncher.launch(null) },
             onClearOffline = controller::clearOfflineLibrary,
             onSaveServerUrl = { url -> controller.refreshOnlineTracks(url) },
+            onTogglePlayPause = controller::togglePlayPause,
+            onPrev = controller::previousTrack,
+            onNext = controller::nextTrack,
         )
     }
+
+    if (castModalOpen) {
+        AudioOutputCastDialog(
+            uiState = uiState,
+            onSetVolume = controller::setSystemVolumeFraction,
+            onOpenSystemOutput = {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        context.startActivity(Intent("com.android.settings.panel.action.MEDIA_OUTPUT"))
+                    } else {
+                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    }
+                }.onFailure {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    }
+                }
+            },
+            onDismiss = { castModalOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun AudioOutputCastDialog(
+    uiState: PlayerUiState,
+    onSetVolume: (Float) -> Unit,
+    onOpenSystemOutput: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalTnhacPalette.current
+    val sysAudio = uiState.systemAudio
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Cast, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                Text("Thiết bị phát & Truyền âm", fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (sysAudio.isBluetooth) Color(0xFFE0F2FE) else palette.accentSoftBg)
+                        .border(1.dp, if (sysAudio.isBluetooth) Color(0xFF7DD3FC) else palette.accentBorder, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (sysAudio.isBluetooth) Icons.Rounded.Bluetooth else Icons.Rounded.Speaker,
+                        contentDescription = null,
+                        tint = if (sysAudio.isBluetooth) Color(0xFF0284C7) else palette.accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (sysAudio.isBluetooth) "Đang phát qua Bluetooth" else "Đang phát qua loa máy / tai nghe dây",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F172A),
+                        )
+                        if (sysAudio.isBluetooth && sysAudio.deviceName.isNotBlank()) {
+                            Text(sysAudio.deviceName, fontSize = 11.5.sp, color = Color(0xFF0369A1))
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Text("Âm lượng đầu ra", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("${(sysAudio.volumeFraction * 100).toInt()}%", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Slider(
+                        value = if (sysAudio.isMuted) 0f else sysAudio.volumeFraction,
+                        onValueChange = onSetVolume,
+                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenSystemOutput,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Chọn thiết bị đầu ra Android", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Xong") }
+        },
+    )
 }
 
 @Composable
