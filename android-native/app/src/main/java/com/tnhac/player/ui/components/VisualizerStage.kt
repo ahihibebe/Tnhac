@@ -54,6 +54,7 @@ import com.tnhac.player.R
 import com.tnhac.player.model.LyricLine
 import com.tnhac.player.model.Track
 import com.tnhac.player.model.VisualizerMode
+import com.tnhac.player.player.AudioFxEngine
 import com.tnhac.player.player.VisualizerFrame
 import kotlin.math.PI
 import kotlin.math.abs
@@ -162,9 +163,9 @@ fun VisualizerStage(
     val smoothBars = remember { FloatArray(48) }
     val peakNormBars = remember { FloatArray(48) }
     val peakHoldSec = remember { FloatArray(48) }
+    val liveBands = remember { FloatArray(48) }
     val barPath = remember { Path() }
     val wavePulses = remember { mutableStateListOf<LaserWavePulse>() }
-    val latestFrame by rememberUpdatedState(visualizerFrame)
     val latestBarCount = remember { mutableIntStateOf(28) }
     val latestMaxBarHeightDp = remember { mutableFloatStateOf(110f) }
 
@@ -176,28 +177,33 @@ fun VisualizerStage(
                 if (lastNs != 0L) {
                     val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                     val dtFrames = dt * 60f
-                    val frameNow = latestFrame
                     animClock += dt * (if (isPlaying) 2.7f else 0.72f)
 
                     if (isPlaying) {
                         discCoverAngle = (discCoverAngle + dt * 20f) % 360f
                     }
 
-                    // Update BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and exact peak drop (1.35dp/frame @60Hz)
-                    val srcBands = frameNow.bands
+                    // Sample exact Web Audio-equivalent FFT (smoothingTimeConstant=0.76 @60Hz) directly once per frame
                     val barCountNow = latestBarCount.intValue.coerceIn(24, 48)
                     val maxBarHDp = latestMaxBarHeightDp.floatValue.coerceAtLeast(36f)
+                    val hasLiveFft = if (isPlaying) {
+                        AudioFxEngine.sampleLiveSpectrum(dt, liveBands)
+                    } else {
+                        false
+                    }
+
+                    // Update BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and exact peak drop (1.35dp/frame @60Hz)
                     val smoothKeep = 0.68f.pow(dtFrames)
                     val peakDropNorm = (1.35f / maxBarHDp) * dtFrames
                     for (i in 0 until barCountNow) {
                         val normI = i.toFloat() / barCountNow.toFloat()
                         val rawVal = if (isPlaying) {
-                            if (frameNow.isLiveFft && srcBands.isNotEmpty()) {
-                                val mappedPos = normI.coerceIn(0f, 1f) * (srcBands.size - 1).coerceAtLeast(0)
-                                val idx0 = floor(mappedPos).toInt().coerceIn(0, srcBands.lastIndex)
-                                val idx1 = min(srcBands.lastIndex, idx0 + 1)
+                            if (hasLiveFft) {
+                                val mappedPos = normI.coerceIn(0f, 1f) * (liveBands.size - 1)
+                                val idx0 = floor(mappedPos).toInt().coerceIn(0, liveBands.lastIndex)
+                                val idx1 = min(liveBands.lastIndex, idx0 + 1)
                                 val frac = mappedPos - idx0
-                                (srcBands[idx0] * (1f - frac) + srcBands[idx1] * frac).coerceIn(0f, 1f)
+                                (liveBands[idx0] * (1f - frac) + liveBands[idx1] * frac).coerceIn(0f, 1f)
                             } else {
                                 // Organic multi-band musical spectrum fallback before first PCM frame
                                 val beatPhase = animClock * 2.15f
@@ -232,10 +238,23 @@ fun VisualizerStage(
                         }
                     }
 
+                    // Derive bass, mid & energy cleanly from the same 60Hz live FFT snapshot
+                    var liveBass = 0f
+                    var liveMid = 0f
+                    var liveEnergy = 0f
+                    if (hasLiveFft) {
+                        for (b in 0 until 6) liveBass += liveBands[b]
+                        liveBass /= 6f
+                        for (b in 10 until 26) liveMid += liveBands[b]
+                        liveMid /= 16f
+                        for (b in 0 until liveBands.size) liveEnergy += liveBands[b]
+                        liveEnergy /= liveBands.size.toFloat()
+                    }
+
                     // DISC oscillating 3-arc white halo (exact TTPodVisualizer.tsx formula!)
                     val rawEnergy = if (isPlaying) {
-                        if (frameNow.isLiveFft) {
-                            frameNow.energy.coerceIn(0f, 1f)
+                        if (hasLiveFft) {
+                            liveEnergy.coerceIn(0f, 1f)
                         } else {
                             (0.28f + 0.36f * (0.5f + 0.5f * sin(animClock * 1.45f))).coerceIn(0.12f, 0.78f)
                         }
@@ -250,13 +269,12 @@ fun VisualizerStage(
                     // WAVE beat-triggered symmetrical drifting Gaussian pulse pairs
                     val nowSec = animClock
                     val bassNow = if (isPlaying) {
-                        if (frameNow.isLiveFft) frameNow.bass
+                        if (hasLiveFft) liveBass.coerceIn(0f, 1f)
                         else (0.34f + 0.42f * max(0f, sin(animClock * 1.65f))).coerceIn(0f, 1f)
                     } else 0f
                     val midNow = if (isPlaying) {
-                        if (frameNow.isLiveFft && srcBands.size >= 24) {
-                            srcBands.drop(10).take(16).average().toFloat().coerceIn(0f, 1f)
-                        } else (0.26f + 0.38f * max(0f, cos(animClock * 2.15f))).coerceIn(0f, 1f)
+                        if (hasLiveFft) liveMid.coerceIn(0f, 1f)
+                        else (0.26f + 0.38f * max(0f, cos(animClock * 2.15f))).coerceIn(0f, 1f)
                     } else 0f
 
                     if (isPlaying) {

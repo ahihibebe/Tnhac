@@ -620,7 +620,7 @@ fun PlaylistCuteScrollbar(
             ) {
                 // Floating speech bubble with cat ears / fluffy cloud puffs / mario pill
                 if (bubbleAlpha > 0.01f) {
-                    val bubbleYOffsetDp = if (scrollbarStyle == PlaylistScrollbarStyle.MARIO) 0.5.dp else (-2.5).dp
+                    val bubbleYOffsetDp = if (scrollbarStyle == PlaylistScrollbarStyle.MARIO) 0.dp else (-3).dp
                     ScrollbarLetterBubble(
                         letter = activeLetter,
                         style = scrollbarStyle,
@@ -628,7 +628,7 @@ fun PlaylistCuteScrollbar(
                             .align(Alignment.CenterEnd)
                             .offset {
                                 IntOffset(
-                                    x = with(density) { (-34.dp + bubbleShiftDp.dp).roundToPx() },
+                                    x = with(density) { (-33.dp + bubbleShiftDp.dp).roundToPx() },
                                     y = with(density) { bubbleYOffsetDp.roundToPx() },
                                 )
                             }
@@ -721,13 +721,13 @@ private fun ScrollbarLetterBubble(
     modifier: Modifier = Modifier,
 ) {
     val borderColor = when (style) {
-        PlaylistScrollbarStyle.MUSIC_CLOUD -> Color(0xFF7DD3FC)
-        PlaylistScrollbarStyle.MARIO -> Color(0xE67DD3FC)
-        else -> Color(0xE6F472B6)
+        PlaylistScrollbarStyle.MUSIC_CLOUD -> Color(0xFF7DD3FC) // sky-300
+        PlaylistScrollbarStyle.MARIO -> Color(0xE67DD3FC)       // sky-300/90
+        else -> Color(0xE6F9A8D4)                               // pink-300/90
     }
     val textColor = when (style) {
-        PlaylistScrollbarStyle.MUSIC_CLOUD, PlaylistScrollbarStyle.MARIO -> Color(0xFF0369A1)
-        else -> Color(0xFFE11D48)
+        PlaylistScrollbarStyle.MUSIC_CLOUD, PlaylistScrollbarStyle.MARIO -> Color(0xFF0369A1) // sky-700
+        else -> Color(0xFFE11D48)                                                             // rose-600
     }
     val gradientColors = when (style) {
         PlaylistScrollbarStyle.MUSIC_CLOUD -> listOf(Color.White, Color(0xFFF0F9FF), Color(0xFFEEF2FF))
@@ -738,16 +738,16 @@ private fun ScrollbarLetterBubble(
     val isMario = style == PlaylistScrollbarStyle.MARIO
     val pillWidthDp = if (isMario) 38.dp else 40.dp
     val pillHeightDp = 36.dp
-    val leftPadDp = 3.dp
-    val rightPadDp = 8.dp
-    val topPadDp = if (isMario) 4.dp else 10.dp
-    val bottomPadDp = 5.dp
+    val leftPadDp = 5.dp
+    val rightPadDp = 9.dp
+    val topPadDp = if (isMario) 6.dp else 12.dp
+    val bottomPadDp = 6.dp
     val totalWidthDp = pillWidthDp + leftPadDp + rightPadDp
     val totalHeightDp = pillHeightDp + topPadDp + bottomPadDp
 
     Box(modifier = modifier.size(width = totalWidthDp, height = totalHeightDp)) {
-        // Single unified speech bubble contour (pill + right pointer + cat ears / cloud puffs)
-        // filled and stroked in one pass so there are zero internal border seams.
+        // Single seamless speech bubble contour (exact web proportions: pill + 10x10 rotated
+        // rounded-square tail + perched cat ears or asymmetric top-left cloud puffs).
         Canvas(modifier = Modifier.fillMaxSize()) {
             val u = 1.dp.toPx()
             val left = leftPadDp.toPx()
@@ -766,14 +766,22 @@ private fun ScrollbarLetterBubble(
                 )
             }
 
-            // Right-pointing rounded speech tail tucked inside the pill semicircle
+            // Exact web tail: 10x10 rounded-[2px] square rotated 45° at -right-1.5 (peeks ~6dp past pill edge)
+            val tailCx = left + pillW + 1.0f * u
+            val tailHalf = 5.0f * u * 1.4142f // diagonal half-width (~7.07dp)
+            val tailCorner = 1.9f * u
             val tailPath = Path().apply {
-                moveTo(left + pillW - 10f * u, cy - 7.4f * u)
-                lineTo(left + pillW - 3.5f * u, cy - 7.4f * u)
-                lineTo(left + pillW + 4.2f * u, cy - 1.15f * u)
-                quadraticTo(left + pillW + 5.6f * u, cy, left + pillW + 4.2f * u, cy + 1.15f * u)
-                lineTo(left + pillW - 3.5f * u, cy + 7.4f * u)
-                lineTo(left + pillW - 10f * u, cy + 7.4f * u)
+                // Top vertex
+                moveTo(tailCx - tailCorner, cy - tailHalf + tailCorner)
+                quadraticTo(tailCx, cy - tailHalf, tailCx + tailCorner, cy - tailHalf + tailCorner)
+                // Right tip vertex (dainty rounded point)
+                lineTo(tailCx + tailHalf - tailCorner, cy - tailCorner)
+                quadraticTo(tailCx + tailHalf, cy, tailCx + tailHalf - tailCorner, cy + tailCorner)
+                // Bottom vertex
+                lineTo(tailCx + tailCorner, cy + tailHalf - tailCorner)
+                quadraticTo(tailCx, cy + tailHalf, tailCx - tailCorner, cy + tailHalf - tailCorner)
+                // Left vertex tucked deeply into pill body
+                lineTo(tailCx - tailHalf, cy)
                 close()
             }
 
@@ -781,29 +789,37 @@ private fun ScrollbarLetterBubble(
 
             when (style) {
                 PlaylistScrollbarStyle.MUSIC_CLOUD -> {
+                    // Exact web cloud puffs: left-2 -top-2 (14x10) and left-4.5 -top-2.5 (16x12)
                     val puffL = Path().apply {
-                        addOval(Rect(left + 8f * u, topPad - 5.6f * u, left + 22f * u, topPad + 7f * u))
+                        addOval(Rect(left + 8f * u, topPad - 8.0f * u, left + 22f * u, topPad + 4.5f * u))
                     }
                     val puffR = Path().apply {
-                        addOval(Rect(left + 17f * u, topPad - 7.5f * u, left + 33f * u, topPad + 7f * u))
+                        addOval(Rect(left + 18f * u, topPad - 10.0f * u, left + 34f * u, topPad + 4.5f * u))
                     }
                     unifiedPath = Path.combine(PathOperation.Union, unifiedPath, puffL)
                     unifiedPath = Path.combine(PathOperation.Union, unifiedPath, puffR)
                 }
                 PlaylistScrollbarStyle.MARIO -> Unit
                 else -> {
+                    // Exact web SVG cat ears (28x10 centered at pillW/2, perched at top - 8dp)
+                    val earOriginX = left + (pillW - 28f * u) * 0.5f
+                    val earOriginY = topPad - 8.0f * u
                     val earL = Path().apply {
-                        moveTo(left + 7.8f * u, topPad + 7f * u)
-                        lineTo(left + 10.8f * u, topPad - 5.4f * u)
-                        quadraticTo(left + 11.6f * u, topPad - 7.6f * u, left + 13.0f * u, topPad - 5.4f * u)
-                        lineTo(left + 17.2f * u, topPad + 7f * u)
+                        moveTo(earOriginX + 2.0f * u, earOriginY + 12.5f * u)
+                        lineTo(earOriginX + 2.5f * u, earOriginY + 9.0f * u)
+                        lineTo(earOriginX + 5.1f * u, earOriginY + 2.2f * u)
+                        quadraticTo(earOriginX + 5.8f * u, earOriginY + 0.5f * u, earOriginX + 6.7f * u, earOriginY + 2.1f * u)
+                        lineTo(earOriginX + 10.2f * u, earOriginY + 9.0f * u)
+                        lineTo(earOriginX + 10.5f * u, earOriginY + 12.5f * u)
                         close()
                     }
                     val earR = Path().apply {
-                        moveTo(left + 22.8f * u, topPad + 7f * u)
-                        lineTo(left + 27.0f * u, topPad - 5.4f * u)
-                        quadraticTo(left + 28.4f * u, topPad - 7.6f * u, left + 29.2f * u, topPad - 5.4f * u)
-                        lineTo(left + 32.2f * u, topPad + 7f * u)
+                        moveTo(earOriginX + 17.5f * u, earOriginY + 12.5f * u)
+                        lineTo(earOriginX + 17.8f * u, earOriginY + 9.0f * u)
+                        lineTo(earOriginX + 21.3f * u, earOriginY + 2.1f * u)
+                        quadraticTo(earOriginX + 22.2f * u, earOriginY + 0.5f * u, earOriginX + 22.9f * u, earOriginY + 2.2f * u)
+                        lineTo(earOriginX + 25.5f * u, earOriginY + 9.0f * u)
+                        lineTo(earOriginX + 26.0f * u, earOriginY + 12.5f * u)
                         close()
                     }
                     unifiedPath = Path.combine(PathOperation.Union, unifiedPath, earL)
@@ -811,19 +827,22 @@ private fun ScrollbarLetterBubble(
                 }
             }
 
-            // Soft unified ambient shadow wrapping the entire silhouette
-            translate(left = 0f, top = 2.4f * u) {
-                drawPath(path = unifiedPath, color = Color(0x0F0F172A))
+            // Soft Tailwind shadow-md equivalent wrapping the unified contour
+            translate(left = 0f, top = 3.6f * u) {
+                drawPath(path = unifiedPath, color = Color(0x0D0F172A))
             }
-            translate(left = 0f, top = 1.2f * u) {
+            translate(left = 0f, top = 2.0f * u) {
                 drawPath(path = unifiedPath, color = Color(0x140F172A))
+            }
+            translate(left = 0f, top = 0.8f * u) {
+                drawPath(path = unifiedPath, color = Color(0x0F0F172A))
             }
 
             // Seamless diagonal fill flowing across pill, ears/puffs, and tail
             val bgBrush = Brush.linearGradient(
                 colors = gradientColors,
-                start = Offset(left, if (isMario) topPad else topPad - 7.5f * u),
-                end = Offset(left + pillW + 5.6f * u, topPad + pillH),
+                start = Offset(left, if (isMario) topPad else topPad - 8f * u),
+                end = Offset(left + pillW + 6f * u, topPad + pillH),
             )
             drawPath(path = unifiedPath, brush = bgBrush)
 
@@ -831,21 +850,23 @@ private fun ScrollbarLetterBubble(
             drawPath(
                 path = unifiedPath,
                 color = borderColor,
-                style = Stroke(width = 1.15f * u, join = StrokeJoin.Round, cap = StrokeCap.Round),
+                style = Stroke(width = 1.1f * u, join = StrokeJoin.Round, cap = StrokeCap.Round),
             )
 
-            // Inner pink cat ear details tucked smoothly inside the unified ear lobes
+            // Exact inner pink cat ear patches matching web SVG
             if (style != PlaylistScrollbarStyle.MUSIC_CLOUD && style != PlaylistScrollbarStyle.MARIO) {
+                val earOriginX = left + (pillW - 28f * u) * 0.5f
+                val earOriginY = topPad - 8.0f * u
                 val earLIn = Path().apply {
-                    moveTo(left + 10.6f * u, topPad + 0.8f * u)
-                    lineTo(left + 11.7f * u, topPad - 3.9f * u)
-                    lineTo(left + 14.3f * u, topPad + 0.8f * u)
+                    moveTo(earOriginX + 4.8f * u, earOriginY + 8.2f * u)
+                    lineTo(earOriginX + 6.0f * u, earOriginY + 3.6f * u)
+                    lineTo(earOriginX + 8.0f * u, earOriginY + 8.2f * u)
                     close()
                 }
                 val earRIn = Path().apply {
-                    moveTo(left + 25.7f * u, topPad + 0.8f * u)
-                    lineTo(left + 28.3f * u, topPad - 3.9f * u)
-                    lineTo(left + 29.4f * u, topPad + 0.8f * u)
+                    moveTo(earOriginX + 20.0f * u, earOriginY + 8.2f * u)
+                    lineTo(earOriginX + 22.0f * u, earOriginY + 3.6f * u)
+                    lineTo(earOriginX + 23.2f * u, earOriginY + 8.2f * u)
                     close()
                 }
                 drawPath(path = earLIn, color = Color(0xFFF9A8D4))
@@ -862,7 +883,7 @@ private fun ScrollbarLetterBubble(
         ) {
             Text(
                 text = letter,
-                fontSize = 15.5.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Black,
                 color = textColor,
                 maxLines = 1,

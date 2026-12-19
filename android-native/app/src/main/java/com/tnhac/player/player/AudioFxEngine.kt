@@ -44,9 +44,18 @@ object AudioFxEngine {
     val fftTapProcessor: FftTapAudioProcessor by lazy {
         FftTapAudioProcessor(
             shouldCapture = { visualizerWanted && uiVisible },
-            onSpectrum = { rawBands -> publishPcmFft(rawBands) },
+            onSpectrum = { /* sampled directly by VisualizerStage at display refresh rate */ },
             onClear = { clearFrame() },
         )
+    }
+
+    /**
+     * Zero-allocation, zero-recomposition spectrum sampler called directly inside
+     * VisualizerStage's 60fps/120fps withFrameNanos loop.
+     */
+    fun sampleLiveSpectrum(dtSec: Float, outBands: FloatArray): Boolean {
+        if (!visualizerWanted || !uiVisible) return false
+        return fftTapProcessor.sampleSpectrumFrame(dtSec, outBands)
     }
 
     @Synchronized
@@ -72,28 +81,6 @@ object AudioFxEngine {
         if (!wanted || !visible) {
             clearFrame()
         }
-    }
-
-    @Synchronized
-    fun publishPcmFft(rawBands: FloatArray) {
-        if (!visualizerWanted || !uiVisible) return
-        val count = minOf(BAND_COUNT, rawBands.size)
-        var bassAccum = 0f
-        var energyAccum = 0f
-
-        for (i in 0 until count) {
-            val next = rawBands[i].coerceIn(0f, 1f)
-            smoothedBands[i] = next
-            if (i < 6) bassAccum += next
-            energyAccum += next
-        }
-
-        _frame.value = VisualizerFrame(
-            bands = smoothedBands.toList(),
-            bass = (bassAccum / 6f).coerceIn(0f, 1f),
-            energy = (energyAccum / BAND_COUNT.toFloat()).coerceIn(0f, 1f),
-            isLiveFft = true,
-        )
     }
 
     @Synchronized

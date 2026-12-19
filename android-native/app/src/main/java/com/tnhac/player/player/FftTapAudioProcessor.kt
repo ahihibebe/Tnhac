@@ -34,12 +34,12 @@ class FftTapAudioProcessor(
         const val FFT_SIZE = 512
         const val HALF_FFT = FFT_SIZE / 2
         const val BAND_COUNT = 48
-        const val MIN_FFT_INTERVAL_NS = 15_000_000L // ~66Hz max UI publish rate
         const val HOP_SIZE = 256
         const val SMOOTHING_TIME_CONSTANT = 0.76f // matches src/App.tsx analyser.smoothingTimeConstant
         const val MIN_DECIBELS = -100f
         const val MAX_DECIBELS = -30f
         const val DB_RANGE = MAX_DECIBELS - MIN_DECIBELS
+        const val LIVE_TIMEOUT_NS = 500_000_000L // 0.5s without PCM drops back gracefully
     }
 
     // Exact Web Audio AnalyserNode Blackman window (alpha = 0.16)
@@ -57,18 +57,34 @@ class FftTapAudioProcessor(
     private val sinTable = FloatArray(HALF_FFT) { i -> sin(-2.0 * PI * i / FFT_SIZE).toFloat() }
 
     private val sampleRing = FloatArray(FFT_SIZE)
-    private val smoothedMag = FloatArray(HALF_FFT)
+    private val fftReal = FloatArray(FFT_SIZE)
+    private val fftImag = FloatArray(FFT_SIZE)
+
+    // Decimation stride so 96kHz/192kHz Hi-Res FLAC keeps exact ~44.1/48kHz FFT bin spacing
+    private var decimationStride = 1
+    private var decimationCount = 0
+    private var decimationAccum = 0f
+
     private var ringWritePos = 0
     private var samplesFilled = 0
     private var samplesSinceLastFft = 0
-    private var lastFftNs = 0L
 
-    private val fftReal = FloatArray(FFT_SIZE)
-    private val fftImag = FloatArray(FFT_SIZE)
-    private val outBands = FloatArray(BAND_COUNT)
+    // Lock-protected handoff between ExoPlayer audio thread and 60fps UI render loop
+    private val specLock = Any()
+    private val latestMag = FloatArray(HALF_FFT)
+    private val frameAccumMag = FloatArray(HALF_FFT)
+    private val smoothedMag = FloatArray(HALF_FFT)
+    private var hasAccumulatedHop = false
+    private var hasLiveData = false
+    private var lastPcmNs = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         resetRing()
+        decimationStride = if (inputAudioFormat.sampleRate > 0) {
+            (inputAudioFormat.sampleRate / 48_000).coerceIn(1, 8)
+        } else {
+            1
+        }
         return when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT,
             C.ENCODING_PCM_FLOAT,
@@ -101,11 +117,19 @@ class FftTapAudioProcessor(
 
     private fun resetRing() {
         sampleRing.fill(0f)
-        smoothedMag.fill(0f)
         ringWritePos = 0
         samplesFilled = 0
         samplesSinceLastFft = 0
-        lastFftNs = 0L
+        decimationCount = 0
+        decimationAccum = 0f
+        synchronized(specLock) {
+            latestMag.fill(0f)
+            frameAccumMag.fill(0f)
+            smoothedMag.fill(0f)
+            hasAccumulatedHop = false
+            hasLiveData = false
+            lastPcmNs = 0L
+        }
     }
 
     private fun tapPcmSamples(buf: ByteBuffer, byteCount: Int) {
@@ -176,18 +200,30 @@ class FftTapAudioProcessor(
         }
     }
 
-    private fun pushSample(s: Float) {
-        sampleRing[ringWritePos] = s
+    private fun pushSample(rawSample: Float) {
+        val sample = if (decimationStride <= 1) {
+            rawSample
+        } else {
+            decimationAccum += rawSample
+            decimationCount += 1
+            if (decimationCount < decimationStride) return
+            val avg = decimationAccum / decimationStride.toFloat()
+            decimationAccum = 0f
+            decimationCount = 0
+            avg
+        }
+
+        sampleRing[ringWritePos] = sample
         ringWritePos = (ringWritePos + 1) and (FFT_SIZE - 1)
         if (samplesFilled < FFT_SIZE) samplesFilled += 1
         samplesSinceLastFft += 1
         if (samplesFilled >= FFT_SIZE && samplesSinceLastFft >= HOP_SIZE) {
             samplesSinceLastFft = 0
-            computeAndPublishSpectrum()
+            computeAndStoreSpectrum()
         }
     }
 
-    private fun computeAndPublishSpectrum() {
+    private fun computeAndStoreSpectrum() {
         // Copy chronologically from ring buffer into bit-reversed slots with Blackman window
         for (i in 0 until FFT_SIZE) {
             val srcIdx = (ringWritePos + i) and (FFT_SIZE - 1)
@@ -222,35 +258,67 @@ class FftTapAudioProcessor(
             size = size shl 1
         }
 
-        // Exact Web Audio AnalyserNode smoothing over magnitude bins (smoothingTimeConstant = 0.76)
         val normScale = 1f / FFT_SIZE.toFloat()
-        val k = SMOOTHING_TIME_CONSTANT
-        for (bin in 0 until HALF_FFT) {
-            val rawMag = hypot(fftReal[bin], fftImag[bin]) * normScale
-            smoothedMag[bin] = k * smoothedMag[bin] + (1f - k) * rawMag
-        }
-
-        // Throttle UI state emission to ~66Hz while keeping smoothedMag updated every hop
         val nowNs = System.nanoTime()
-        if (nowNs - lastFftNs < MIN_FFT_INTERVAL_NS) return
-        lastFftNs = nowNs
-
-        // Map bins identically to TTPodVisualizer.tsx: binLimit = floor(length * 0.72), pow(i/barCount, 1.15)
-        val binLimit = max(1, floor(HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT)
-        for (i in 0 until BAND_COUNT) {
-            val binIdx = floor((i.toFloat() / BAND_COUNT.toFloat()).pow(1.15f) * binLimit.toFloat())
-                .toInt()
-                .coerceIn(0, binLimit - 1)
-            val mag = smoothedMag[binIdx]
-            val dbNorm = if (mag <= 1e-6f) {
-                0f
-            } else {
-                val db = 20f * log10(mag)
-                ((db - MIN_DECIBELS) / DB_RANGE).coerceIn(0f, 1f)
+        synchronized(specLock) {
+            for (bin in 0 until HALF_FFT) {
+                val rawMag = hypot(fftReal[bin], fftImag[bin]) * normScale
+                latestMag[bin] = rawMag
+                // Capture transient peaks across hops inside the same display frame
+                if (!hasAccumulatedHop || rawMag > frameAccumMag[bin]) {
+                    frameAccumMag[bin] = rawMag
+                }
             }
-            outBands[i] = dbNorm
+            hasAccumulatedHop = true
+            hasLiveData = true
+            lastPcmNs = nowNs
         }
+        onSpectrum(FloatArray(0))
+    }
 
-        onSpectrum(outBands)
+    /**
+     * Called once per display frame (60Hz/120Hz) directly from Compose's withFrameNanos loop.
+     * Applies Web Audio AnalyserNode's exact smoothingTimeConstant (0.76 @60Hz) and power-curved
+     * log-dB band mapping matching TTPodVisualizer.tsx 1:1.
+     */
+    fun sampleSpectrumFrame(dtSec: Float, outBands: FloatArray): Boolean {
+        val count = outBands.size.coerceAtMost(BAND_COUNT)
+        if (count <= 0) return false
+        val nowNs = System.nanoTime()
+        val dtFrames = (dtSec * 60f).coerceIn(0.25f, 3.0f)
+        val k = SMOOTHING_TIME_CONSTANT.pow(dtFrames)
+        val invK = 1f - k
+
+        val binLimit = max(1, floor(HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT)
+        synchronized(specLock) {
+            if (!hasLiveData || nowNs - lastPcmNs > LIVE_TIMEOUT_NS) {
+                // Smoothly decay smoothedMag toward zero while inactive
+                for (bin in 0 until HALF_FFT) {
+                    smoothedMag[bin] *= k
+                }
+                return false
+            }
+
+            for (bin in 0 until HALF_FFT) {
+                val targetMag = if (hasAccumulatedHop) frameAccumMag[bin] else latestMag[bin]
+                smoothedMag[bin] = k * smoothedMag[bin] + invK * targetMag
+            }
+            hasAccumulatedHop = false
+
+            for (i in 0 until count) {
+                val binIdx = floor((i.toFloat() / count.toFloat()).pow(1.15f) * binLimit.toFloat())
+                    .toInt()
+                    .coerceIn(0, binLimit - 1)
+                val mag = smoothedMag[binIdx]
+                val dbNorm = if (mag <= 1e-6f) {
+                    0f
+                } else {
+                    val db = 20f * log10(mag)
+                    ((db - MIN_DECIBELS) / DB_RANGE).coerceIn(0f, 1f)
+                }
+                outBands[i] = dbNorm
+            }
+            return true
+        }
     }
 }
