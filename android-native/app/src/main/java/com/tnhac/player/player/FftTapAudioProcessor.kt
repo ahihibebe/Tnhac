@@ -35,9 +35,9 @@ class FftTapAudioProcessor(
         const val HALF_FFT = FFT_SIZE / 2
         const val BAND_COUNT = 48
         const val HOP_SIZE = 256
-        const val SMOOTHING_TIME_CONSTANT = 0.76f // matches src/App.tsx analyser.smoothingTimeConstant
-        const val MIN_DECIBELS = -100f
-        const val MAX_DECIBELS = -30f
+        const val SMOOTHING_TIME_CONSTANT = 0.58f // snappy TTPod transient response matching src/App.tsx
+        const val MIN_DECIBELS = -92f
+        const val MAX_DECIBELS = -24f
         const val DB_RANGE = MAX_DECIBELS - MIN_DECIBELS
         const val LIVE_TIMEOUT_NS = 500_000_000L // 0.5s without PCM drops back gracefully
     }
@@ -289,7 +289,8 @@ class FftTapAudioProcessor(
         val k = SMOOTHING_TIME_CONSTANT.pow(dtFrames)
         val invK = 1f - k
 
-        val binLimit = max(1, floor(HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT)
+        val binLimit = max(4, floor(HALF_FFT * 0.78f).toInt()).coerceAtMost(HALF_FFT)
+        val usableBins = max(2, binLimit - 2)
         synchronized(specLock) {
             if (!hasLiveData || nowNs - lastPcmNs > LIVE_TIMEOUT_NS) {
                 // Smoothly decay smoothedMag toward zero while inactive
@@ -305,18 +306,22 @@ class FftTapAudioProcessor(
             }
             hasAccumulatedHop = false
 
+            // Log-octave slice mapping (pow 1.55) with 65% peak + 35% avg matching TTPodVisualizer.tsx
             for (i in 0 until count) {
-                val binIdx = floor((i.toFloat() / count.toFloat()).pow(1.15f) * binLimit.toFloat())
-                    .toInt()
-                    .coerceIn(0, binLimit - 1)
-                val mag = smoothedMag[binIdx]
-                val dbNorm = if (mag <= 1e-6f) {
-                    0f
-                } else {
-                    val db = 20f * log10(mag)
-                    ((db - MIN_DECIBELS) / DB_RANGE).coerceIn(0f, 1f)
+                val t0 = i.toFloat() / count.toFloat()
+                val t1 = (i + 1).toFloat() / count.toFloat()
+                val b0 = (1 + floor(t0.pow(1.55f) * usableBins.toFloat()).toInt()).coerceIn(1, binLimit - 1)
+                val b1 = (1 + floor(t1.pow(1.55f) * usableBins.toFloat()).toInt()).coerceIn(b0 + 1, binLimit)
+                var sliceSum = 0f
+                var sliceMax = 0f
+                for (b in b0 until b1) {
+                    val m = smoothedMag[b]
+                    val norm = if (m <= 1e-6f) 0f else ((20f * log10(m) - MIN_DECIBELS) / DB_RANGE).coerceIn(0f, 1f)
+                    sliceSum += norm
+                    if (norm > sliceMax) sliceMax = norm
                 }
-                outBands[i] = dbNorm
+                val sliceAvg = sliceSum / (b1 - b0).coerceAtLeast(1).toFloat()
+                outBands[i] = (sliceMax * 0.65f + sliceAvg * 0.35f).coerceIn(0f, 1f)
             }
             return true
         }

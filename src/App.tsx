@@ -1468,7 +1468,7 @@ export default function App() {
       const source = ctx.createMediaElementSource(audioEl);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.76;
+      analyser.smoothingTimeConstant = 0.58;
 
       const filters = EQ_FREQUENCIES.map((freq, idx) => {
         const filter = ctx.createBiquadFilter();
