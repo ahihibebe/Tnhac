@@ -14,6 +14,10 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn coil3.**
+-keep class coil3.** { *; }
+-keep class * implements coil3.SingletonImageLoader$Factory { *; }
+-dontwarn okhttp3.internal.platform.**
 -dontwarn androidx.media3.**
 -dontwarn kotlinx.coroutines.**
 -dontwarn kotlin.annotations.jvm.**
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

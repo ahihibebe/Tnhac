@@ -41,7 +41,6 @@ object AudioFxEngine {
      * In-app PCM tap processor registered in ExoPlayer's DefaultAudioSink.
      * Delivers real beat-reactive FFT spectrum with zero RECORD_AUDIO permission.
      */
-    @UnstableApi
     val fftTapProcessor: FftTapAudioProcessor by lazy {
         FftTapAudioProcessor(
             shouldCapture = { visualizerWanted && uiVisible },

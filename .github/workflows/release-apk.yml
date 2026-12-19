@@ -191,18 +191,42 @@ jobs:
         env:
           TNHAC_SERVER_URL: ${{ vars.TNHAC_SERVER_URL }}
         run: |
+          set -o pipefail
           if [ ! -f local.properties ] && [ -n "${ANDROID_HOME:-}" ]; then
             printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           fi
           chmod +x gradlew
+          LOG_FILE="/tmp/gradle-build.log"
           for attempt in 1 2 3; do
             echo "Gradle assembleRelease attempt $attempt..."
-            if ./gradlew assembleRelease --no-daemon --max-workers=2 --stacktrace --console=plain; then
+            rm -f "$LOG_FILE"
+            if ./gradlew assembleRelease --no-daemon --max-workers=2 --console=plain 2>&1 | tee "$LOG_FILE"; then
               exit 0
             fi
-            sleep $((attempt * 8))
+            if grep -qE "Could not resolve|Connection reset|Read timed out|UnknownHostException|Temporary failure|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-out" "$LOG_FILE" && [ "$attempt" -lt 3 ]; then
+              echo "Transient network error detected, retrying in $((attempt * 8))s..."
+              sleep $((attempt * 8))
+              continue
+            fi
+            break
           done
+          echo ""
+          echo "========== GRADLE ERROR SUMMARY =========="
+          grep -nE "^> Task .* FAILED|^e: |ERROR:|FAILURE:|^\* What went wrong:|^Caused by:|OutOfMemoryError|Missing class|Unresolved reference|Compilation failed" "$LOG_FILE" | head -n 60 || true
+          echo "---------- WHAT WENT WRONG BLOCK ----------"
+          awk '/^\* What went wrong:/{flag=1; n=0} flag{print; n++; if(n>=25) exit}' "$LOG_FILE" || true
+          echo "---------- R8 MISSING RULES (IF ANY) ----------"
+          find app/build/outputs/mapping -name "missing_rules.txt" -exec head -n 60 {} + 2>/dev/null || true
+          echo "=========================================="
           exit 1
+
+      - name: Upload Gradle Build Log on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: /tmp/gradle-build.log
+          if-no-files-found: ignore
 
       - name: Package & Verify Release APK
         run: |
