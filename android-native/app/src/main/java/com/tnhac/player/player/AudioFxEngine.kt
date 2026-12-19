@@ -1,22 +1,14 @@
 package com.tnhac.player.player
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.audiofx.Equalizer
-import android.media.audiofx.Visualizer
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
-import androidx.core.content.ContextCompat
+import androidx.media3.common.util.UnstableApi
 import com.tnhac.player.model.EqPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.floor
-import kotlin.math.hypot
-import kotlin.math.log10
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
 
 @Immutable
 data class VisualizerFrame(
@@ -26,27 +18,46 @@ data class VisualizerFrame(
     val isLiveFft: Boolean = false,
 )
 
+@OptIn(UnstableApi::class)
 object AudioFxEngine {
+    private const val BAND_COUNT = 48
+
     private val _frame = MutableStateFlow(VisualizerFrame())
     val frame: StateFlow<VisualizerFrame> = _frame.asStateFlow()
 
     private var equalizer: Equalizer? = null
-    private var visualizer: Visualizer? = null
     private var currentSessionId: Int = 0
     private var currentPreset: EqPreset = EqPreset.FLAT
+
+    @Volatile
     private var visualizerWanted: Boolean = false
+
+    @Volatile
     private var uiVisible: Boolean = true
-    private val smoothedBands = FloatArray(48)
+
+    private val smoothedBands = FloatArray(BAND_COUNT)
+
+    /**
+     * In-app PCM tap processor registered in ExoPlayer's DefaultAudioSink.
+     * Delivers real beat-reactive FFT spectrum with zero RECORD_AUDIO permission.
+     */
+    @UnstableApi
+    val fftTapProcessor: FftTapAudioProcessor by lazy {
+        FftTapAudioProcessor(
+            shouldCapture = { visualizerWanted && uiVisible },
+            onSpectrum = { rawBands -> publishPcmFft(rawBands) },
+            onClear = { clearFrame() },
+        )
+    }
 
     @Synchronized
     fun attachSession(context: Context, audioSessionId: Int) {
         if (audioSessionId <= 0) return
         if (audioSessionId != currentSessionId) {
-            releaseInternal()
+            releaseEqualizerOnly()
             currentSessionId = audioSessionId
         }
         setupEqualizer(audioSessionId)
-        refreshVisualizerState(context)
     }
 
     @Synchronized
@@ -56,11 +67,40 @@ object AudioFxEngine {
         applyPresetToEqualizer(eq, preset)
     }
 
-    @Synchronized
     fun setVisualizerActive(context: Context, wanted: Boolean, visible: Boolean) {
         visualizerWanted = wanted
         uiVisible = visible
-        refreshVisualizerState(context)
+        if (!wanted || !visible) {
+            clearFrame()
+        }
+    }
+
+    @Synchronized
+    fun publishPcmFft(rawBands: FloatArray) {
+        if (!visualizerWanted || !uiVisible) return
+        val count = minOf(BAND_COUNT, rawBands.size)
+        var bassAccum = 0f
+        var energyAccum = 0f
+
+        for (i in 0 until count) {
+            val target = rawBands[i].coerceIn(0f, 1f)
+            val prev = smoothedBands[i]
+            val next = if (target > prev) {
+                prev * 0.28f + target * 0.72f
+            } else {
+                prev * 0.72f + target * 0.28f
+            }
+            smoothedBands[i] = next.coerceIn(0f, 1f)
+            if (i < 6) bassAccum += smoothedBands[i]
+            energyAccum += smoothedBands[i]
+        }
+
+        _frame.value = VisualizerFrame(
+            bands = smoothedBands.toList(),
+            bass = (bassAccum / 6f).coerceIn(0f, 1f),
+            energy = (energyAccum / BAND_COUNT.toFloat()).coerceIn(0f, 1f),
+            isLiveFft = true,
+        )
     }
 
     @Synchronized
@@ -71,7 +111,7 @@ object AudioFxEngine {
 
     @Synchronized
     fun release() {
-        releaseInternal()
+        releaseEqualizerOnly()
         currentSessionId = 0
         clearFrame()
     }
@@ -113,132 +153,7 @@ object AudioFxEngine {
         }
     }
 
-    private fun refreshVisualizerState(context: Context) {
-        val shouldRun = visualizerWanted && uiVisible && currentSessionId > 0
-        if (!shouldRun) {
-            try {
-                visualizer?.enabled = false
-            } catch (_: Throwable) {
-            }
-            if (!visualizerWanted) {
-                clearFrame()
-            }
-            return
-        }
-
-        val hasAudioPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudioPerm) {
-            _frame.value = _frame.value.copy(isLiveFft = false)
-            return
-        }
-
-        if (visualizer == null) {
-            try {
-                val capRange = Visualizer.getCaptureSizeRange()
-                val targetCaptureSize = 1024.coerceIn(capRange[0], capRange[1])
-                val vis = Visualizer(currentSessionId).apply {
-                    captureSize = targetCaptureSize
-                    val rate = min(Visualizer.getMaxCaptureRate(), 20_000)
-                    setDataCaptureListener(
-                        object : Visualizer.OnDataCaptureListener {
-                            override fun onWaveFormDataCapture(
-                                visualizer: Visualizer?,
-                                waveform: ByteArray?,
-                                samplingRate: Int,
-                            ) = Unit
-
-                            override fun onFftDataCapture(
-                                visualizer: Visualizer?,
-                                fft: ByteArray?,
-                                samplingRate: Int,
-                            ) {
-                                if (fft != null && fft.size >= 4) {
-                                    processFft(fft)
-                                }
-                            }
-                        },
-                        rate,
-                        false,
-                        true
-                    )
-                    enabled = true
-                }
-                visualizer = vis
-            } catch (_: Throwable) {
-                visualizer = null
-                _frame.value = _frame.value.copy(isLiveFft = false)
-            }
-        } else {
-            try {
-                visualizer?.enabled = true
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    private fun processFft(fft: ByteArray) {
-        val n = fft.size / 2
-        if (n <= 4) return
-        val bandCount = smoothedBands.size
-        // Match Web Audio AnalyserNode's 0.72 * frequencyBinCount sweep & pow(i/count, 1.15) curve
-        val binLimit = max(bandCount, (n * 0.72f).toInt()).coerceAtMost(n - 1)
-        var bassAccum = 0f
-        var energyAccum = 0f
-
-        for (i in 0 until bandCount) {
-            val f0 = (i.toFloat() / bandCount.toFloat()).pow(1.15f)
-            val f1 = ((i + 1).toFloat() / bandCount.toFloat()).pow(1.15f)
-            val startBin = max(1, floor(f0 * binLimit).toInt()).coerceAtMost(n - 1)
-            val endBin = max(startBin, floor(f1 * binLimit).toInt()).coerceAtMost(n - 1)
-            var peakMag = 0f
-            for (bin in startBin..endBin) {
-                val re = fft[2 * bin].toFloat()
-                val im = fft[2 * bin + 1].toFloat()
-                val mag = hypot(re, im)
-                if (mag > peakMag) peakMag = mag
-            }
-            // Logarithmic dB scaling matching Web Audio AnalyserNode.getByteFrequencyData()
-            // Quiet treble lifts smoothly while loud bass stays punchy without clipping
-            val normalizedDb = if (peakMag <= 0.15f) {
-                0f
-            } else {
-                val db = 20f * log10((peakMag / 128f).coerceAtLeast(1e-4f))
-                ((db + 52f) / 48f).coerceIn(0f, 1f)
-            }
-            // Subtle high-frequency presence tilt matching human loudness perception
-            val tilt = 0.90f + 0.24f * (i.toFloat() / bandCount.toFloat())
-            val target = (normalizedDb * tilt).coerceIn(0f, 1f)
-
-            val prev = smoothedBands[i]
-            val next = if (target > prev) {
-                prev * 0.32f + target * 0.68f
-            } else {
-                prev * 0.76f + target * 0.24f
-            }
-            smoothedBands[i] = next.coerceIn(0f, 1f)
-            if (i < 8) bassAccum += smoothedBands[i]
-            energyAccum += smoothedBands[i]
-        }
-
-        _frame.value = VisualizerFrame(
-            bands = smoothedBands.toList(),
-            bass = (bassAccum / 8f).coerceIn(0f, 1f),
-            energy = (energyAccum / bandCount.toFloat()).coerceIn(0f, 1f),
-            isLiveFft = true,
-        )
-    }
-
-    private fun releaseInternal() {
-        try {
-            visualizer?.enabled = false
-            visualizer?.release()
-        } catch (_: Throwable) {
-        }
-        visualizer = null
-
+    private fun releaseEqualizerOnly() {
         try {
             equalizer?.release()
         } catch (_: Throwable) {

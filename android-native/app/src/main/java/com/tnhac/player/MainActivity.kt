@@ -375,9 +375,6 @@ private fun TnhacNativeRoot(
             if (ContextCompat.checkSelfPermission(context, audioPerm) != PackageManager.PERMISSION_GRANTED) {
                 add(audioPerm)
             }
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -1074,15 +1071,15 @@ private fun BottomNavTab(
         }
     }
 
-    val it = iconAnim.value
-    val isIconAnimating = selected && switchSeq > 0 && it < 1f
+    val iconT = iconAnim.value
+    val isIconAnimating = selected && switchSeq > 0 && iconT < 1f
     val iconTranslateXPx = if (!isIconAnimating) {
         0f
     } else with(density) {
-        val dpShift = if (it < 0.62f) {
-            -tabDir * 10f + (tabDir * 11.5f) * (it / 0.62f)
+        val dpShift = if (iconT < 0.62f) {
+            -tabDir * 10f + (tabDir * 11.5f) * (iconT / 0.62f)
         } else {
-            tabDir * 1.5f * (1f - (it - 0.62f) / 0.38f)
+            tabDir * 1.5f * (1f - (iconT - 0.62f) / 0.38f)
         }
         dpShift.dp.toPx()
     }
@@ -1091,8 +1088,8 @@ private fun BottomNavTab(
     } else if (!isIconAnimating) {
         1.05f
     } else when {
-        it < 0.60f -> 0.84f + 0.32f * (it / 0.60f)
-        else -> 1.16f - 0.11f * ((it - 0.60f) / 0.40f)
+        iconT < 0.60f -> 0.84f + 0.32f * (iconT / 0.60f)
+        else -> 1.16f - 0.11f * ((iconT - 0.60f) / 0.40f)
     }
 
     val lt = labelAnim.value
