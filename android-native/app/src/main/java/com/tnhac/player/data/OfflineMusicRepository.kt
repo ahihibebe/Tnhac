@@ -214,6 +214,24 @@ object OfflineMusicRepository {
 
     suspend fun probeAudioSpec(context: Context, track: Track): Track = withContext(Dispatchers.IO) {
         if (track.source != TrackSource.OFFLINE) return@withContext track
+
+        // 1) Ultra-fast binary header probe for FLAC / WAV / AIFF (sub-millisecond per file)
+        val fmtUpper = track.format.uppercase(Locale.ROOT)
+        if (fmtUpper in setOf("FLAC", "WAV", "AIFF", "AIF")) {
+            val headerSpec = readLosslessHeaderSpec(context, Uri.parse(track.streamUri))
+            if (headerSpec != null) {
+                val (sr, bd) = headerSpec
+                if (sr > 0 || bd > 0) {
+                    return@withContext track.copy(
+                        sampleRateHz = if (sr > 0) sr else track.sampleRateHz,
+                        bitDepth = if (bd > 0) bd else track.bitDepth,
+                        isLossless = true,
+                    )
+                }
+            }
+        }
+
+        // 2) Fallback to MediaExtractor for ALAC / MP3 / M4A / other containers
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, Uri.parse(track.streamUri), null)
@@ -240,10 +258,15 @@ object OfflineMusicRepository {
                     val bitrate = if (fmt.containsKey(MediaFormat.KEY_BIT_RATE)) {
                         fmt.getInteger(MediaFormat.KEY_BIT_RATE) / 1000
                     } else track.bitrateKbps
+                    val isLosslessMime = mime.contains("flac", true) ||
+                        mime.contains("alac", true) ||
+                        mime.contains("raw", true) ||
+                        mime.contains("wav", true)
                     return@withContext track.copy(
                         sampleRateHz = sampleRate,
                         bitDepth = bitDepth,
                         bitrateKbps = if (bitrate > 0) bitrate else track.bitrateKbps,
+                        isLossless = track.isLossless || isLosslessMime,
                     )
                 }
             }
@@ -257,14 +280,129 @@ object OfflineMusicRepository {
         track
     }
 
+    private fun readLosslessHeaderSpec(context: Context, uri: Uri): Pair<Int, Int>? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(4096)
+                var total = 0
+                while (total < buf.size) {
+                    val n = stream.read(buf, total, buf.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total < 26) return null
+
+                // FLAC: "fLaC" + metadata block header + STREAMINFO (bytes 18..25 hold sampleRate & bitDepth)
+                if (buf[0] == 'f'.code.toByte() &&
+                    buf[1] == 'L'.code.toByte() &&
+                    buf[2] == 'a'.code.toByte() &&
+                    buf[3] == 'C'.code.toByte()
+                ) {
+                    val blockType = buf[4].toInt() and 0x7F
+                    if (blockType == 0 && total >= 26) {
+                        val b18 = buf[18].toInt() and 0xFF
+                        val b19 = buf[19].toInt() and 0xFF
+                        val b20 = buf[20].toInt() and 0xFF
+                        val b21 = buf[21].toInt() and 0xFF
+                        val sampleRate = (b18 shl 12) or (b19 shl 4) or (b20 ushr 4)
+                        val bitDepth = (((b20 and 0x01) shl 4) or (b21 ushr 4)) + 1
+                        if (sampleRate in 8_000..768_000 && bitDepth in 8..32) {
+                            return sampleRate to bitDepth
+                        }
+                    }
+                }
+
+                // WAV: "RIFF"...."WAVE" + "fmt " chunk
+                if (total >= 44 &&
+                    buf[0] == 'R'.code.toByte() && buf[1] == 'I'.code.toByte() &&
+                    buf[2] == 'F'.code.toByte() && buf[3] == 'F'.code.toByte() &&
+                    buf[8] == 'W'.code.toByte() && buf[9] == 'A'.code.toByte() &&
+                    buf[10] == 'V'.code.toByte() && buf[11] == 'E'.code.toByte()
+                ) {
+                    var offset = 12
+                    while (offset + 8 <= total) {
+                        val c0 = buf[offset].toInt().toChar()
+                        val c1 = buf[offset + 1].toInt().toChar()
+                        val c2 = buf[offset + 2].toInt().toChar()
+                        val c3 = buf[offset + 3].toInt().toChar()
+                        val chunkSize = (buf[offset + 4].toInt() and 0xFF) or
+                            ((buf[offset + 5].toInt() and 0xFF) shl 8) or
+                            ((buf[offset + 6].toInt() and 0xFF) shl 16) or
+                            ((buf[offset + 7].toInt() and 0xFF) shl 24)
+                        if (c0 == 'f' && c1 == 'm' && c2 == 't' && c3 == ' ' && offset + 24 <= total) {
+                            val sr = (buf[offset + 12].toInt() and 0xFF) or
+                                ((buf[offset + 13].toInt() and 0xFF) shl 8) or
+                                ((buf[offset + 14].toInt() and 0xFF) shl 16) or
+                                ((buf[offset + 15].toInt() and 0xFF) shl 24)
+                            val bd = (buf[offset + 22].toInt() and 0xFF) or
+                                ((buf[offset + 23].toInt() and 0xFF) shl 8)
+                            if (sr in 8_000..768_000 && bd in 8..64) {
+                                return sr to bd
+                            }
+                            break
+                        }
+                        val next = offset + 8 + chunkSize + (chunkSize and 1)
+                        if (next <= offset || next >= total) break
+                        offset = next
+                    }
+                }
+
+                // AIFF / AIFC: "FORM"...."AIFF" + "COMM" chunk
+                if (total >= 38 &&
+                    buf[0] == 'F'.code.toByte() && buf[1] == 'O'.code.toByte() &&
+                    buf[2] == 'R'.code.toByte() && buf[3] == 'M'.code.toByte() &&
+                    buf[8] == 'A'.code.toByte() && buf[9] == 'I'.code.toByte() &&
+                    buf[10] == 'F'.code.toByte() &&
+                    (buf[11] == 'F'.code.toByte() || buf[11] == 'C'.code.toByte())
+                ) {
+                    var offset = 12
+                    while (offset + 8 <= total) {
+                        val c0 = buf[offset].toInt().toChar()
+                        val c1 = buf[offset + 1].toInt().toChar()
+                        val c2 = buf[offset + 2].toInt().toChar()
+                        val c3 = buf[offset + 3].toInt().toChar()
+                        val chunkSize = ((buf[offset + 4].toInt() and 0xFF) shl 24) or
+                            ((buf[offset + 5].toInt() and 0xFF) shl 16) or
+                            ((buf[offset + 6].toInt() and 0xFF) shl 8) or
+                            (buf[offset + 7].toInt() and 0xFF)
+                        if (c0 == 'C' && c1 == 'O' && c2 == 'M' && c3 == 'M' && offset + 26 <= total) {
+                            val bd = ((buf[offset + 14].toInt() and 0xFF) shl 8) or
+                                (buf[offset + 15].toInt() and 0xFF)
+                            val exp = ((buf[offset + 16].toInt() and 0x7F) shl 8) or
+                                (buf[offset + 17].toInt() and 0xFF)
+                            val mant = ((buf[offset + 18].toLong() and 0xFFL) shl 24) or
+                                ((buf[offset + 19].toLong() and 0xFFL) shl 16) or
+                                ((buf[offset + 20].toLong() and 0xFFL) shl 8) or
+                                (buf[offset + 21].toLong() and 0xFFL)
+                            val shift = 16383 + 31 - exp
+                            val sr = if (shift in 0..31) (mant ushr shift).toInt() else 0
+                            if (sr in 8_000..768_000 && bd in 8..64) {
+                                return sr to bd
+                            }
+                            break
+                        }
+                        val next = offset + 8 + chunkSize + (chunkSize and 1)
+                        if (next <= offset || next >= total) break
+                        offset = next
+                    }
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun detectFormat(fileName: String, mimeType: String): String {
         val ext = fileName.substringAfterLast('.', "").uppercase(Locale.ROOT)
-        if (ext in setOf("FLAC", "WAV", "MP3", "M4A", "AAC", "OGG", "OPUS", "ALAC", "AIFF", "WMA")) {
+        if (ext in setOf("FLAC", "WAV", "MP3", "M4A", "AAC", "OGG", "OPUS", "ALAC", "AIFF", "AIF", "DSD", "DSF", "DFF", "WV", "APE", "WMA")) {
             return ext
         }
         return when {
             mimeType.contains("flac", true) -> "FLAC"
             mimeType.contains("wav", true) -> "WAV"
+            mimeType.contains("aiff", true) -> "AIFF"
+            mimeType.contains("alac", true) -> "ALAC"
             mimeType.contains("mp4", true) || mimeType.contains("m4a", true) || mimeType.contains("aac", true) -> "M4A"
             mimeType.contains("ogg", true) || mimeType.contains("opus", true) -> "OGG"
             else -> "MP3"

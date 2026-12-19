@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -17,6 +18,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.tnhac.player.MainActivity
 import com.tnhac.player.data.SettingsStore
+import com.tnhac.player.widget.TnhacAppWidgetProvider
 
 @OptIn(UnstableApi::class)
 class TnhacPlaybackService : MediaSessionService() {
@@ -34,7 +36,71 @@ class TnhacPlaybackService : MediaSessionService() {
             } else {
                 AudioFxEngine.attachSession(applicationContext, player.audioSessionId)
             }
+            pushWidgetUpdate()
         }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            pushWidgetUpdate()
+        }
+    }
+
+    private fun pushWidgetUpdate() {
+        val meta = player.currentMediaItem?.mediaMetadata
+        TnhacAppWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            title = meta?.title?.toString()?.takeIf { it.isNotBlank() },
+            artist = meta?.artist?.toString()?.takeIf { it.isNotBlank() },
+            coverUri = meta?.artworkUri?.toString(),
+            updateCover = meta != null,
+            isPlaying = player.isPlaying,
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_WIDGET_PLAY_PAUSE -> {
+                if (player.mediaItemCount == 0) {
+                    val launchIntent = Intent(this, MainActivity::class.java).apply {
+                        this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                    runCatching { startActivity(launchIntent) }
+                } else if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+                        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                        player.prepare()
+                    }
+                    player.play()
+                }
+                pushWidgetUpdate()
+            }
+            ACTION_WIDGET_NEXT -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.hasNextMediaItem()) {
+                        player.seekToNextMediaItem()
+                    } else {
+                        player.seekToDefaultPosition(0)
+                    }
+                    player.play()
+                }
+                pushWidgetUpdate()
+            }
+            ACTION_WIDGET_PREV -> {
+                if (player.mediaItemCount > 0) {
+                    if (player.currentPosition > 3000L) {
+                        player.seekTo(0L)
+                    } else if (player.hasPreviousMediaItem()) {
+                        player.seekToPreviousMediaItem()
+                    } else {
+                        player.seekToDefaultPosition(player.mediaItemCount - 1)
+                    }
+                    player.play()
+                }
+                pushWidgetUpdate()
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onCreate() {
@@ -108,5 +174,11 @@ class TnhacPlaybackService : MediaSessionService() {
             mediaSession = null
         }
         super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_WIDGET_PLAY_PAUSE = "com.tnhac.player.service.ACTION_WIDGET_PLAY_PAUSE"
+        const val ACTION_WIDGET_NEXT = "com.tnhac.player.service.ACTION_WIDGET_NEXT"
+        const val ACTION_WIDGET_PREV = "com.tnhac.player.service.ACTION_WIDGET_PREV"
     }
 }

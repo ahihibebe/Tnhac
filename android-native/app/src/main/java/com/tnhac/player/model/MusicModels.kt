@@ -167,11 +167,18 @@ data class Track(
     val lyrics: String? = null,
     val playCount: Int = 0,
 ) {
-    val isHiRes: Boolean
-        get() = sampleRateHz > 48_000 || bitDepth > 16
-
     val isHiFi: Boolean
-        get() = isLossless || format.uppercase(Locale.ROOT) in setOf("FLAC", "WAV", "ALAC", "AIFF")
+        get() = isLossless || format.uppercase(Locale.ROOT) in setOf(
+            "FLAC", "WAV", "ALAC", "AIFF", "AIF", "DSD", "DSF", "DFF", "WV", "APE"
+        )
+
+    val isHiRes: Boolean
+        get() {
+            if (!isHiFi) return false
+            if (bitDepth >= 24 || sampleRateHz > 48_000) return true
+            if (format.uppercase(Locale.ROOT) == "WAV" && estimatedBitrateKbps() >= 2000) return true
+            return false
+        }
 
     fun estimatedBitrateKbps(): Int {
         if (bitrateKbps > 0) return bitrateKbps

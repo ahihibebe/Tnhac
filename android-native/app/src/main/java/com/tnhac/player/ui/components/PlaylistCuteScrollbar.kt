@@ -3,22 +3,16 @@ package com.tnhac.player.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,14 +28,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
@@ -72,7 +68,7 @@ private enum class ScrollEdgeBonk { NONE, TOP, BOTTOM }
 private fun extractBubbleLetter(title: String): String {
     val trimmed = title.trim()
     val first = trimmed.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()
-    return if (first != null && (first in 'A'..'Z' || first in '0'..'9')) first.toString() else "♪"
+    return first?.toString() ?: "♪"
 }
 
 @Composable
@@ -623,6 +619,7 @@ fun PlaylistCuteScrollbar(
             ) {
                 // Floating speech bubble with cat ears / fluffy cloud puffs / mario pill
                 if (bubbleAlpha > 0.01f) {
+                    val bubbleYOffsetDp = if (scrollbarStyle == PlaylistScrollbarStyle.MARIO) 0.5.dp else (-2.5).dp
                     ScrollbarLetterBubble(
                         letter = activeLetter,
                         style = scrollbarStyle,
@@ -630,8 +627,8 @@ fun PlaylistCuteScrollbar(
                             .align(Alignment.CenterEnd)
                             .offset {
                                 IntOffset(
-                                    x = with(density) { (-42.dp + bubbleShiftDp.dp).roundToPx() },
-                                    y = 0,
+                                    x = with(density) { (-34.dp + bubbleShiftDp.dp).roundToPx() },
+                                    y = with(density) { bubbleYOffsetDp.roundToPx() },
                                 )
                             }
                             .graphicsLayer {
@@ -725,122 +722,150 @@ private fun ScrollbarLetterBubble(
     val borderColor = when (style) {
         PlaylistScrollbarStyle.MUSIC_CLOUD -> Color(0xFF7DD3FC)
         PlaylistScrollbarStyle.MARIO -> Color(0xE67DD3FC)
-        else -> Color(0xE6F9A8D4)
+        else -> Color(0xE6F472B6)
     }
     val textColor = when (style) {
         PlaylistScrollbarStyle.MUSIC_CLOUD, PlaylistScrollbarStyle.MARIO -> Color(0xFF0369A1)
         else -> Color(0xFFE11D48)
     }
-    val bgBrush = when (style) {
-        PlaylistScrollbarStyle.MUSIC_CLOUD -> Brush.linearGradient(
-            listOf(Color.White, Color(0xFFF0F9FF), Color(0xFFEEF2FF))
-        )
-        PlaylistScrollbarStyle.MARIO -> Brush.linearGradient(
-            listOf(Color.White, Color(0xFFF2FAFF), Color(0xFFECFEFF))
-        )
-        else -> Brush.linearGradient(
-            listOf(Color(0xFFFFF1F2), Color(0xF2FFFBEB), Color(0xFFFDF2F8))
-        )
+    val gradientColors = when (style) {
+        PlaylistScrollbarStyle.MUSIC_CLOUD -> listOf(Color.White, Color(0xFFF0F9FF), Color(0xFFEEF2FF))
+        PlaylistScrollbarStyle.MARIO -> listOf(Color.White, Color(0xFFF2FAFF), Color(0xFFECFEFF))
+        else -> listOf(Color(0xFFFFF1F2), Color(0xFFFFFBEB), Color(0xFFFDF2F8))
     }
 
-    Box(modifier = modifier) {
-        // Main pill + right-pointing diamond tail
+    val isMario = style == PlaylistScrollbarStyle.MARIO
+    val pillWidthDp = if (isMario) 38.dp else 40.dp
+    val pillHeightDp = 36.dp
+    val leftPadDp = 3.dp
+    val rightPadDp = 8.dp
+    val topPadDp = if (isMario) 4.dp else 10.dp
+    val bottomPadDp = 5.dp
+    val totalWidthDp = pillWidthDp + leftPadDp + rightPadDp
+    val totalHeightDp = pillHeightDp + topPadDp + bottomPadDp
+
+    Box(modifier = modifier.size(width = totalWidthDp, height = totalHeightDp)) {
+        // Single unified speech bubble contour (pill + right pointer + cat ears / cloud puffs)
+        // filled and stroked in one pass so there are zero internal border seams.
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val u = 1.dp.toPx()
+            val left = leftPadDp.toPx()
+            val topPad = topPadDp.toPx()
+            val pillW = pillWidthDp.toPx()
+            val pillH = pillHeightDp.toPx()
+            val r = pillH * 0.5f
+            val cy = topPad + r
+
+            val pillPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        rect = Rect(left, topPad, left + pillW, topPad + pillH),
+                        cornerRadius = CornerRadius(r, r),
+                    )
+                )
+            }
+
+            // Right-pointing rounded speech tail tucked inside the pill semicircle
+            val tailPath = Path().apply {
+                moveTo(left + pillW - 10f * u, cy - 7.4f * u)
+                lineTo(left + pillW - 3.5f * u, cy - 7.4f * u)
+                lineTo(left + pillW + 4.2f * u, cy - 1.15f * u)
+                quadraticTo(left + pillW + 5.6f * u, cy, left + pillW + 4.2f * u, cy + 1.15f * u)
+                lineTo(left + pillW - 3.5f * u, cy + 7.4f * u)
+                lineTo(left + pillW - 10f * u, cy + 7.4f * u)
+                close()
+            }
+
+            var unifiedPath = Path.combine(PathOperation.Union, pillPath, tailPath)
+
+            when (style) {
+                PlaylistScrollbarStyle.MUSIC_CLOUD -> {
+                    val puffL = Path().apply {
+                        addOval(Rect(left + 8f * u, topPad - 5.6f * u, left + 22f * u, topPad + 7f * u))
+                    }
+                    val puffR = Path().apply {
+                        addOval(Rect(left + 17f * u, topPad - 7.5f * u, left + 33f * u, topPad + 7f * u))
+                    }
+                    unifiedPath = Path.combine(PathOperation.Union, unifiedPath, puffL)
+                    unifiedPath = Path.combine(PathOperation.Union, unifiedPath, puffR)
+                }
+                PlaylistScrollbarStyle.MARIO -> Unit
+                else -> {
+                    val earL = Path().apply {
+                        moveTo(left + 7.8f * u, topPad + 7f * u)
+                        lineTo(left + 10.8f * u, topPad - 5.4f * u)
+                        quadraticTo(left + 11.6f * u, topPad - 7.6f * u, left + 13.0f * u, topPad - 5.4f * u)
+                        lineTo(left + 17.2f * u, topPad + 7f * u)
+                        close()
+                    }
+                    val earR = Path().apply {
+                        moveTo(left + 22.8f * u, topPad + 7f * u)
+                        lineTo(left + 27.0f * u, topPad - 5.4f * u)
+                        quadraticTo(left + 28.4f * u, topPad - 7.6f * u, left + 29.2f * u, topPad - 5.4f * u)
+                        lineTo(left + 32.2f * u, topPad + 7f * u)
+                        close()
+                    }
+                    unifiedPath = Path.combine(PathOperation.Union, unifiedPath, earL)
+                    unifiedPath = Path.combine(PathOperation.Union, unifiedPath, earR)
+                }
+            }
+
+            // Soft unified ambient shadow wrapping the entire silhouette
+            translate(left = 0f, top = 2.4f * u) {
+                drawPath(path = unifiedPath, color = Color(0x0F0F172A))
+            }
+            translate(left = 0f, top = 1.2f * u) {
+                drawPath(path = unifiedPath, color = Color(0x140F172A))
+            }
+
+            // Seamless diagonal fill flowing across pill, ears/puffs, and tail
+            val bgBrush = Brush.linearGradient(
+                colors = gradientColors,
+                start = Offset(left, if (isMario) topPad else topPad - 7.5f * u),
+                end = Offset(left + pillW + 5.6f * u, topPad + pillH),
+            )
+            drawPath(path = unifiedPath, brush = bgBrush)
+
+            // Single continuous outer stroke with zero interior seam lines
+            drawPath(
+                path = unifiedPath,
+                color = borderColor,
+                style = Stroke(width = 1.15f * u, join = StrokeJoin.Round, cap = StrokeCap.Round),
+            )
+
+            // Inner pink cat ear details tucked smoothly inside the unified ear lobes
+            if (style != PlaylistScrollbarStyle.MUSIC_CLOUD && style != PlaylistScrollbarStyle.MARIO) {
+                val earLIn = Path().apply {
+                    moveTo(left + 10.6f * u, topPad + 0.8f * u)
+                    lineTo(left + 11.7f * u, topPad - 3.9f * u)
+                    lineTo(left + 14.3f * u, topPad + 0.8f * u)
+                    close()
+                }
+                val earRIn = Path().apply {
+                    moveTo(left + 25.7f * u, topPad + 0.8f * u)
+                    lineTo(left + 28.3f * u, topPad - 3.9f * u)
+                    lineTo(left + 29.4f * u, topPad + 0.8f * u)
+                    close()
+                }
+                drawPath(path = earLIn, color = Color(0xFFF9A8D4))
+                drawPath(path = earRIn, color = Color(0xFFF9A8D4))
+            }
+        }
+
+        // Centered bubble letter anchored directly over the capsule body
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .widthIn(min = 38.dp)
-                .height(36.dp)
-                .shadow(6.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x330F172A), spotColor = Color(0x330F172A))
-                .background(bgBrush, RoundedCornerShape(18.dp))
-                .border(1.1.dp, borderColor, RoundedCornerShape(18.dp))
-                .padding(horizontal = 11.dp),
+                .offset(x = leftPadDp, y = topPadDp)
+                .size(width = pillWidthDp, height = pillHeightDp),
         ) {
             Text(
                 text = letter,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.Black,
                 color = textColor,
+                maxLines = 1,
             )
-        }
-
-        // Right diamond pointer pointing at mascot
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .offset(x = 4.dp)
-                .size(9.dp)
-                .graphicsLayer { rotationZ = 45f }
-                .background(
-                    color = when (style) {
-                        PlaylistScrollbarStyle.MUSIC_CLOUD -> Color(0xFFEEF2FF)
-                        PlaylistScrollbarStyle.MARIO -> Color(0xFFECFEFF)
-                        else -> Color(0xFFFDF2F8)
-                    },
-                    shape = RoundedCornerShape(2.dp),
-                )
-                .border(1.dp, borderColor, RoundedCornerShape(2.dp)),
-        )
-
-        // Perched cute ears or cloud puffs on top
-        when (style) {
-            PlaylistScrollbarStyle.MUSIC_CLOUD -> {
-                Canvas(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = 6.dp, y = (-8).dp)
-                        .size(width = 28.dp, height = 12.dp),
-                ) {
-                    val u = 1.dp.toPx()
-                    drawOval(color = Color.White, topLeft = Offset(0f, 3f * u), size = Size(13f * u, 9f * u))
-                    drawOval(color = Color(0xFF7DD3FC), topLeft = Offset(0f, 3f * u), size = Size(13f * u, 9f * u), style = Stroke(1f * u))
-                    drawOval(color = Color.White, topLeft = Offset(9f * u, 0f), size = Size(15f * u, 11f * u))
-                    drawOval(color = Color(0xFF7DD3FC), topLeft = Offset(9f * u, 0f), size = Size(15f * u, 11f * u), style = Stroke(1f * u))
-                    // Mask lower borders to blend seamlessly into pill
-                    drawRect(color = Color.White, topLeft = Offset(2f * u, 8.5f * u), size = Size(20f * u, 5f * u))
-                }
-            }
-            PlaylistScrollbarStyle.MARIO -> Unit
-            else -> {
-                // Cute cat ears perched on top of letter bubble
-                Canvas(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(y = (-8).dp)
-                        .size(width = 28.dp, height = 10.dp),
-                ) {
-                    val u = 1.dp.toPx()
-                    val earL = Path().apply {
-                        moveTo(2.5f * u, 9.2f * u)
-                        lineTo(5.8f * u, 1.2f * u)
-                        lineTo(10.2f * u, 9.2f * u)
-                        close()
-                    }
-                    val earLIn = Path().apply {
-                        moveTo(4.8f * u, 8.2f * u)
-                        lineTo(6f * u, 3.6f * u)
-                        lineTo(8f * u, 8.2f * u)
-                        close()
-                    }
-                    val earR = Path().apply {
-                        moveTo(17.8f * u, 9.2f * u)
-                        lineTo(22.2f * u, 1.2f * u)
-                        lineTo(25.5f * u, 9.2f * u)
-                        close()
-                    }
-                    val earRIn = Path().apply {
-                        moveTo(20f * u, 8.2f * u)
-                        lineTo(22f * u, 3.6f * u)
-                        lineTo(23.2f * u, 8.2f * u)
-                        close()
-                    }
-                    drawPath(earL, color = Color(0xFFFFF1F2))
-                    drawPath(earL, color = Color(0xFFF472B6), style = Stroke(1.2f * u, join = StrokeJoin.Round))
-                    drawPath(earLIn, color = Color(0xFFF9A8D4))
-                    drawPath(earR, color = Color(0xFFFFF1F2))
-                    drawPath(earR, color = Color(0xFFF472B6), style = Stroke(1.2f * u, join = StrokeJoin.Round))
-                    drawPath(earRIn, color = Color(0xFFF9A8D4))
-                }
-            }
         }
     }
 }

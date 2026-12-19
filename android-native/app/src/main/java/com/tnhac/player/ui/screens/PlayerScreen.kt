@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.tnhac.player.model.AppearanceSettings
 import com.tnhac.player.model.EqPreset
 import com.tnhac.player.model.RepeatMode
@@ -806,21 +807,28 @@ private fun PlayerControlsSection(
                 }
 
                 if (volumePopupOpen) {
+                    val volDensity = LocalDensity.current
+                    val popupYOffsetPx = with(volDensity) { (-84).dp.roundToPx() }
+                    val popupXOffsetPx = with(volDensity) { (-4).dp.roundToPx() }
                     Popup(
                         alignment = Alignment.TopStart,
-                        offset = IntOffset(0, -195),
+                        offset = IntOffset(popupXOffsetPx, popupYOffsetPx),
                         onDismissRequest = onDismissVolumePopup,
+                        properties = PopupProperties(focusable = true, clippingEnabled = true),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White.copy(alpha = 0.96f),
-                            shadowElevation = 8.dp,
+                        Box(
                             modifier = Modifier
-                                .border(1.dp, Color.White, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .width(205.dp),
+                                .width(220.dp)
+                                .tnhacGlassPanel(
+                                    shape = RoundedCornerShape(14.dp),
+                                    alpha = appearance.cardOpacity.coerceAtLeast(0.88f),
+                                    glass3d = appearance.glass3dEnabled,
+                                    cornerRadius = 14.dp,
+                                )
+                                .border(1.dp, palette.accentBorder.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
@@ -834,23 +842,44 @@ private fun PlayerControlsSection(
                                         },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (sysAudio.isBluetooth) palette.accent else Color(0xFF475569),
+                                        color = if (sysAudio.isBluetooth) palette.accent else palette.heading,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Text(
-                                        text = "${(if (sysAudio.isMuted) 0 else (sysAudio.volumeFraction * 100).toInt())}%",
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Color(0xFF64748B),
-                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.accentSoftBg)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = "${(if (sysAudio.isMuted) 0 else (sysAudio.volumeFraction * 100).toInt())}%",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = palette.accentStrong,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    IconButton(onClick = onToggleMute, modifier = Modifier.size(26.dp)) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (sysAudio.isMuted) palette.accentSoftBg else Color.Transparent
+                                            )
+                                            .clickable(onClick = onToggleMute),
+                                    ) {
                                         Icon(
                                             imageVector = when {
                                                 sysAudio.isMuted || sysAudio.volumeFraction <= 0.01f -> Icons.Rounded.VolumeOff

@@ -2,6 +2,7 @@ package com.tnhac.player.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -63,7 +64,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -805,15 +809,34 @@ private fun OfflineStatsTab(
         var k320 = 0
         var other = 0
         for (t in offlineTracks) {
-            if (t.isHiRes) hiRes++ else if (t.isHiFi) losslessOnly++ else if (t.estimatedBitrateKbps() >= 290) k320++ else other++
+            if (t.isHiRes) {
+                hiRes++
+            } else if (t.isHiFi) {
+                losslessOnly++
+            } else if (t.estimatedBitrateKbps() >= 290) {
+                k320++
+            } else {
+                other++
+            }
             if (t.isHiFi) hiFi++
         }
-        val total = offlineTracks.size.coerceAtLeast(1)
-        val losslessPct = (losslessOnly * 100) / total
-        val hiResPct = (hiRes * 100) / total
-        val k320Pct = (k320 * 100) / total
-        val otherPct = (100 - losslessPct - hiResPct - k320Pct).coerceAtLeast(0)
-        listOf(hiRes, hiFi, losslessPct, hiResPct, k320Pct, otherPct)
+        val total = offlineTracks.size
+        if (total == 0) {
+            listOf(0, 0, 0, 0, 0, 0)
+        } else {
+            val counts = intArrayOf(losslessOnly, hiRes, k320, other)
+            val exact = DoubleArray(4) { i -> (counts[i].toDouble() / total.toDouble()) * 100.0 }
+            val floors = IntArray(4) { i -> kotlin.math.floor(exact[i]).toInt() }
+            var remainder = 100 - floors.sum()
+            val order = (0..3).sortedByDescending { i -> exact[i] - floors[i] }
+            var k = 0
+            while (k < order.size && remainder > 0) {
+                floors[order[k]] += 1
+                remainder -= 1
+                k++
+            }
+            listOf(hiRes, hiFi, floors[0], floors[1], floors[2], floors[3])
+        }
     }
 
     val hiResCount = stats[0]
@@ -824,18 +847,18 @@ private fun OfflineStatsTab(
     val otherPct = stats[5]
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
+            .padding(12.dp),
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .tnhacGlassSub(RoundedCornerShape(14.dp), glass3d)
-                .padding(12.dp),
+                .padding(11.dp),
         ) {
             // Stacked Distribution Bar
             Row(
@@ -853,7 +876,7 @@ private fun OfflineStatsTab(
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 StatLegendItem(color = Color(0xFF0EA5E9), label = "Lossless $losslessPct%")
                 StatLegendItem(color = Color(0xFF1D4ED8), label = "Hi-Res Audio $hiResPct%")
@@ -861,19 +884,41 @@ private fun OfflineStatsTab(
                 StatLegendItem(color = Color(0xFFCBD5E1), label = "Còn lại $otherPct%")
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            // Clickable Summary Filter Cards: Tất cả / Hi-Res / Lossless
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                val allSelected = activeFormat == FormatFilter.ALL
+                val hiResSelected = activeFormat == FormatFilter.HIRES
+                val losslessSelected = activeFormat == FormatFilter.LOSSLESS
+
                 Row(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.72f))
-                        .padding(vertical = 8.dp),
+                        .background(if (allSelected) palette.chipActiveBg else Color.White.copy(alpha = 0.72f))
+                        .border(
+                            width = if (allSelected) 1.5.dp else 1.dp,
+                            color = if (allSelected) palette.accent else Color.White.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onSelectFormat(FormatFilter.ALL) }
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
                 ) {
-                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = Color(0xFF475569), modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Rounded.QueueMusic,
+                        contentDescription = "Tất cả",
+                        tint = if (allSelected) palette.accent else Color(0xFF475569),
+                        modifier = Modifier.size(16.dp),
+                    )
                     Spacer(Modifier.width(5.dp))
-                    Text("${offlineTracks.size}", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    Text(
+                        text = "${offlineTracks.size}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (allSelected) palette.accent else Color(0xFF1E293B),
+                    )
                 }
 
                 Row(
@@ -882,20 +927,26 @@ private fun OfflineStatsTab(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.72f))
-                        .padding(vertical = 8.dp),
+                        .background(if (hiResSelected) palette.chipActiveBg else Color.White.copy(alpha = 0.72f))
+                        .border(
+                            width = if (hiResSelected) 1.5.dp else 1.dp,
+                            color = if (hiResSelected) palette.accent else Color.White.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable {
+                            onSelectFormat(if (hiResSelected) FormatFilter.ALL else FormatFilter.HIRES)
+                        }
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF0F172A))
-                            .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                    ) {
-                        Text("Hi-Res", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFFBBF24))
-                    }
+                    HiResBadgeIcon()
                     Spacer(Modifier.width(5.dp))
-                    Text("$hiResCount", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = Color(0xFF1E3A8A))
+                    Text(
+                        text = "$hiResCount",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (hiResSelected) palette.accent else Color(0xFF1E3A8A),
+                    )
                 }
 
                 Row(
@@ -904,24 +955,31 @@ private fun OfflineStatsTab(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.72f))
-                        .padding(vertical = 8.dp),
+                        .background(if (losslessSelected) palette.chipActiveBg else Color.White.copy(alpha = 0.72f))
+                        .border(
+                            width = if (losslessSelected) 1.5.dp else 1.dp,
+                            color = if (losslessSelected) palette.accent else Color.White.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable {
+                            onSelectFormat(if (losslessSelected) FormatFilter.ALL else FormatFilter.LOSSLESS)
+                        }
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF0284C7))
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                    ) {
-                        Text("Lossless", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    }
+                    LosslessBadgeIcon()
                     Spacer(Modifier.width(5.dp))
-                    Text("$hiFiCount", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = Color(0xFF075985))
+                    Text(
+                        text = "$hiFiCount",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (losslessSelected) palette.accent else Color(0xFF075985),
+                    )
                 }
             }
         }
 
-        // Format filter strip + Xem button
+        // Format filter strip (excludes ALL / HIRES / LOSSLESS since summary cards above act as filters)
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -929,25 +987,25 @@ private fun OfflineStatsTab(
                 .tnhacGlassSub(RoundedCornerShape(14.dp), glass3d)
                 .padding(10.dp),
         ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val options = listOf(
-                    FormatFilter.ALL,
-                    FormatFilter.HIRES,
-                    FormatFilter.LOSSLESS,
-                    FormatFilter.FLAC,
-                    FormatFilter.WAV,
-                    FormatFilter.MP3,
-                    FormatFilter.M4A,
-                    FormatFilter.OGG,
-                    FormatFilter.K320,
-                    FormatFilter.K128,
-                )
-                options.forEach { opt ->
-                    val count = if (opt == FormatFilter.ALL) offlineTracks.size else offlineTracks.count { it.matchesFilter(opt, favoriteIds) }
-                    if (opt == FormatFilter.ALL || opt == activeFormat || count > 0) {
+            val detailOptions = listOf(
+                FormatFilter.FLAC,
+                FormatFilter.WAV,
+                FormatFilter.MP3,
+                FormatFilter.M4A,
+                FormatFilter.OGG,
+                FormatFilter.K320,
+                FormatFilter.K128,
+            )
+            val visibleDetailOptions = detailOptions.filter { opt ->
+                opt == activeFormat || offlineTracks.any { it.matchesFilter(opt, favoriteIds) }
+            }
+            if (visibleDetailOptions.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    visibleDetailOptions.forEach { opt ->
+                        val count = offlineTracks.count { it.matchesFilter(opt, favoriteIds) }
                         val isSel = activeFormat == opt
                         Box(
                             modifier = Modifier
@@ -961,7 +1019,9 @@ private fun OfflineStatsTab(
                                         Modifier.background(Color.White.copy(alpha = 0.72f))
                                     }
                                 )
-                                .clickable { onSelectFormat(opt) }
+                                .clickable {
+                                    onSelectFormat(if (isSel) FormatFilter.ALL else opt)
+                                }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                         ) {
                             Text(
@@ -973,20 +1033,132 @@ private fun OfflineStatsTab(
                         }
                     }
                 }
+            } else {
+                Text(
+                    text = "Chưa có định dạng chi tiết để lọc.",
+                    fontSize = 11.sp,
+                    color = palette.muted,
+                )
             }
 
             val selectedCount = if (activeFormat == FormatFilter.ALL) offlineTracks.size else offlineTracks.count { it.matchesFilter(activeFormat, favoriteIds) }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(palette.accent)
-                    .clickable { onJumpToList() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Xem danh sách ($selectedCount)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                if (activeFormat != FormatFilter.ALL) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.White.copy(alpha = 0.80f))
+                            .border(1.dp, palette.accentBorder, RoundedCornerShape(9.dp))
+                            .clickable { onSelectFormat(FormatFilter.ALL) }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.accent, modifier = Modifier.size(12.dp))
+                        Text("Bỏ lọc", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.accent)
+                        .clickable { onJumpToList() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text("Xem danh sách ($selectedCount)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun HiResBadgeIcon() {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(width = 30.dp, height = 20.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xFF0F172A))
+            .border(1.4.dp, Color(0xFFF59E0B), RoundedCornerShape(4.dp)),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = "Hi",
+                fontSize = 6.8.sp,
+                lineHeight = 7.2.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = "RES",
+                fontSize = 6.8.sp,
+                lineHeight = 7.2.sp,
+                fontWeight = FontWeight.Black,
+                color = Color(0xFFFBBF24),
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LosslessBadgeIcon() {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(width = 42.dp, height = 20.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xFF0284C7))
+            .border(1.4.dp, Color(0xFF0369A1), RoundedCornerShape(4.dp)),
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .align(Alignment.TopCenter),
+        ) {
+            val sx = size.width / 44f
+            val sy = size.height / 11f
+            val wave1 = Path().apply {
+                moveTo(11f * sx, 6.2f * sy)
+                cubicTo(13f * sx, 3.2f * sy, 15f * sx, 3.2f * sy, 17f * sx, 6.2f * sy)
+                cubicTo(19.5f * sx, 9.5f * sy, 24.5f * sx, 9.5f * sy, 27f * sx, 6.2f * sy)
+                cubicTo(29f * sx, 3.2f * sy, 31f * sx, 3.2f * sy, 33f * sx, 6.2f * sy)
+            }
+            val wave2 = Path().apply {
+                moveTo(11f * sx, 6.2f * sy)
+                cubicTo(13f * sx, 9.2f * sy, 15f * sx, 9.2f * sy, 17f * sx, 6.2f * sy)
+                cubicTo(19.5f * sx, 2.8f * sy, 24.5f * sx, 2.8f * sy, 27f * sx, 6.2f * sy)
+                cubicTo(29f * sx, 9.2f * sy, 31f * sx, 9.2f * sy, 33f * sx, 6.2f * sy)
+            }
+            drawPath(wave1, color = Color(0xFFBAE6FD), style = Stroke(width = 1.3f * sx, cap = StrokeCap.Round))
+            drawPath(wave2, color = Color.White, style = Stroke(width = 1.5f * sx, cap = StrokeCap.Round))
+        }
+        Text(
+            text = "Lossless",
+            fontSize = 6.8.sp,
+            lineHeight = 7.4.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+            letterSpacing = 0.1.sp,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 1.5.dp),
+        )
     }
 }
 

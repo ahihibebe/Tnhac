@@ -34,8 +34,8 @@ class FftTapAudioProcessor(
         const val FFT_SIZE = 512
         const val HALF_FFT = FFT_SIZE / 2
         const val BAND_COUNT = 48
-        const val MIN_FFT_INTERVAL_NS = 15_000_000L // ~66Hz max
-        const val MIN_NEW_SAMPLES = 128
+        const val MIN_FFT_INTERVAL_NS = 15_000_000L // ~66Hz max UI publish rate
+        const val HOP_SIZE = 256
         const val SMOOTHING_TIME_CONSTANT = 0.76f // matches src/App.tsx analyser.smoothingTimeConstant
         const val MIN_DECIBELS = -100f
         const val MAX_DECIBELS = -30f
@@ -62,7 +62,6 @@ class FftTapAudioProcessor(
     private var samplesFilled = 0
     private var samplesSinceLastFft = 0
     private var lastFftNs = 0L
-    private var lastInputNs = 0L
 
     private val fftReal = FloatArray(FFT_SIZE)
     private val fftImag = FloatArray(FFT_SIZE)
@@ -107,16 +106,9 @@ class FftTapAudioProcessor(
         samplesFilled = 0
         samplesSinceLastFft = 0
         lastFftNs = 0L
-        lastInputNs = 0L
     }
 
     private fun tapPcmSamples(buf: ByteBuffer, byteCount: Int) {
-        val nowInputNs = System.nanoTime()
-        if (lastInputNs != 0L && (nowInputNs - lastInputNs) > 180_000_000L) {
-            resetRing()
-        }
-        lastInputNs = nowInputNs
-
         val fmt = inputAudioFormat
         val channels = fmt.channelCount
         if (channels <= 0) return
@@ -182,15 +174,6 @@ class FftTapAudioProcessor(
                 }
             }
         }
-
-        if (samplesFilled >= FFT_SIZE && samplesSinceLastFft >= MIN_NEW_SAMPLES) {
-            val nowNs = System.nanoTime()
-            if (nowNs - lastFftNs >= MIN_FFT_INTERVAL_NS) {
-                lastFftNs = nowNs
-                samplesSinceLastFft = 0
-                computeAndPublishSpectrum()
-            }
-        }
     }
 
     private fun pushSample(s: Float) {
@@ -198,6 +181,10 @@ class FftTapAudioProcessor(
         ringWritePos = (ringWritePos + 1) and (FFT_SIZE - 1)
         if (samplesFilled < FFT_SIZE) samplesFilled += 1
         samplesSinceLastFft += 1
+        if (samplesFilled >= FFT_SIZE && samplesSinceLastFft >= HOP_SIZE) {
+            samplesSinceLastFft = 0
+            computeAndPublishSpectrum()
+        }
     }
 
     private fun computeAndPublishSpectrum() {
@@ -242,6 +229,11 @@ class FftTapAudioProcessor(
             val rawMag = hypot(fftReal[bin], fftImag[bin]) * normScale
             smoothedMag[bin] = k * smoothedMag[bin] + (1f - k) * rawMag
         }
+
+        // Throttle UI state emission to ~66Hz while keeping smoothedMag updated every hop
+        val nowNs = System.nanoTime()
+        if (nowNs - lastFftNs < MIN_FFT_INTERVAL_NS) return
+        lastFftNs = nowNs
 
         // Map bins identically to TTPodVisualizer.tsx: binLimit = floor(length * 0.72), pow(i/barCount, 1.15)
         val binLimit = max(1, floor(HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT)

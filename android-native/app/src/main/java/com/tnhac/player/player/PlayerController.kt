@@ -29,6 +29,7 @@ import com.tnhac.player.model.SleepTimerUiState
 import com.tnhac.player.model.Track
 import com.tnhac.player.model.TrackSource
 import com.tnhac.player.model.VisualizerMode
+import com.tnhac.player.widget.TnhacAppWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -112,6 +114,7 @@ class PlayerController(context: Context) {
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
     private var sleepClockJob: Job? = null
+    private var enrichSpecJob: Job? = null
     private var queuedTracks: List<Track> = emptyList()
     private var unmutedVolumeFraction: Float = 0.7f
     private var lastShakeAtMs: Long = 0L
@@ -119,6 +122,7 @@ class PlayerController(context: Context) {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.update { it.copy(isPlaying = isPlaying, systemAudio = readSystemAudioState()) }
+            TnhacAppWidgetProvider.updateAllWidgets(appContext, isPlaying = isPlaying)
             if (isPlaying) startProgressLoop() else progressJob?.cancel()
         }
 
@@ -311,6 +315,57 @@ class PlayerController(context: Context) {
         }
         if (resolvedCurrent != null && _uiState.value.currentTrack == null) {
             onActiveTrackChanged(resolvedCurrent, countPlay = false)
+        }
+        enrichOfflineLosslessSpecs(merged)
+    }
+
+    private fun enrichOfflineLosslessSpecs(tracks: List<Track>) {
+        enrichSpecJob?.cancel()
+        val candidates = tracks.filter {
+            it.source == TrackSource.OFFLINE &&
+                it.isHiFi &&
+                it.bitDepth <= 16 &&
+                it.sampleRateHz <= 48_000
+        }
+        if (candidates.isEmpty()) return
+        enrichSpecJob = scope.launch(Dispatchers.IO) {
+            val updates = HashMap<String, Track>()
+            var batchCount = 0
+            for (track in candidates) {
+                if (!isActive) break
+                val probed = runCatching { OfflineMusicRepository.probeAudioSpec(appContext, track) }.getOrDefault(track)
+                if (probed.sampleRateHz != track.sampleRateHz ||
+                    probed.bitDepth != track.bitDepth ||
+                    probed.isLossless != track.isLossless
+                ) {
+                    updates[probed.id] = probed
+                    batchCount++
+                    if (batchCount >= 6) {
+                        val snapshot = HashMap(updates)
+                        updates.clear()
+                        batchCount = 0
+                        withContext(Dispatchers.Main.immediate) {
+                            applySpecUpdates(snapshot)
+                        }
+                    }
+                }
+            }
+            if (updates.isNotEmpty() && isActive) {
+                withContext(Dispatchers.Main.immediate) {
+                    applySpecUpdates(updates)
+                }
+            }
+        }
+    }
+
+    private fun applySpecUpdates(updates: Map<String, Track>) {
+        queuedTracks = queuedTracks.map { updates[it.id] ?: it }
+        _uiState.update { state ->
+            val cur = state.currentTrack
+            state.copy(
+                offlineTracks = state.offlineTracks.map { updates[it.id] ?: it },
+                currentTrack = if (cur != null) updates[cur.id] ?: cur else null,
+            )
         }
     }
 
@@ -520,11 +575,22 @@ class PlayerController(context: Context) {
 
     private fun replaceTrackInState(updated: Track) {
         queuedTracks = queuedTracks.map { if (it.id == updated.id) updated else it }
+        var isCurrent = false
         _uiState.update { state ->
+            isCurrent = state.currentTrack?.id == updated.id
             state.copy(
-                currentTrack = if (state.currentTrack?.id == updated.id) updated else state.currentTrack,
+                currentTrack = if (isCurrent) updated else state.currentTrack,
                 offlineTracks = state.offlineTracks.map { if (it.id == updated.id) updated else it },
                 onlineTracks = state.onlineTracks.map { if (it.id == updated.id) updated else it },
+            )
+        }
+        if (isCurrent) {
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = appContext,
+                title = updated.title,
+                artist = updated.artist,
+                coverUri = updated.coverUri,
+                updateCover = true,
             )
         }
     }
@@ -533,6 +599,7 @@ class PlayerController(context: Context) {
         transform: (AppearanceSettings) -> AppearanceSettings,
         forceHaptic: Boolean = false,
     ) {
+        val prevOpacity = _uiState.value.appearance.widgetGlassOpacity
         val next = transform(_uiState.value.appearance)
         settingsStore.saveAppearance(next)
         _uiState.update { it.copy(appearance = next) }
@@ -541,6 +608,9 @@ class PlayerController(context: Context) {
             next.visualizerMode == VisualizerMode.WAVE ||
             next.visualizerMode == VisualizerMode.DISC
         AudioFxEngine.setVisualizerActive(appContext, wantsVis, true)
+        if (kotlin.math.abs(next.widgetGlassOpacity - prevOpacity) > 0.005f) {
+            TnhacAppWidgetProvider.updateAllWidgets(appContext, glassOpacity = next.widgetGlassOpacity)
+        }
         if (forceHaptic) {
             HapticFeedbackHelper.trigger(appContext, next.hapticsEnabled, next.hapticStrength, HapticEvent.DICE, force = true)
         }
@@ -776,6 +846,15 @@ class PlayerController(context: Context) {
                     positionMs = posMs,
                 )
             }
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = appContext,
+                title = enriched.title,
+                artist = enriched.artist,
+                coverUri = enriched.coverUri,
+                updateCover = true,
+                isPlaying = mediaController?.isPlaying ?: _uiState.value.isPlaying,
+                glassOpacity = _uiState.value.appearance.widgetGlassOpacity,
+            )
         }
     }
 
