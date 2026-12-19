@@ -17,7 +17,7 @@ import kotlin.math.sin
 
 /**
  * Zero-permission, bit-perfect passthrough Media3 AudioProcessor that taps ExoPlayer's
- * decoded PCM frames directly to compute a real 1024-point Hann-windowed FFT spectrum
+ * decoded PCM frames directly to compute a real 512-point Blackman-windowed FFT spectrum
  * matching Web Audio's AnalyserNode (48 power-curved log-dB bands).
  *
  * Requires NO RECORD_AUDIO / microphone permission and works on every Android device
@@ -31,15 +31,21 @@ class FftTapAudioProcessor(
 ) : BaseAudioProcessor() {
 
     private companion object {
-        const val FFT_SIZE = 1024
+        const val FFT_SIZE = 512
         const val HALF_FFT = FFT_SIZE / 2
         const val BAND_COUNT = 48
         const val MIN_FFT_INTERVAL_NS = 15_000_000L // ~66Hz max
-        const val MIN_NEW_SAMPLES = 256
+        const val MIN_NEW_SAMPLES = 128
+        const val SMOOTHING_TIME_CONSTANT = 0.76f // matches src/App.tsx analyser.smoothingTimeConstant
+        const val MIN_DECIBELS = -100f
+        const val MAX_DECIBELS = -30f
+        const val DB_RANGE = MAX_DECIBELS - MIN_DECIBELS
     }
 
-    private val hannWindow = FloatArray(FFT_SIZE) { i ->
-        (0.5 - 0.5 * cos(2.0 * PI * i.toDouble() / (FFT_SIZE - 1).toDouble())).toFloat()
+    // Exact Web Audio AnalyserNode Blackman window (alpha = 0.16)
+    private val blackmanWindow = FloatArray(FFT_SIZE) { i ->
+        val n = i.toDouble() / (FFT_SIZE - 1).toDouble()
+        (0.42 - 0.5 * cos(2.0 * PI * n) + 0.08 * cos(4.0 * PI * n)).toFloat()
     }
     private val bitReverse = IntArray(FFT_SIZE).apply {
         val bits = Integer.numberOfTrailingZeros(FFT_SIZE)
@@ -51,6 +57,7 @@ class FftTapAudioProcessor(
     private val sinTable = FloatArray(HALF_FFT) { i -> sin(-2.0 * PI * i / FFT_SIZE).toFloat() }
 
     private val sampleRing = FloatArray(FFT_SIZE)
+    private val smoothedMag = FloatArray(HALF_FFT)
     private var ringWritePos = 0
     private var samplesFilled = 0
     private var samplesSinceLastFft = 0
@@ -95,6 +102,7 @@ class FftTapAudioProcessor(
 
     private fun resetRing() {
         sampleRing.fill(0f)
+        smoothedMag.fill(0f)
         ringWritePos = 0
         samplesFilled = 0
         samplesSinceLastFft = 0
@@ -193,11 +201,11 @@ class FftTapAudioProcessor(
     }
 
     private fun computeAndPublishSpectrum() {
-        // Copy chronologically from ring buffer into bit-reversed slots with Hann window
+        // Copy chronologically from ring buffer into bit-reversed slots with Blackman window
         for (i in 0 until FFT_SIZE) {
             val srcIdx = (ringWritePos + i) and (FFT_SIZE - 1)
             val dstIdx = bitReverse[i]
-            fftReal[dstIdx] = sampleRing[srcIdx] * hannWindow[i]
+            fftReal[dstIdx] = sampleRing[srcIdx] * blackmanWindow[i]
             fftImag[dstIdx] = 0f
         }
 
@@ -227,30 +235,28 @@ class FftTapAudioProcessor(
             size = size shl 1
         }
 
-        // Map FFT bins to 48 power-curved log-dB bands matching TTPodVisualizer.tsx (0.72 * bins, pow 1.15)
-        val binLimit = max(BAND_COUNT, (HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT - 1)
-        val normScale = 2f / HALF_FFT.toFloat() // Hann coherent gain compensation
+        // Exact Web Audio AnalyserNode smoothing over magnitude bins (smoothingTimeConstant = 0.76)
+        val normScale = 1f / FFT_SIZE.toFloat()
+        val k = SMOOTHING_TIME_CONSTANT
+        for (bin in 0 until HALF_FFT) {
+            val rawMag = hypot(fftReal[bin], fftImag[bin]) * normScale
+            smoothedMag[bin] = k * smoothedMag[bin] + (1f - k) * rawMag
+        }
 
+        // Map bins identically to TTPodVisualizer.tsx: binLimit = floor(length * 0.72), pow(i/barCount, 1.15)
+        val binLimit = max(1, floor(HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT)
         for (i in 0 until BAND_COUNT) {
-            val f0 = (i.toFloat() / BAND_COUNT.toFloat()).pow(1.15f)
-            val f1 = ((i + 1).toFloat() / BAND_COUNT.toFloat()).pow(1.15f)
-            val startBin = max(1, floor(f0 * binLimit).toInt()).coerceAtMost(HALF_FFT - 1)
-            val endBin = max(startBin, floor(f1 * binLimit).toInt()).coerceAtMost(HALF_FFT - 1)
-            var peakAmp = 0f
-            for (bin in startBin..endBin) {
-                val amp = hypot(fftReal[bin], fftImag[bin]) * normScale
-                if (amp > peakAmp) peakAmp = amp
-            }
-            // Logarithmic dB scaling mirroring Web Audio AnalyserNode (-68dB .. -10dB -> 0 .. 1)
-            val dbNorm = if (peakAmp <= 1e-5f) {
+            val binIdx = floor((i.toFloat() / BAND_COUNT.toFloat()).pow(1.15f) * binLimit.toFloat())
+                .toInt()
+                .coerceIn(0, binLimit - 1)
+            val mag = smoothedMag[binIdx]
+            val dbNorm = if (mag <= 1e-6f) {
                 0f
             } else {
-                val db = 20f * log10(peakAmp)
-                ((db + 68f) / 58f).coerceIn(0f, 1f)
+                val db = 20f * log10(mag)
+                ((db - MIN_DECIBELS) / DB_RANGE).coerceIn(0f, 1f)
             }
-            // Subtle high-frequency lift so treble dances vividly alongside punchy bass
-            val tilt = 0.88f + 0.34f * (i.toFloat() / BAND_COUNT.toFloat())
-            outBands[i] = (dbNorm * tilt).coerceIn(0f, 1f)
+            outBands[i] = dbNorm
         }
 
         onSpectrum(outBands)

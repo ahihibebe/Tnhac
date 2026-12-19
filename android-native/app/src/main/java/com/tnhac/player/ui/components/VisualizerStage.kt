@@ -164,6 +164,7 @@ fun VisualizerStage(
     val wavePulses = remember { mutableStateListOf<LaserWavePulse>() }
     val latestFrame by rememberUpdatedState(visualizerFrame)
     val latestBarCount = remember { mutableIntStateOf(28) }
+    val latestMaxBarHeightDp = remember { mutableFloatStateOf(110f) }
 
     // Keep rock-steady frame-rate-independent motion across BARS, WAVE & DISC
     LaunchedEffect(isPlaying, mode) {
@@ -180,22 +181,23 @@ fun VisualizerStage(
                         discCoverAngle = (discCoverAngle + dt * 20f) % 360f
                     }
 
-                    // Update BARS smoothing, hold (14 frames @60Hz = 0.233s) and peak drop (1.35px/frame @60Hz)
+                    // Update BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and exact peak drop (1.35dp/frame @60Hz)
                     val srcBands = frameNow.bands
                     val barCountNow = latestBarCount.intValue.coerceIn(24, 48)
+                    val maxBarHDp = latestMaxBarHeightDp.floatValue.coerceAtLeast(36f)
                     val smoothKeep = 0.68f.pow(dtFrames)
-                    val peakDropNorm = 0.0115f * dtFrames
-                    for (i in 0 until 48) {
-                        val normI = i.toFloat() / barCountNow.coerceAtLeast(1).toFloat()
+                    val peakDropNorm = (1.35f / maxBarHDp) * dtFrames
+                    for (i in 0 until barCountNow) {
+                        val normI = i.toFloat() / barCountNow.toFloat()
                         val rawVal = if (isPlaying) {
                             if (frameNow.isLiveFft && srcBands.isNotEmpty()) {
-                                val mappedPos = (normI.coerceIn(0f, 1f)) * (srcBands.size - 1).coerceAtLeast(0)
+                                val mappedPos = normI.coerceIn(0f, 1f) * (srcBands.size - 1).coerceAtLeast(0)
                                 val idx0 = floor(mappedPos).toInt().coerceIn(0, srcBands.lastIndex)
                                 val idx1 = min(srcBands.lastIndex, idx0 + 1)
                                 val frac = mappedPos - idx0
                                 (srcBands[idx0] * (1f - frac) + srcBands[idx1] * frac).coerceIn(0f, 1f)
                             } else {
-                                // Organic multi-band musical spectrum fallback if RECORD_AUDIO denied
+                                // Organic multi-band musical spectrum fallback before first PCM frame
                                 val beatPhase = animClock * 2.15f
                                 val kick = max(0f, sin(beatPhase)).pow(5f)
                                 val snare = max(0f, sin(beatPhase * 0.5f + 1.57f)).pow(7f)
@@ -436,6 +438,10 @@ fun VisualizerStage(
                     val startX = (width - (barWidth * barCount + totalGap)) / 2f
                     val baselineY = height - 14.dp.toPx()
                     val maxBarHeight = max(36.dp.toPx(), floor(height * 0.48f))
+                    val maxBarHDp = maxBarHeight / density
+                    if (abs(latestMaxBarHeightDp.floatValue - maxBarHDp) > 0.5f) {
+                        latestMaxBarHeightDp.floatValue = maxBarHDp
+                    }
 
                     // Baseline stroke
                     drawLine(

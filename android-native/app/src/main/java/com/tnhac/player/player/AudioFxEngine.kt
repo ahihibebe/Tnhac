@@ -82,16 +82,10 @@ object AudioFxEngine {
         var energyAccum = 0f
 
         for (i in 0 until count) {
-            val target = rawBands[i].coerceIn(0f, 1f)
-            val prev = smoothedBands[i]
-            val next = if (target > prev) {
-                prev * 0.28f + target * 0.72f
-            } else {
-                prev * 0.72f + target * 0.28f
-            }
-            smoothedBands[i] = next.coerceIn(0f, 1f)
-            if (i < 6) bassAccum += smoothedBands[i]
-            energyAccum += smoothedBands[i]
+            val next = rawBands[i].coerceIn(0f, 1f)
+            smoothedBands[i] = next
+            if (i < 6) bassAccum += next
+            energyAccum += next
         }
 
         _frame.value = VisualizerFrame(
