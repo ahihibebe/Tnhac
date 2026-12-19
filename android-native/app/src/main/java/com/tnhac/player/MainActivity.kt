@@ -115,6 +115,7 @@ import com.tnhac.player.ui.screens.formatCleanArtist
 import com.tnhac.player.ui.screens.formatDurationMs
 import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.TnhacTheme
+import com.tnhac.player.ui.theme.tnhacGlassBar
 import com.tnhac.player.ui.theme.tnhacGlassPanel
 import com.tnhac.player.ui.theme.tnhacGlassSub
 import kotlinx.coroutines.launch
@@ -364,15 +365,7 @@ private fun TnhacNativeRoot(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                palette.shellGradientTop,
-                                Color.White,
-                                palette.shellGradientBottom,
-                            )
-                        )
-                    )
+                    .background(Color.White)
             )
         }
 
@@ -382,14 +375,19 @@ private fun TnhacNativeRoot(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.White.copy(alpha = appearance.barOpacity.coerceIn(0.05f, 0.96f))),
+                        .tnhacGlassBar(
+                            alpha = appearance.barOpacity,
+                            glass3d = appearance.glass3dEnabled,
+                            isTopBar = true,
+                        ),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .windowInsetsPadding(WindowInsets.statusBars)
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .height(56.dp)
+                            .padding(horizontal = 12.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -401,19 +399,25 @@ private fun TnhacNativeRoot(
                                 }
                                 .padding(end = 6.dp),
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.widget_knitted_default_icon),
-                                contentDescription = "TNhạc",
-                                contentScale = ContentScale.Crop,
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
-                                    .border(1.dp, Color.White, CircleShape),
-                            )
+                                    .background(Color(0xFFF5EFE2))
+                                    .border(1.dp, Color(0xCCFDE68A), CircleShape),
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.widget_knitted_default_icon),
+                                    contentDescription = "TNhạc",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Trình Phát TNhạc",
-                                fontSize = 15.5.sp,
+                                fontSize = 14.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = palette.heading,
                                 maxLines = 1,
@@ -438,8 +442,8 @@ private fun TnhacNativeRoot(
                             Text(
                                 text = marqueeText,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.muted,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.tickerText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Clip,
                                 modifier = Modifier
@@ -453,8 +457,8 @@ private fun TnhacNativeRoot(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(30.dp)
-                                .tnhacGlassSub(RoundedCornerShape(9.dp), appearance.glass3dEnabled)
+                                .size(32.dp)
+                                .tnhacGlassSub(RoundedCornerShape(12.dp), appearance.glass3dEnabled)
                                 .clickable {
                                     controller.triggerUiTapHaptic()
                                     controller.refreshSystemAudio()
@@ -469,7 +473,6 @@ private fun TnhacNativeRoot(
                             )
                         }
                     }
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.72f))
                 }
             },
             bottomBar = {
@@ -483,12 +486,10 @@ private fun TnhacNativeRoot(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .tnhacGlassPanel(
-                                    shape = RoundedCornerShape(16.dp),
-                                    alpha = appearance.miniBarGlassOpacity.coerceIn(0.08f, 0.95f),
+                                .tnhacGlassBar(
+                                    alpha = appearance.miniBarGlassOpacity.coerceIn(0.18f, 0.96f),
                                     glass3d = appearance.glass3dEnabled,
-                                    cornerRadius = 16.dp,
+                                    isTopBar = false,
                                 ),
                         ) {
                             Box(
@@ -509,7 +510,8 @@ private fun TnhacNativeRoot(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .height(56.dp)
+                                    .padding(horizontal = 12.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -522,9 +524,9 @@ private fun TnhacNativeRoot(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .border(1.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(10.dp)),
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .border(1.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(12.dp)),
                                     ) {
                                         TrackCoverImage(
                                             coverUri = currentTrack.coverUri,
@@ -538,10 +540,10 @@ private fun TnhacNativeRoot(
                                         )
                                     }
 
-                                    Spacer(Modifier.width(9.dp))
+                                    Spacer(Modifier.width(10.dp))
 
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Row(
@@ -565,25 +567,13 @@ private fun TnhacNativeRoot(
                                                 accentColor = palette.accent,
                                             )
                                         }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = formatCleanArtist(currentTrack.artist),
-                                                fontSize = 11.sp,
-                                                color = palette.muted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            Text(
-                                                text = "${formatDurationMs(uiState.positionMs)} / ${formatDurationMs(uiState.durationMs)}",
-                                                fontSize = 10.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = palette.muted,
-                                            )
-                                        }
+                                        Text(
+                                            text = formatCleanArtist(currentTrack.artist),
+                                            fontSize = 11.sp,
+                                            color = palette.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
 
@@ -596,20 +586,20 @@ private fun TnhacNativeRoot(
                                     TnhacStepButton(
                                         style = appearance.playButtonStyle,
                                         isNext = false,
-                                        sizeDp = 32.dp,
+                                        sizeDp = 34.dp,
                                         onClick = controller::previousTrack,
                                     )
                                     TnhacPlayButton(
                                         style = appearance.playButtonStyle,
                                         isPlaying = uiState.isPlaying,
                                         enabled = true,
-                                        sizeDp = 38.dp,
+                                        sizeDp = 40.dp,
                                         onClick = controller::togglePlayPause,
                                     )
                                     TnhacStepButton(
                                         style = appearance.playButtonStyle,
                                         isNext = true,
-                                        sizeDp = 32.dp,
+                                        sizeDp = 34.dp,
                                         onClick = controller::nextTrack,
                                     )
                                 }
@@ -622,37 +612,42 @@ private fun TnhacNativeRoot(
                     val discAngle by spinningTransition.animateFloat(
                         initialValue = 0f,
                         targetValue = 360f,
-                        animationSpec = infiniteRepeatable(tween(4500, easing = LinearEasing), RepeatMode.Restart),
+                        animationSpec = infiniteRepeatable(tween(5000, easing = LinearEasing), RepeatMode.Restart),
                         label = "tabDiscAngle",
                     )
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.White.copy(alpha = appearance.barOpacity.coerceIn(0.05f, 0.96f)))
+                            .tnhacGlassBar(
+                                alpha = appearance.barOpacity,
+                                glass3d = appearance.glass3dEnabled,
+                                isTopBar = false,
+                            )
                             .windowInsetsPadding(WindowInsets.navigationBars),
                     ) {
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.72f))
                         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                             val tabWidth = maxWidth / 4f
+                            val pillWidth = 40.dp
                             val indicatorOffset by animateDpAsState(
-                                targetValue = tabWidth * activeBottomTab.toFloat(),
+                                targetValue = tabWidth * activeBottomTab.toFloat() + (tabWidth - pillWidth) / 2f,
                                 animationSpec = tween(220),
                                 label = "tabIndicatorOffset",
                             )
                             Box(
                                 modifier = Modifier
-                                    .offset(x = indicatorOffset + (tabWidth * 0.16f))
-                                    .width(tabWidth * 0.68f)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+                                    .offset(x = indicatorOffset)
+                                    .width(pillWidth)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
                                     .background(palette.indicatorColor)
                             )
 
                             Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 6.dp, bottom = 6.dp),
+                                    .height(56.dp),
                             ) {
                                 BottomNavTab(
                                     selected = activeBottomTab == 0,
@@ -924,13 +919,18 @@ private fun BottomNavTab(
     icon: @Composable (Color) -> Unit,
 ) {
     val tint = if (selected) accent else muted
+    val itemScale = if (selected) 1.05f else 1f
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 3.dp),
+            .padding(vertical = 3.dp)
+            .graphicsLayer {
+                scaleX = itemScale
+                scaleY = itemScale
+            },
     ) {
         icon(tint)
         Text(

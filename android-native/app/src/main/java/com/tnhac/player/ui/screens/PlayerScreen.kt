@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bluetooth
@@ -36,7 +37,9 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Remove
@@ -44,7 +47,9 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -331,7 +336,7 @@ fun PlayerScreen(
                                     .padding(horizontal = 8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Equalizer,
+                                    imageVector = eqPresetIcon(appearance.eqPreset),
                                     contentDescription = null,
                                     tint = if (appearance.eqPreset == EqPreset.FLAT) palette.muted else palette.accent,
                                     modifier = Modifier.size(15.dp),
@@ -367,7 +372,7 @@ fun PlayerScreen(
                                         },
                                         leadingIcon = {
                                             Icon(
-                                                imageVector = Icons.Rounded.Equalizer,
+                                                imageVector = eqPresetIcon(preset),
                                                 contentDescription = null,
                                                 tint = if (selected) palette.accent else Color(0xFF64748B),
                                                 modifier = Modifier.size(16.dp),
@@ -808,21 +813,25 @@ private fun PlayerControlsSection(
                             .fillMaxWidth()
                             .basicMarquee(iterations = Int.MAX_VALUE),
                     )
-                    Text(
-                        text = formatCleanArtist(track.artist),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.subtitle,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val srcLabel = if (track.source == TrackSource.OFFLINE) "Em nặng" else "Máy chủ"
+                    val cleanArtist = formatCleanArtist(track.artist)
+                    val showArtist = cleanArtist == "Nghệ sĩ chưa xác định" ||
+                        !cleanArtist.equals(track.title.trim(), ignoreCase = true)
+                    if (showArtist) {
+                        Text(
+                            text = cleanArtist,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.subtitle,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val srcLabel = if (track.source == TrackSource.OFFLINE) "Em nặng" else "Backblaze B2"
                     Text(
                         text = "$srcLabel · ${formatFileSizeMb(track.fileSizeBytes)}",
                         fontSize = 11.sp,
                         color = palette.muted,
-                        fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                     )
                 }
@@ -876,21 +885,25 @@ private fun PlayerControlsSection(
             )
         }
 
+        val isCatPaw = appearance.playButtonStyle == com.tnhac.player.model.PlayButtonStyle.CAT_PAW
+        val stepSize = if (isCatPaw) 36.dp else 32.dp
+        val playSize = if (isCatPaw) 48.dp else 44.dp
+
         Row(
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (state.shuffleEnabled) {
                             Modifier
                                 .background(palette.accentSoftBg)
-                                .border(1.dp, palette.accentBorder.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                         } else Modifier
                     )
                     .clickable { onToggleShuffle() },
@@ -899,20 +912,20 @@ private fun PlayerControlsSection(
                     imageVector = Icons.Rounded.Shuffle,
                     contentDescription = "Phát ngẫu nhiên",
                     tint = if (state.shuffleEnabled) palette.accent else palette.muted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (state.repeatMode != RepeatMode.OFF) {
                             Modifier
                                 .background(palette.accentSoftBg)
-                                .border(1.dp, palette.accentBorder.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                         } else Modifier
                     )
                     .clickable { onCycleRepeat() },
@@ -921,14 +934,16 @@ private fun PlayerControlsSection(
                     imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     contentDescription = state.repeatMode.label,
                     tint = if (state.repeatMode != RepeatMode.OFF) palette.accent else palette.muted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
+
+            Spacer(Modifier.width(2.dp))
 
             TnhacStepButton(
                 style = appearance.playButtonStyle,
                 isNext = false,
-                sizeDp = 38.dp,
+                sizeDp = stepSize,
                 onClick = onPrev,
             )
 
@@ -936,25 +951,29 @@ private fun PlayerControlsSection(
                 style = appearance.playButtonStyle,
                 isPlaying = state.isPlaying,
                 enabled = track != null,
-                sizeDp = 52.dp,
+                sizeDp = playSize,
                 onClick = onTogglePlayPause,
             )
 
             TnhacStepButton(
                 style = appearance.playButtonStyle,
                 isNext = true,
-                sizeDp = 38.dp,
+                sizeDp = stepSize,
                 onClick = onNext,
             )
+
+            Spacer(Modifier.width(2.dp))
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .then(
                         if (isFavorite) {
-                            Modifier.background(Color(0xFFFFF1F2))
+                            Modifier
+                                .background(Color(0xFFFFF1F2))
+                                .border(1.dp, Color(0xFFFECDD3), RoundedCornerShape(12.dp))
                         } else Modifier
                     )
                     .clickable(enabled = track != null) { onToggleFavorite() },
@@ -963,22 +982,22 @@ private fun PlayerControlsSection(
                     imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = "Yêu thích",
                     tint = if (isFavorite) Color(0xFFF43F5E) else palette.muted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { onJumpToList() },
             ) {
                 Icon(
                     imageVector = Icons.Rounded.QueueMusic,
                     contentDescription = "Danh sách đang phát",
                     tint = palette.muted,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }
@@ -991,6 +1010,14 @@ private fun visualizerIcon(mode: VisualizerMode): ImageVector = when (mode) {
     VisualizerMode.DISC -> Icons.Rounded.Album
     VisualizerMode.COVER -> Icons.Rounded.Image
     VisualizerMode.LYRICS -> Icons.Rounded.Lyrics
+}
+
+private fun eqPresetIcon(preset: EqPreset): ImageVector = when (preset) {
+    EqPreset.FLAT -> Icons.Rounded.Tune
+    EqPreset.WARM_BASS -> Icons.Rounded.Speaker
+    EqPreset.CRYSTAL -> Icons.Rounded.AutoAwesome
+    EqPreset.ACOUSTIC -> Icons.Rounded.MusicNote
+    EqPreset.VOCAL -> Icons.Rounded.Mic
 }
 
 @Composable

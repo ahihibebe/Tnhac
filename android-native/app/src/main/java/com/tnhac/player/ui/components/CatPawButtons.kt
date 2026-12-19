@@ -576,10 +576,10 @@ fun KnittedPlayerWidgetPreview(
 ) {
     val palette = LocalTnhacPalette.current
     val glassAlpha = widgetGlassOpacity.coerceIn(0.06f, 0.75f)
-    val cardHeight = when (widgetSize) {
-        "compact" -> 74.dp
-        "large" -> 122.dp
-        else -> 94.dp
+    val coverSize = when (widgetSize) {
+        "compact" -> 44.dp
+        "large" -> 62.dp
+        else -> 52.dp
     }
     val sizeLabel = when (widgetSize) {
         "compact" -> "Nhỏ"
@@ -587,26 +587,76 @@ fun KnittedPlayerWidgetPreview(
         else -> "Vừa"
     }
     val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0.35f
+    val posSec = (positionMs / 1000L).coerceAtLeast(0L)
+    val durSec = (durationMs / 1000L).coerceAtLeast(0L)
+    val timeText = "${posSec / 60}:${(posSec % 60).toString().padStart(2, '0')} / ${durSec / 60}:${(durSec % 60).toString().padStart(2, '0')}"
 
     Box(
         modifier = modifier
-            .height(cardHeight)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = glassAlpha))
-            .border(1.2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .shadow(elevation = 6.dp, shape = RoundedCornerShape(24.dp), ambientColor = Color(0x220F172A), spotColor = Color(0x220F172A))
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color.White.copy(alpha = (glassAlpha * 0.88f).coerceIn(0.10f, 0.78f)))
+            .border(
+                width = 1.4.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.96f), Color(0xFF94A3B8).copy(alpha = 0.36f))
+                ),
+                shape = RoundedCornerShape(24.dp),
+            )
+            .padding(6.dp),
     ) {
         Column(
-            verticalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(if (widgetSize == "compact") 6.dp else 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.White.copy(alpha = (glassAlpha * 0.72f + 0.10f).coerceIn(0.12f, 0.86f)))
+                .border(1.dp, Color.White.copy(alpha = 0.86f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
+            // Top header row: knitted icon + title + size toggle
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OscillatingKnittedBadge(isPlaying = isPlaying, sizeDp = 18.dp)
+                    Text(
+                        text = "Trình Phát TNhạc",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.heading,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.accentSoftBg)
+                        .border(1.dp, palette.accentBorder, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onCycleWidgetSize)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "Cỡ: $sizeLabel",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                    )
+                }
+            }
+
+            // Middle row: cover + title / artist / time
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(if (widgetSize == "compact") 44.dp else 54.dp)
+                        .size(coverSize)
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(12.dp)),
                 ) {
@@ -629,10 +679,9 @@ fun KnittedPlayerWidgetPreview(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        OscillatingKnittedBadge(isPlaying = isPlaying, sizeDp = 15.dp)
                         Text(
-                            text = track?.title ?: "Trình Phát TNhạc",
-                            fontSize = 12.5.sp,
+                            text = track?.title ?: "Chưa có bài hát",
+                            fontSize = if (widgetSize == "large") 13.5.sp else 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.heading,
                             maxLines = 1,
@@ -642,84 +691,64 @@ fun KnittedPlayerWidgetPreview(
                         MiniPlayerWaveform(active = isPlaying, accentColor = palette.accent)
                     }
                     Text(
-                        text = track?.artist?.takeIf { it.isNotBlank() } ?: "Widget TNhạc · $sizeLabel",
-                        fontSize = 10.5.sp,
+                        text = track?.artist?.takeIf { it.isNotBlank() } ?: "Trình Phát TNhạc",
+                        fontSize = 11.sp,
                         color = palette.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-
-                Spacer(Modifier.width(6.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    TnhacStepButton(style = playButtonStyle, isNext = false, sizeDp = 28.dp, onClick = onPrev)
-                    TnhacPlayButton(
-                        style = playButtonStyle,
-                        isPlaying = isPlaying,
-                        enabled = true,
-                        sizeDp = 34.dp,
-                        onClick = onTogglePlayPause,
-                    )
-                    TnhacStepButton(style = playButtonStyle, isNext = true, sizeDp = 28.dp, onClick = onNext)
+                    if (widgetSize != "compact") {
+                        Text(
+                            text = timeText,
+                            fontSize = 9.5.sp,
+                            color = palette.muted.copy(alpha = 0.85f),
+                        )
+                    }
                 }
             }
 
-            if (widgetSize != "compact") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(palette.seekbarTrack),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(frac)
-                                .background(palette.accent)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.accentSoftBg)
-                            .border(1.dp, palette.accentBorder, RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCycleWidgetSize)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "Cỡ: $sizeLabel →",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                        )
-                    }
-                }
-            } else {
+            // 4dp progress bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.seekbarTrack),
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.End)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.accentSoftBg)
-                        .clickable(onClick = onCycleWidgetSize)
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = "Cỡ: $sizeLabel →",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.accent,
-                    )
-                }
+                        .fillMaxHeight()
+                        .fillMaxWidth(frac)
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.accent)
+                )
+            }
+
+            // Centered transport controls row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TnhacStepButton(
+                    style = playButtonStyle,
+                    isNext = false,
+                    sizeDp = if (widgetSize == "compact") 30.dp else 34.dp,
+                    onClick = onPrev,
+                )
+                TnhacPlayButton(
+                    style = playButtonStyle,
+                    isPlaying = isPlaying,
+                    enabled = true,
+                    sizeDp = if (widgetSize == "compact") 38.dp else 44.dp,
+                    onClick = onTogglePlayPause,
+                )
+                TnhacStepButton(
+                    style = playButtonStyle,
+                    isNext = true,
+                    sizeDp = if (widgetSize == "compact") 30.dp else 34.dp,
+                    onClick = onNext,
+                )
             }
         }
     }

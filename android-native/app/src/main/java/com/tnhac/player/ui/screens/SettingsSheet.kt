@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import com.tnhac.player.R
 import com.tnhac.player.model.AppearanceSettings
 import com.tnhac.player.model.DEFAULT_MARQUEE_LINES
@@ -655,33 +657,64 @@ fun SettingsSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(palette.accentSoftBg)
-                                .padding(10.dp),
+                                .clip(RoundedCornerShape(18.dp))
+                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(18.dp)),
                         ) {
-                            KnittedPlayerWidgetPreview(
-                                track = state.currentTrack,
-                                isPlaying = state.isPlaying,
-                                positionMs = state.positionMs,
-                                durationMs = state.durationMs,
-                                widgetSize = appearance.widgetSize,
-                                widgetGlassOpacity = appearance.widgetGlassOpacity,
-                                playButtonStyle = appearance.playButtonStyle,
-                                defaultCoverUri = appearance.defaultCoverUri,
-                                defaultCoverOpacity = appearance.defaultCoverOpacity,
-                                onCycleWidgetSize = {
-                                    val nextSize = when (appearance.widgetSize) {
-                                        "compact" -> "medium"
-                                        "medium" -> "large"
-                                        else -> "compact"
-                                    }
-                                    onUpdateAppearance({ it.copy(widgetSize = nextSize) }, false)
-                                },
-                                onTogglePlayPause = onTogglePlayPause,
-                                onPrev = onPrev,
-                                onNext = onNext,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            val stageBuiltin = BUILTIN_WALLPAPERS.firstOrNull { it.uri == appearance.wallpaperUri }?.drawableRes
+                            if (stageBuiltin != null) {
+                                Image(
+                                    painter = painterResource(id = stageBuiltin),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            } else if (appearance.wallpaperUri.isNotBlank()) {
+                                AsyncImage(
+                                    model = appearance.wallpaperUri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    Color(0xFFDBEAFE),
+                                                    palette.accentSoftBg,
+                                                    Color(0xFFFDE68A).copy(alpha = 0.5f),
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                                KnittedPlayerWidgetPreview(
+                                    track = state.currentTrack,
+                                    isPlaying = state.isPlaying,
+                                    positionMs = state.positionMs,
+                                    durationMs = state.durationMs,
+                                    widgetSize = appearance.widgetSize,
+                                    widgetGlassOpacity = appearance.widgetGlassOpacity,
+                                    playButtonStyle = appearance.playButtonStyle,
+                                    defaultCoverUri = appearance.defaultCoverUri,
+                                    defaultCoverOpacity = appearance.defaultCoverOpacity,
+                                    onCycleWidgetSize = {
+                                        val nextSize = when (appearance.widgetSize) {
+                                            "compact" -> "medium"
+                                            "medium" -> "large"
+                                            else -> "compact"
+                                        }
+                                        onUpdateAppearance({ it.copy(widgetSize = nextSize) }, false)
+                                    },
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onPrev = onPrev,
+                                    onNext = onNext,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
 
                         SettingSliderRow(

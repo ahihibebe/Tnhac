@@ -115,17 +115,25 @@ fun MarioSeekbar(
             val trackLeft = padStart
             val trackRight = (w - padEnd).coerceAtLeast(trackLeft + 10f)
             val trackW = trackRight - trackLeft
-            val trackY = h * 0.74f
-            val trackH = 7.dp.toPx()
+            val trackY = h * 0.72f
+            val trackH = 10.dp.toPx()
 
-            val (trackBg, fillColors) = colorsForSeekbar(seekbarStyle, palette.seekbarTrack, palette.seekbarFillStart, palette.seekbarFillEnd)
+            val (trackBg, fillColors) = colorsForSeekbar(seekbarStyle)
+            val trackBorder = borderForSeekbar(seekbarStyle)
 
-            // Base background track
+            // Base background track with subtle border
             drawRoundRect(
                 color = trackBg,
                 topLeft = Offset(trackLeft, trackY - trackH / 2f),
                 size = Size(trackW, trackH),
                 cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+            drawRoundRect(
+                color = trackBorder,
+                topLeft = Offset(trackLeft, trackY - trackH / 2f),
+                size = Size(trackW, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                style = Stroke(width = 1.dp.toPx()),
             )
 
             // Style-specific track pattern on full bar
@@ -206,16 +214,22 @@ fun SeekbarRunnerIcon(
 
 private fun colorsForSeekbar(
     style: SeekbarStyle,
-    themeTrack: Color,
-    themeStart: Color,
-    themeEnd: Color,
 ): Pair<Color, List<Color>> = when (style) {
     SeekbarStyle.CAT_YARN -> Color(0xFFFCE7F3) to listOf(Color(0xFFF472B6), Color(0xFFFB7185))
     SeekbarStyle.STAR_YARN -> Color(0xFFEDE9FE) to listOf(Color(0xFFA78BFA), Color(0xFFF472B6))
     SeekbarStyle.PANDA -> Color(0xFFD1FAE5) to listOf(Color(0xFF34D399), Color(0xFF059669))
     SeekbarStyle.BIKE -> Color(0xFFE2E8F0) to listOf(Color(0xFF475569), Color(0xFF0EA5E9))
-    SeekbarStyle.SNAIL -> themeTrack to listOf(themeStart, themeEnd)
+    SeekbarStyle.SNAIL -> Color(0xFFEDE9FE) to listOf(Color(0xFFA78BFA), Color(0xFFE879F9), Color(0xFFEC4899))
     SeekbarStyle.FIRE_MARIO -> Color(0xFFFEF3C7) to listOf(Color(0xFFF97316), Color(0xFFEF4444))
+}
+
+private fun borderForSeekbar(style: SeekbarStyle): Color = when (style) {
+    SeekbarStyle.CAT_YARN -> Color(0xFFFBCFE8)
+    SeekbarStyle.STAR_YARN -> Color(0xFFDDD6FE)
+    SeekbarStyle.PANDA -> Color(0xFFA7F3D0)
+    SeekbarStyle.BIKE -> Color(0xFFCBD5E1)
+    SeekbarStyle.SNAIL -> Color(0xFFDDD6FE)
+    SeekbarStyle.FIRE_MARIO -> Color(0xFFFDE68A)
 }
 
 private fun DrawScope.drawTrackTexture(
@@ -254,12 +268,25 @@ private fun DrawScope.drawTrackTexture(
             }
         }
         SeekbarStyle.SNAIL -> {
-            // Subtle musical staff notches
-            var x = trackLeft + 12f * u
+            // Subtle musical staff lines + note dots
+            val staffColor = Color(0xFF8B5CF6).copy(alpha = 0.22f)
+            drawLine(
+                color = staffColor,
+                start = Offset(trackLeft + 4f * u, trackY - 2.2f * u),
+                end = Offset(trackLeft + trackW - 4f * u, trackY - 2.2f * u),
+                strokeWidth = 0.7f * u,
+            )
+            drawLine(
+                color = staffColor,
+                start = Offset(trackLeft + 4f * u, trackY + 2.2f * u),
+                end = Offset(trackLeft + trackW - 4f * u, trackY + 2.2f * u),
+                strokeWidth = 0.7f * u,
+            )
+            var x = trackLeft + 11f * u
             while (x < trackLeft + trackW - 6f * u) {
                 drawCircle(
-                    color = Color(0xFF64748B).copy(alpha = 0.25f),
-                    radius = 0.85f * u,
+                    color = Color(0xFFEC4899).copy(alpha = 0.28f),
+                    radius = 1.0f * u,
                     center = Offset(x, trackY),
                 )
                 x += 12f * u
@@ -441,15 +468,23 @@ fun DrawScope.drawRunnerCharacter(
             }
 
             SeekbarStyle.SNAIL -> {
-                drawOval(color = Color(0xFFFDE68A), topLeft = Offset(3f * u, 14f * u), size = Size(14f * u, 5f * u))
-                drawOval(color = Color(0xFFD97706), topLeft = Offset(3f * u, 14f * u), size = Size(14f * u, 5f * u), style = Stroke(width = 0.7f * u))
-                drawCircle(color = Color(0xFFF472B6), radius = 5.4f * u, center = Offset(9.2f * u, 11.8f * u))
-                drawCircle(color = Color(0xFFDB2777), radius = 3.1f * u, center = Offset(9.2f * u, 11.8f * u), style = Stroke(width = 1.2f * u))
-                drawCircle(color = Color(0xFFFDF2F8), radius = 1.2f * u, center = Offset(9.2f * u, 11.8f * u))
-                drawLine(color = Color(0xFF92400E), start = Offset(15f * u, 14f * u), end = Offset(16.5f * u, 10f * u), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
-                drawLine(color = Color(0xFF92400E), start = Offset(16.5f * u, 14.5f * u), end = Offset(18.2f * u, 10.6f * u), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
-                drawCircle(color = Color(0xFF0F172A), radius = 0.75f * u, center = Offset(16.5f * u, 9.8f * u))
-                drawCircle(color = Color(0xFF0F172A), radius = 0.75f * u, center = Offset(18.2f * u, 10.4f * u))
+                // Soft aqua foot body
+                drawOval(color = Color(0xFF67E8F9), topLeft = Offset(3f * u, 13.8f * u), size = Size(14.6f * u, 5.2f * u))
+                drawOval(color = Color(0xFF0891B2), topLeft = Offset(3f * u, 13.8f * u), size = Size(14.6f * u, 5.2f * u), style = Stroke(width = 0.8f * u))
+                // Amber spiral shell
+                drawCircle(color = Color(0xFFFBBF24), radius = 5.5f * u, center = Offset(9.2f * u, 11.4f * u))
+                drawCircle(color = Color(0xFFB45309), radius = 5.5f * u, center = Offset(9.2f * u, 11.4f * u), style = Stroke(width = 0.85f * u))
+                drawCircle(color = Color(0xFF92400E), radius = 3.0f * u, center = Offset(9.2f * u, 11.4f * u), style = Stroke(width = 1.15f * u))
+                drawCircle(color = Color(0xFFFEF3C7), radius = 1.2f * u, center = Offset(9.2f * u, 11.4f * u))
+                // Eye stalks + kawaii eyes
+                drawLine(color = Color(0xFF0E7490), start = Offset(15f * u, 14f * u), end = Offset(16.6f * u, 9.8f * u), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+                drawLine(color = Color(0xFF0E7490), start = Offset(16.6f * u, 14.5f * u), end = Offset(18.4f * u, 10.5f * u), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
+                drawCircle(color = Color(0xFF0F172A), radius = 0.8f * u, center = Offset(16.6f * u, 9.6f * u))
+                drawCircle(color = Color(0xFF0F172A), radius = 0.8f * u, center = Offset(18.4f * u, 10.3f * u))
+                // Little pink eighth note floating above shell
+                drawCircle(color = Color(0xFFEC4899), radius = 1.2f * u, center = Offset(6.2f * u, 5.2f * u))
+                drawLine(color = Color(0xFFEC4899), start = Offset(7.2f * u, 5.2f * u), end = Offset(7.2f * u, 1.5f * u), strokeWidth = 1.0f * u, cap = StrokeCap.Round)
+                drawLine(color = Color(0xFFEC4899), start = Offset(7.2f * u, 1.5f * u), end = Offset(9.4f * u, 2.5f * u), strokeWidth = 1.1f * u, cap = StrokeCap.Round)
             }
 
             SeekbarStyle.FIRE_MARIO -> {

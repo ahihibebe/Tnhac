@@ -19,8 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
@@ -36,8 +37,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -45,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,12 +53,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tnhac.player.model.FormatFilter
 import com.tnhac.player.model.Track
+import com.tnhac.player.model.TrackSource
 import com.tnhac.player.player.LibrarySourceFilter
 import com.tnhac.player.player.PlayerUiState
 import com.tnhac.player.ui.components.TrackCoverImage
 import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.tnhacGlassPanel
 import com.tnhac.player.ui.theme.tnhacGlassSub
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -185,36 +188,49 @@ fun OnlineLibraryScreen(
                     )
                 }
 
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = {
-                        Text(
-                            text = "Tìm kiếm bài hát, ca sĩ, album...",
-                            fontSize = 13.sp,
-                            color = palette.muted,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                    },
-                    trailingIcon = {
-                        if (state.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Xóa", modifier = Modifier.size(16.dp))
-                            }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color.White.copy(alpha = 0.86f))
+                        .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(11.dp))
+                        .padding(horizontal = 10.dp),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (state.searchQuery.isEmpty()) {
+                            Text(
+                                text = "Tìm kiếm bài hát, ca sĩ, album...",
+                                fontSize = 12.sp,
+                                color = palette.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.accent,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.85f),
-                        focusedContainerColor = Color.White.copy(alpha = 0.72f),
-                        unfocusedContainerColor = Color.White.copy(alpha = 0.62f),
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        BasicTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 12.5.sp, color = palette.heading),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (state.searchQuery.isNotEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onSearchChange("") },
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Xóa", tint = palette.muted, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -348,23 +364,39 @@ fun OnlineLibraryScreen(
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    items(filteredTracks, key = { "${it.source}_${it.id}" }) { track ->
+                    itemsIndexed(filteredTracks, key = { idx, it -> "${it.source}_${it.id}_$idx" }) { idx, track ->
                         val isCurrent = state.currentTrack?.id == track.id
                         val isFav = state.favoriteIds.contains(track.id)
+                        val sourceLabel = if (track.source == TrackSource.OFFLINE) "Em nặng" else "Backblaze B2"
+                        val bitKhz = track.bitAndKhzShort()
+                        val metaParts = listOfNotNull(
+                            formatCleanArtist(track.artist),
+                            track.format.uppercase(Locale.ROOT).takeIf { it.isNotBlank() },
+                            bitKhz.takeIf { it.isNotBlank() },
+                            sourceLabel,
+                        ).joinToString(" · ")
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(if (isCurrent) palette.activeRowBg else Color.Transparent)
                                 .clickable { onPlayTrack(track, filteredTracks) }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
+                            Text(
+                                text = String.format(Locale.US, "%02d", idx + 1),
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.muted,
+                                modifier = Modifier.width(20.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(10.dp)),
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(8.dp)),
                             ) {
                                 TrackCoverImage(
                                     coverUri = track.coverUri,
@@ -378,15 +410,15 @@ fun OnlineLibraryScreen(
                                             .fillMaxSize()
                                             .background(Color.Black.copy(alpha = 0.38f)),
                                     ) {
-                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(9.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = track.title,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
                                     color = if (isCurrent) palette.accent else palette.heading,
                                     maxLines = 1,
@@ -394,26 +426,26 @@ fun OnlineLibraryScreen(
                                     modifier = if (isCurrent) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier,
                                 )
                                 Text(
-                                    text = "${formatCleanArtist(track.artist)} · ${track.qualityBadge().ifBlank { track.format }}",
-                                    fontSize = 11.sp,
+                                    text = metaParts,
+                                    fontSize = 10.5.sp,
                                     color = palette.muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Text(
-                                text = formatDurationMs((track.durationSec * 1000).toLong()),
-                                fontSize = 11.sp,
+                                text = formatFileSizeMb(track.fileSizeBytes),
+                                fontSize = 10.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = palette.muted,
-                                modifier = Modifier.padding(horizontal = 6.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp),
                             )
-                            IconButton(onClick = { onToggleFavorite(track.id) }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { onToggleFavorite(track.id) }, modifier = Modifier.size(28.dp)) {
                                 Icon(
                                     imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                     contentDescription = "Yêu thích",
                                     tint = if (isFav) Color(0xFFF43F5E) else palette.muted,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
                         }

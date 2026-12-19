@@ -28,6 +28,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
@@ -45,9 +46,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -196,25 +196,25 @@ fun OfflineLibraryScreen(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(palette.accent)
                                 .clickable(enabled = !state.isScanningOffline) { onPickFolder() },
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Chọn thư mục nhạc", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Chọn thư mục nhạc", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
 
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(34.dp)
-                                .tnhacGlassSub(RoundedCornerShape(10.dp), appearance.glass3dEnabled)
+                                .size(32.dp)
+                                .tnhacGlassSub(RoundedCornerShape(12.dp), appearance.glass3dEnabled)
                                 .clickable(enabled = !state.isScanningOffline) { onRefreshOffline() },
                         ) {
                             if (state.isScanningOffline) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = palette.accent)
                             } else {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Làm mới", tint = palette.heading, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Làm mới", tint = palette.heading, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -273,46 +273,64 @@ fun OfflineLibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color.White.copy(alpha = 0.48f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .background(Color.White.copy(alpha = 0.55f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         ) {
-                            OutlinedTextField(
-                                value = state.searchQuery,
-                                onValueChange = onSearchChange,
-                                placeholder = {
-                                    Text("Tìm bài hát theo tên, ca sĩ...", fontSize = 12.5.sp, color = palette.muted)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
-                                },
-                                trailingIcon = {
-                                    if (state.searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { onSearchChange("") }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "Xóa", modifier = Modifier.size(15.dp))
-                                        }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color.White.copy(alpha = 0.86f))
+                                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(11.dp))
+                                    .padding(horizontal = 10.dp),
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(7.dp))
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (state.searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Tìm bài hát theo tên, ca sĩ...",
+                                            fontSize = 12.sp,
+                                            color = palette.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(11.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = palette.accent,
-                                    unfocusedBorderColor = Color.White.copy(alpha = 0.85f),
-                                    focusedContainerColor = Color.White.copy(alpha = 0.82f),
-                                    unfocusedContainerColor = Color.White.copy(alpha = 0.72f),
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
+                                    BasicTextField(
+                                        value = state.searchQuery,
+                                        onValueChange = onSearchChange,
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 12.5.sp, color = palette.heading),
+                                        cursorBrush = SolidColor(palette.accent),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                if (state.searchQuery.isNotEmpty()) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onSearchChange("") },
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Xóa", tint = palette.muted, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
 
                             if (state.offlineFormatFilter != FormatFilter.ALL) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
+                                        .height(38.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(palette.chipActiveBg)
                                         .border(1.dp, palette.chipActiveBorder, RoundedCornerShape(10.dp))
                                         .clickable { onSelectFormatFilter(FormatFilter.ALL) }
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        .padding(horizontal = 8.dp),
                                 ) {
                                     Text(state.offlineFormatFilter.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
                                     Icon(Icons.Rounded.Close, contentDescription = "Bỏ lọc", tint = palette.accent, modifier = Modifier.size(12.dp))
@@ -324,9 +342,10 @@ fun OfflineLibraryScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     modifier = Modifier
+                                        .height(38.dp)
                                         .tnhacGlassSub(RoundedCornerShape(10.dp), appearance.glass3dEnabled)
                                         .clickable { sortMenuOpen = true }
-                                        .padding(horizontal = 9.dp, vertical = 10.dp),
+                                        .padding(horizontal = 9.dp),
                                 ) {
                                     Icon(Icons.Rounded.SwapVert, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
                                     Text(
@@ -417,11 +436,11 @@ fun OfflineLibraryScreen(
                             ) {
                                 items(folderGroups, key = { it.name }) { group ->
                                     val isSel = activeFolder?.name == group.name
-                                    val tabColor = if (isSel) palette.folderSelectedBorder else Color(0xFFFBBF24)
+                                    val tabColor = if (isSel) palette.folderSelectedBorder else Color(0xE6FBBF24)
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
                                         modifier = Modifier
-                                            .width(110.dp)
+                                            .width(112.dp)
                                             .clip(RoundedCornerShape(12.dp))
                                             .then(
                                                 if (isSel) {
@@ -631,12 +650,13 @@ private fun OfflineTrackRowsList(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     color = palette.muted,
-                    modifier = Modifier.width(24.dp),
+                    modifier = Modifier.width(20.dp),
                 )
+                Spacer(Modifier.width(4.dp))
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(8.dp)),
                 ) {
@@ -649,7 +669,7 @@ private fun OfflineTrackRowsList(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF0F172A).copy(alpha = 0.42f)),
+                            .background(Color(0xFF0F172A).copy(alpha = 0.40f)),
                     ) {
                         Text(
                             text = track.format.uppercase(Locale.ROOT),

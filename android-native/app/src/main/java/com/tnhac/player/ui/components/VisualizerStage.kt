@@ -113,7 +113,7 @@ fun VisualizerStage(
                 if (lastNs != 0L) {
                     val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     animClock += dt
-                    discAngle = (discAngle + dt * 36f) % 360f
+                    discAngle = (discAngle + dt * 20f) % 360f
                     beatPulse = max(0f, beatPulse - dt * 2.5f)
                     // v1.68 oscillating 3-arc halo angular velocity
                     val energy = beatPulse.coerceIn(0f, 1f)
@@ -230,22 +230,36 @@ fun VisualizerStage(
                 .alpha(if (usingDefaultCover) defaultCoverOpacity.coerceIn(0f, 1f) else 1f),
         )
 
-        if (mode != VisualizerMode.COVER) {
-            val topAlpha = if (mode == VisualizerMode.LYRICS) 0.72f else 0.58f
-            val midAlpha = if (mode == VisualizerMode.LYRICS) 0.68f else 0.54f
-            val botAlpha = if (mode == VisualizerMode.LYRICS) 0.84f else 0.78f
+        if (mode == VisualizerMode.COVER) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = topAlpha),
-                                Color.Black.copy(alpha = midAlpha),
-                                Color.Black.copy(alpha = botAlpha),
-                            )
-                        )
-                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
+            )
+        } else if (mode == VisualizerMode.LYRICS) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF020617).copy(alpha = 0.75f))
+            )
+        } else {
+            val scrimColors = if (mode == VisualizerMode.BARS) {
+                listOf(
+                    Color(0xFF020617).copy(alpha = 0.42f),
+                    Color(0xFF020617).copy(alpha = 0.58f),
+                    Color(0xFF020617).copy(alpha = 0.82f),
+                )
+            } else {
+                listOf(
+                    Color(0xFF020617).copy(alpha = 0.58f),
+                    Color(0xFF020617).copy(alpha = 0.68f),
+                    Color(0xFF020617).copy(alpha = 0.76f),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(colors = scrimColors))
             )
         }
 
@@ -253,29 +267,41 @@ fun VisualizerStage(
             VisualizerMode.COVER -> Unit
 
             VisualizerMode.BARS -> {
-                val peakHeights = remember { FloatArray(28) }
+                val peakHeights = remember { FloatArray(48) }
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 18.dp)
+                        .padding(horizontal = 12.dp)
                 ) {
-                    val count = effectiveBands.size
                     val totalW = size.width
                     val h = size.height
+                    val count = (totalW / 9.dp.toPx()).toInt().coerceIn(24, 48)
                     val step = totalW / count
-                    val barW = (step * 0.62f).coerceAtLeast(3.dp.toPx())
-                    val baselineY = h * 0.84f
-                    val maxBarH = h * 0.68f
-                    val maxReflectH = h * 0.14f
+                    val barW = (step * 0.60f).coerceAtLeast(4.dp.toPx()).coerceAtMost(step - 2.dp.toPx())
+                    val baselineY = h - 14.dp.toPx()
+                    val maxBarH = h * 0.48f
+                    val srcSize = effectiveBands.size.coerceAtLeast(1)
+
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.18f),
+                        start = Offset(0f, baselineY),
+                        end = Offset(totalW, baselineY),
+                        strokeWidth = 1.dp.toPx(),
+                    )
 
                     for (i in 0 until count) {
-                        val v = effectiveBands[i].coerceIn(0.03f, 1f)
+                        val pos = (i.toFloat() / (count - 1).coerceAtLeast(1)) * (srcSize - 1)
+                        val i0 = pos.toInt().coerceIn(0, srcSize - 1)
+                        val i1 = (i0 + 1).coerceIn(0, srcSize - 1)
+                        val frac = pos - i0
+                        val rawV = effectiveBands[i0] * (1f - frac) + effectiveBands[i1] * frac
+                        val v = rawV.coerceIn(0.03f, 1f)
                         if (v > peakHeights[i]) {
                             peakHeights[i] = v
                         } else {
                             peakHeights[i] = max(v, peakHeights[i] - 0.012f)
                         }
-                        val barH = max(4.dp.toPx(), v * maxBarH)
+                        val barH = max(3.5.dp.toPx(), v * maxBarH)
                         val left = i * step + (step - barW) / 2f
                         val top = baselineY - barH
 
@@ -294,27 +320,27 @@ fun VisualizerStage(
                             cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                         )
 
-                        val reflH = (barH * 0.22f).coerceAtMost(maxReflectH)
+                        val reflH = min(12.dp.toPx(), barH * 0.16f)
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    accentColor.copy(alpha = 0.26f * clampedBarAlpha),
+                                    accentColor.copy(alpha = 0.24f * clampedBarAlpha),
                                     Color.Transparent,
                                 ),
-                                startY = baselineY + 2.dp.toPx(),
-                                endY = baselineY + 2.dp.toPx() + reflH,
+                                startY = baselineY + 1.5.dp.toPx(),
+                                endY = baselineY + 1.5.dp.toPx() + reflH,
                             ),
-                            topLeft = Offset(left, baselineY + 2.dp.toPx()),
+                            topLeft = Offset(left, baselineY + 1.5.dp.toPx()),
                             size = Size(barW, reflH),
                             cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                         )
 
-                        val capY = (baselineY - peakHeights[i] * maxBarH - 5.dp.toPx()).coerceAtLeast(0f)
+                        val capY = (baselineY - peakHeights[i] * maxBarH - 4.dp.toPx()).coerceAtLeast(0f)
                         drawRoundRect(
                             color = Color.White.copy(alpha = 0.94f),
                             topLeft = Offset(left, capY),
-                            size = Size(barW, 2.8.dp.toPx()),
-                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                            size = Size(barW, 2.5.dp.toPx()),
+                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
                         )
                     }
                 }
@@ -328,24 +354,9 @@ fun VisualizerStage(
                 ) {
                     val w = size.width
                     val h = size.height
-                    val midY = h * 0.5f
-                    val maxAmp = (h * 0.34f).coerceAtLeast(24f)
+                    val midY = h * 0.54f
+                    val maxAmp = min(h * 0.34f, 74.dp.toPx()).coerceAtLeast(24f)
                     val segments = 96
-
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.88f),
-                                accentColor.copy(alpha = 0.95f),
-                                Color.White.copy(alpha = 0.88f),
-                                Color.Transparent,
-                            )
-                        ),
-                        start = Offset(0f, midY),
-                        end = Offset(w, midY),
-                        strokeWidth = 1.8.dp.toPx(),
-                    )
 
                     val upperSilver = Path()
                     val lowerSilver = Path()
@@ -399,8 +410,8 @@ fun VisualizerStage(
             }
 
             VisualizerMode.DISC -> {
-                // v1.68 single halo ring with 3 symmetric ~85deg white arcs spaced 120deg apart
-                val discSizeDp = 148.dp
+                // Match TTPodVisualizer.tsx: 108dp disc + thick 3-arc white halo ring
+                val discSizeDp = 108.dp
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val discR = discSizeDp.toPx() / 2f
@@ -408,26 +419,27 @@ fun VisualizerStage(
                     val topLeft = Offset(center.x - ringR, center.y - ringR)
                     val arcSize = Size(ringR * 2f, ringR * 2f)
                     val baseAngle = if (isPlaying) haloRotDeg else 0f
+                    val energy = beatPulse.coerceIn(0f, 1f)
 
                     for (k in 0 until 3) {
                         val startA = baseAngle + k * 120f
                         drawArc(
-                            color = Color.White.copy(alpha = 0.20f),
+                            color = Color.White.copy(alpha = 0.16f + energy * 0.10f),
                             startAngle = startA,
                             sweepAngle = 85f,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
-                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
+                            style = Stroke(width = (15f + energy * 3.0f).dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawArc(
-                            color = Color.White.copy(alpha = 0.62f),
+                            color = Color.White.copy(alpha = 0.34f + energy * 0.16f),
                             startAngle = startA,
                             sweepAngle = 85f,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
-                            style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round),
+                            style = Stroke(width = 8.5.dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawArc(
                             color = Color.White.copy(alpha = 0.96f),
@@ -436,7 +448,7 @@ fun VisualizerStage(
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
-                            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+                            style = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
                 }
@@ -494,8 +506,8 @@ fun VisualizerStage(
             }
         }
 
-        // Top-right Audio Quality Badge (Hires-Audio / Lossless) matching TTPodVisualizer.tsx
-        if (track != null && mode != VisualizerMode.LYRICS && (track.isHiRes || track.isHiFi)) {
+        // Top-right Audio Quality Badge stacked vertically matching TTPodVisualizer.tsx
+        if (track != null && mode != VisualizerMode.LYRICS) {
             AudioQualityBadgeOverlay(
                 track = track,
                 modifier = Modifier
@@ -512,30 +524,47 @@ private fun AudioQualityBadgeOverlay(
     modifier: Modifier = Modifier,
 ) {
     val isHiRes = track.isHiRes
-    val badgeLabel = if (isHiRes) "Hires-Audio" else "Lossless"
-    val badgeBg = if (isHiRes) Color(0xFF047857) else Color(0xFFD97706)
-    val detailBg = Color.White.copy(alpha = 0.92f)
-    val detailTextColor = if (isHiRes) Color(0xFF065F46) else Color(0xFF92400E)
-    val detailBorder = if (isHiRes) Color(0xFF34D399) else Color(0xFFFBBF24)
+    val isLossless = track.isHiFi
+    val badgeLabel = when {
+        isHiRes -> "Hires-Audio"
+        isLossless -> "Lossless"
+        else -> null
+    }
+    val badgeBg = if (isHiRes) Color(0xFF22C55E) else Color(0xFFF97316)
+    val badgeBorder = if (isHiRes) Color(0xFF4ADE80) else Color(0xFFFB923C)
+    val detailBg = Color.White.copy(alpha = 0.88f)
+    val detailTextColor = when {
+        isHiRes -> Color(0xFF15803D)
+        isLossless -> Color(0xFFC2410C)
+        else -> Color(0xFF334155)
+    }
+    val detailBorder = when {
+        isHiRes -> Color(0xFF86EFAC)
+        isLossless -> Color(0xFFFDBA74)
+        else -> Color.White.copy(alpha = 0.9f)
+    }
     val spec = track.qualityBadge()
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    androidx.compose.foundation.layout.Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier,
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(badgeBg)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-        ) {
-            Text(
-                text = badgeLabel,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
-            )
+        if (badgeLabel != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeBg)
+                    .border(1.dp, badgeBorder, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = badgeLabel,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                )
+            }
         }
         if (spec.isNotBlank()) {
             Box(
