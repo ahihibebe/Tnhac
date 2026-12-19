@@ -11,13 +11,16 @@ import com.tnhac.player.model.EqPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 @Immutable
 data class VisualizerFrame(
-    val bands: List<Float> = List(28) { 0f },
+    val bands: List<Float> = List(48) { 0f },
     val bass: Float = 0f,
     val energy: Float = 0f,
     val isLiveFft: Boolean = false,
@@ -33,7 +36,7 @@ object AudioFxEngine {
     private var currentPreset: EqPreset = EqPreset.FLAT
     private var visualizerWanted: Boolean = false
     private var uiVisible: Boolean = true
-    private val smoothedBands = FloatArray(28)
+    private val smoothedBands = FloatArray(48)
 
     @Synchronized
     fun attachSession(context: Context, audioSessionId: Int) {
@@ -135,7 +138,7 @@ object AudioFxEngine {
         if (visualizer == null) {
             try {
                 val capRange = Visualizer.getCaptureSizeRange()
-                val targetCaptureSize = min(capRange[1], max(capRange[0], 512))
+                val targetCaptureSize = 1024.coerceIn(capRange[0], capRange[1])
                 val vis = Visualizer(currentSessionId).apply {
                     captureSize = targetCaptureSize
                     val rate = min(Visualizer.getMaxCaptureRate(), 20_000)
@@ -178,34 +181,51 @@ object AudioFxEngine {
 
     private fun processFft(fft: ByteArray) {
         val n = fft.size / 2
-        if (n <= 2) return
+        if (n <= 4) return
         val bandCount = smoothedBands.size
+        // Match Web Audio AnalyserNode's 0.72 * frequencyBinCount sweep & pow(i/count, 1.15) curve
+        val binLimit = max(bandCount, (n * 0.72f).toInt()).coerceAtMost(n - 1)
         var bassAccum = 0f
         var energyAccum = 0f
 
         for (i in 0 until bandCount) {
-            val startBin = max(1, (i * n) / (bandCount * 2))
-            val endBin = max(startBin + 1, ((i + 1) * n) / (bandCount * 2)).coerceAtMost(n - 1)
-            var peak = 0f
+            val f0 = (i.toFloat() / bandCount.toFloat()).pow(1.15f)
+            val f1 = ((i + 1).toFloat() / bandCount.toFloat()).pow(1.15f)
+            val startBin = max(1, floor(f0 * binLimit).toInt()).coerceAtMost(n - 1)
+            val endBin = max(startBin, floor(f1 * binLimit).toInt()).coerceAtMost(n - 1)
+            var peakMag = 0f
             for (bin in startBin..endBin) {
                 val re = fft[2 * bin].toFloat()
                 val im = fft[2 * bin + 1].toFloat()
-                val mag = (hypot(re, im) / 96f).coerceIn(0f, 1f)
-                if (mag > peak) peak = mag
+                val mag = hypot(re, im)
+                if (mag > peakMag) peakMag = mag
             }
-            val next = if (peak > smoothedBands[i]) {
-                smoothedBands[i] * 0.35f + peak * 0.65f
+            // Logarithmic dB scaling matching Web Audio AnalyserNode.getByteFrequencyData()
+            // Quiet treble lifts smoothly while loud bass stays punchy without clipping
+            val normalizedDb = if (peakMag <= 0.15f) {
+                0f
             } else {
-                smoothedBands[i] * 0.78f + peak * 0.22f
+                val db = 20f * log10((peakMag / 128f).coerceAtLeast(1e-4f))
+                ((db + 52f) / 48f).coerceIn(0f, 1f)
+            }
+            // Subtle high-frequency presence tilt matching human loudness perception
+            val tilt = 0.90f + 0.24f * (i.toFloat() / bandCount.toFloat())
+            val target = (normalizedDb * tilt).coerceIn(0f, 1f)
+
+            val prev = smoothedBands[i]
+            val next = if (target > prev) {
+                prev * 0.32f + target * 0.68f
+            } else {
+                prev * 0.76f + target * 0.24f
             }
             smoothedBands[i] = next.coerceIn(0f, 1f)
-            if (i < 5) bassAccum += smoothedBands[i]
+            if (i < 8) bassAccum += smoothedBands[i]
             energyAccum += smoothedBands[i]
         }
 
         _frame.value = VisualizerFrame(
             bands = smoothedBands.toList(),
-            bass = (bassAccum / 5f).coerceIn(0f, 1f),
+            bass = (bassAccum / 8f).coerceIn(0f, 1f),
             energy = (energyAccum / bandCount.toFloat()).coerceIn(0f, 1f),
             isLiveFft = true,
         )

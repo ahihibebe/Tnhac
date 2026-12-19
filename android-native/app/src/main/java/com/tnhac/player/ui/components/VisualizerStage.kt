@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -30,6 +31,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -155,27 +158,80 @@ fun VisualizerStage(
     var beatCount by remember { mutableIntStateOf(0) }
 
     val smoothBars = remember { FloatArray(48) }
-    val peakBars = remember { FloatArray(48) }
-    val peakHold = remember { IntArray(48) }
+    val peakNormBars = remember { FloatArray(48) }
+    val peakHoldSec = remember { FloatArray(48) }
+    val barPath = remember { Path() }
     val wavePulses = remember { mutableStateListOf<LaserWavePulse>() }
+    val latestFrame by rememberUpdatedState(visualizerFrame)
+    val latestBarCount = remember { mutableIntStateOf(28) }
 
-    // Keep subtle alive motion in DISC mode even when paused (matches TTPodVisualizer.tsx!)
-    LaunchedEffect(isPlaying, mode, visualizerFrame.isLiveFft) {
+    // Keep rock-steady frame-rate-independent motion across BARS, WAVE & DISC
+    LaunchedEffect(isPlaying, mode) {
         var lastNs = 0L
         while (true) {
             withFrameNanos { frameNs ->
                 if (lastNs != 0L) {
                     val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    val dtFrames = dt * 60f
+                    val frameNow = latestFrame
                     animClock += dt * (if (isPlaying) 2.7f else 0.72f)
 
                     if (isPlaying) {
                         discCoverAngle = (discCoverAngle + dt * 20f) % 360f
                     }
 
+                    // Update BARS smoothing, hold (14 frames @60Hz = 0.233s) and peak drop (1.35px/frame @60Hz)
+                    val srcBands = frameNow.bands
+                    val barCountNow = latestBarCount.intValue.coerceIn(24, 48)
+                    val smoothKeep = 0.68f.pow(dtFrames)
+                    val peakDropNorm = 0.0115f * dtFrames
+                    for (i in 0 until 48) {
+                        val normI = i.toFloat() / barCountNow.coerceAtLeast(1).toFloat()
+                        val rawVal = if (isPlaying) {
+                            if (frameNow.isLiveFft && srcBands.isNotEmpty()) {
+                                val mappedPos = (normI.coerceIn(0f, 1f)) * (srcBands.size - 1).coerceAtLeast(0)
+                                val idx0 = floor(mappedPos).toInt().coerceIn(0, srcBands.lastIndex)
+                                val idx1 = min(srcBands.lastIndex, idx0 + 1)
+                                val frac = mappedPos - idx0
+                                (srcBands[idx0] * (1f - frac) + srcBands[idx1] * frac).coerceIn(0f, 1f)
+                            } else {
+                                // Organic multi-band musical spectrum fallback if RECORD_AUDIO denied
+                                val beatPhase = animClock * 2.15f
+                                val kick = max(0f, sin(beatPhase)).pow(5f)
+                                val snare = max(0f, sin(beatPhase * 0.5f + 1.57f)).pow(7f)
+                                val hashA = sin(i * 12.9898f + 78.233f) * 43758.5453f
+                                val seed = hashA - floor(hashA)
+                                val fastJitter = 0.5f + 0.5f * sin(animClock * (2.6f + seed * 3.8f) + i * 1.37f)
+                                val slowSwell = 0.55f + 0.45f * cos(animClock * (0.65f + seed * 0.55f) + normI * 4.2f)
+                                val bassBand = exp(-normI * normI * 18f) * (0.28f + 0.68f * kick)
+                                val midBand = exp(-((normI - 0.40f) * (normI - 0.40f)) * 12f) * (0.18f + 0.52f * snare + 0.25f * fastJitter * slowSwell)
+                                val highBand = exp(-((normI - 0.78f) * (normI - 0.78f)) * 10f) * (0.08f + 0.46f * fastJitter * (0.4f + 0.6f * snare))
+                                val baseFloor = (1f - normI * 0.45f) * (0.10f + 0.28f * fastJitter * slowSwell)
+                                (baseFloor + bassBand + midBand + highBand).coerceIn(0.03f, 0.96f)
+                            }
+                        } else {
+                            0f
+                        }
+                        val idleVal = 0.03f + 0.018f * sin(animClock * 1.4f + i * 0.25f)
+                        val target = if (isPlaying) max(0.03f, rawVal) else idleVal
+
+                        val nextBar = smoothBars[i] * smoothKeep + target * (1f - smoothKeep)
+                        smoothBars[i] = nextBar
+
+                        if (nextBar >= peakNormBars[i]) {
+                            peakNormBars[i] = nextBar
+                            peakHoldSec[i] = 14f / 60f
+                        } else if (peakHoldSec[i] > 0f) {
+                            peakHoldSec[i] = max(0f, peakHoldSec[i] - dt)
+                        } else {
+                            peakNormBars[i] = max(nextBar, peakNormBars[i] - peakDropNorm)
+                        }
+                    }
+
                     // DISC oscillating 3-arc white halo (exact TTPodVisualizer.tsx formula!)
                     val rawEnergy = if (isPlaying) {
-                        if (visualizerFrame.isLiveFft) {
-                            visualizerFrame.bands.take(16).average().toFloat().coerceIn(0f, 1f)
+                        if (frameNow.isLiveFft) {
+                            frameNow.energy.coerceIn(0f, 1f)
                         } else {
                             (0.28f + 0.36f * (0.5f + 0.5f * sin(animClock * 1.45f))).coerceIn(0.12f, 0.78f)
                         }
@@ -190,12 +246,12 @@ fun VisualizerStage(
                     // WAVE beat-triggered symmetrical drifting Gaussian pulse pairs
                     val nowSec = animClock
                     val bassNow = if (isPlaying) {
-                        if (visualizerFrame.isLiveFft) visualizerFrame.bass
+                        if (frameNow.isLiveFft) frameNow.bass
                         else (0.34f + 0.42f * max(0f, sin(animClock * 1.65f))).coerceIn(0f, 1f)
                     } else 0f
                     val midNow = if (isPlaying) {
-                        if (visualizerFrame.isLiveFft) {
-                            visualizerFrame.bands.drop(8).take(12).average().toFloat().coerceIn(0f, 1f)
+                        if (frameNow.isLiveFft && srcBands.size >= 24) {
+                            srcBands.drop(10).take(16).average().toFloat().coerceIn(0f, 1f)
                         } else (0.26f + 0.38f * max(0f, cos(animClock * 2.15f))).coerceIn(0f, 1f)
                     } else 0f
 
@@ -365,9 +421,15 @@ fun VisualizerStage(
             // Exact TTPodVisualizer.tsx BARS port
             VisualizerMode.BARS -> {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Read animClock so Compose schedules draw every frame cleanly
+                    @Suppress("UNUSED_VARIABLE")
+                    val frameSignal = animClock
                     val width = size.width
                     val height = size.height
                     val barCount = min(48, max(24, floor(width / 14.dp.toPx()).toInt()))
+                    if (latestBarCount.intValue != barCount) {
+                        latestBarCount.intValue = barCount
+                    }
                     val gap = max(3.dp.toPx(), floor(width * 0.005f))
                     val totalGap = gap * (barCount - 1)
                     val barWidth = max(4.dp.toPx(), (width - 16.dp.toPx() - totalGap) / barCount)
@@ -383,69 +445,52 @@ fun VisualizerStage(
                         strokeWidth = 1.dp.toPx(),
                     )
 
-                    val srcBands = visualizerFrame.bands
-                    val binLimit = max(1, (srcBands.size * 0.90f).toInt())
-                    val radius = min(3.dp.toPx(), barWidth / 2f)
+                    val topRadius = min(3.dp.toPx(), barWidth / 2f)
+                    val bottomRadius = 1.dp.toPx()
+                    val topCorner = CornerRadius(topRadius, topRadius)
+                    val bottomCorner = CornerRadius(bottomRadius, bottomRadius)
+
+                    val barBrush = Brush.verticalGradient(
+                        0.0f to lightColor.copy(alpha = (barAlpha * 0.92f).coerceAtMost(1f)),
+                        0.5f to accentColor.copy(alpha = barAlpha),
+                        1.0f to darkColor.copy(alpha = min(1f, barAlpha * 1.05f)),
+                        startY = baselineY - maxBarHeight,
+                        endY = baselineY,
+                    )
+                    val reflectionColor = accentColor.copy(alpha = barAlpha * 0.30f)
+                    val peakColor = lightColor.copy(alpha = min(1f, barAlpha + 0.2f))
 
                     for (i in 0 until barCount) {
-                        val normI = i.toFloat() / barCount.toFloat()
-                        val rawVal = if (isPlaying) {
-                            if (visualizerFrame.isLiveFft && srcBands.isNotEmpty()) {
-                                val binIdx = min(binLimit - 1, floor(normI.pow(1.15f) * binLimit).toInt())
-                                srcBands[binIdx].coerceIn(0f, 1f)
-                            } else {
-                                // Musical spectral envelope when live FFT unavailable
-                                val tilt = (1f - normI * 0.48f)
-                                val w1 = 0.5f + 0.5f * sin(animClock * (1.2f + (i % 5) * 0.28f) + i * 0.45f)
-                                val w2 = 0.65f + 0.35f * cos(animClock * 0.85f + i * 0.19f)
-                                (0.10f + 0.72f * w1 * w2 * tilt).coerceIn(0.03f, 0.96f)
-                            }
-                        } else {
-                            0f
-                        }
-                        val idleVal = 0.03f + 0.018f * sin(animClock * 1.4f + i * 0.25f)
-                        val target = if (isPlaying) max(0.03f, rawVal) else idleVal
-
-                        smoothBars[i] = smoothBars[i] * 0.68f + target * 0.32f
-                        val barH = smoothBars[i] * maxBarHeight
-
-                        if (barH >= peakBars[i]) {
-                            peakBars[i] = barH
-                            peakHold[i] = 14
-                        } else if (peakHold[i] > 0) {
-                            peakHold[i] -= 1
-                        } else {
-                            peakBars[i] = max(barH, peakBars[i] - 1.35.dp.toPx())
-                        }
-
+                        val barH = max(2.dp.toPx(), smoothBars[i] * maxBarHeight)
+                        val peakH = peakNormBars[i] * maxBarHeight
                         val x = startX + i * (barWidth + gap)
                         val y = baselineY - barH
 
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                0.0f to lightColor.copy(alpha = (barAlpha * 0.92f).coerceAtMost(1f)),
-                                0.5f to accentColor.copy(alpha = barAlpha),
-                                1.0f to darkColor.copy(alpha = min(1f, barAlpha * 1.05f)),
-                                startY = baselineY - maxBarHeight,
-                                endY = baselineY,
-                            ),
-                            topLeft = Offset(x, y),
-                            size = Size(barWidth, max(2.dp.toPx(), barH)),
-                            cornerRadius = CornerRadius(radius, radius),
+                        // Rounded top [radius, radius], nearly flat bottom [1dp, 1dp]
+                        barPath.reset()
+                        barPath.addRoundRect(
+                            RoundRect(
+                                rect = Rect(x, y, x + barWidth, y + barH),
+                                topLeft = topCorner,
+                                topRight = topCorner,
+                                bottomRight = bottomCorner,
+                                bottomLeft = bottomCorner,
+                            )
                         )
+                        drawPath(path = barPath, brush = barBrush)
 
                         // Soft floor reflection
                         val reflH = min(12.dp.toPx(), barH * 0.16f)
                         drawRect(
-                            color = accentColor.copy(alpha = barAlpha * 0.30f),
+                            color = reflectionColor,
                             topLeft = Offset(x, baselineY + 3.dp.toPx()),
                             size = Size(barWidth, reflH),
                         )
 
                         // Floating peak cap
-                        val peakY = max(4.dp.toPx(), baselineY - peakBars[i] - 4.dp.toPx())
+                        val peakY = max(4.dp.toPx(), baselineY - peakH - 4.dp.toPx())
                         drawRoundRect(
-                            color = lightColor.copy(alpha = min(1f, barAlpha + 0.2f)),
+                            color = peakColor,
                             topLeft = Offset(x, peakY),
                             size = Size(barWidth, 2.5.dp.toPx()),
                             cornerRadius = CornerRadius(1.25.dp.toPx(), 1.25.dp.toPx()),
