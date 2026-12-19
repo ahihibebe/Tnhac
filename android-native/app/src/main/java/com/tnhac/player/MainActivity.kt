@@ -17,18 +17,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -72,8 +75,12 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,7 +93,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -102,11 +112,15 @@ import com.tnhac.player.player.HapticEvent
 import com.tnhac.player.player.PlayerController
 import com.tnhac.player.player.PlayerUiState
 import com.tnhac.player.player.VisualizerFrame
+import com.tnhac.player.ui.components.LocalTapEffects
 import com.tnhac.player.ui.components.MiniPlayerWaveform
 import com.tnhac.player.ui.components.OscillatingKnittedBadge
+import com.tnhac.player.ui.components.TapEffectOverlay
 import com.tnhac.player.ui.components.TnhacPlayButton
 import com.tnhac.player.ui.components.TnhacStepButton
 import com.tnhac.player.ui.components.TrackCoverImage
+import com.tnhac.player.ui.components.rememberSpringPressScale
+import com.tnhac.player.ui.components.rememberTapEffectController
 import com.tnhac.player.ui.screens.OfflineLibraryScreen
 import com.tnhac.player.ui.screens.OnlineLibraryScreen
 import com.tnhac.player.ui.screens.PlayerScreen
@@ -219,6 +233,63 @@ private fun TnhacNativeRoot(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
     var settingsOpen by remember { mutableStateOf(false) }
     var castModalOpen by remember { mutableStateOf(false) }
+    val tapEffects = rememberTapEffectController()
+    val density = LocalDensity.current
+
+    val activeBottomTab = if (settingsOpen) 3 else pagerState.currentPage
+    var prevBottomTab by remember { mutableIntStateOf(activeBottomTab) }
+    var tabDir by remember { mutableFloatStateOf(1f) }
+    var tabSwitchSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(activeBottomTab) {
+        if (activeBottomTab != prevBottomTab) {
+            tabDir = if (activeBottomTab > prevBottomTab) 1f else -1f
+            prevBottomTab = activeBottomTab
+            tabSwitchSeq += 1
+        }
+    }
+
+    val miniLandingAnim = remember { Animatable(1f) }
+    LaunchedEffect(tapEffects.landingSeq) {
+        if (tapEffects.landingSeq > 0) {
+            miniLandingAnim.snapTo(0f)
+            miniLandingAnim.animateTo(1f, animationSpec = tween(durationMillis = 420, easing = LinearEasing))
+        }
+    }
+    val miniLandT = miniLandingAnim.value
+    val isMiniLanding = tapEffects.landingSeq > 0 && miniLandT < 1f
+    val miniBarTranslateYPx = if (!isMiniLanding) {
+        0f
+    } else with(density) {
+        val dpVal = when {
+            miniLandT < 0.28f -> 3.5f * (miniLandT / 0.28f)
+            miniLandT < 0.62f -> 3.5f - 5.5f * ((miniLandT - 0.28f) / 0.34f)
+            else -> -2.0f * (1f - (miniLandT - 0.62f) / 0.38f)
+        }
+        dpVal.dp.toPx()
+    }
+    val miniBarScale = if (!isMiniLanding) {
+        1f
+    } else when {
+        miniLandT < 0.28f -> 1f - 0.008f * (miniLandT / 0.28f)
+        miniLandT < 0.62f -> 0.992f + 0.014f * ((miniLandT - 0.28f) / 0.34f)
+        else -> 1.006f - 0.006f * ((miniLandT - 0.62f) / 0.38f)
+    }
+    val miniBarGlowAlpha = if (!isMiniLanding) {
+        0f
+    } else when {
+        miniLandT < 0.50f -> 0.95f - 0.50f * (miniLandT / 0.50f)
+        else -> 0.45f * (1f - (miniLandT - 0.50f) / 0.50f)
+    }.coerceIn(0f, 1f)
+    val miniCoverPopScale = if (!isMiniLanding) {
+        1f
+    } else {
+        val ct = (miniLandT / (380f / 420f)).coerceIn(0f, 1f)
+        when {
+            ct < 0.32f -> 1f + 0.24f * (ct / 0.32f)
+            ct < 0.68f -> 1.24f - 0.30f * ((ct - 0.32f) / 0.36f)
+            else -> 0.94f + 0.06f * ((ct - 0.68f) / 0.32f)
+        }
+    }
 
     val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -331,6 +402,7 @@ private fun TnhacNativeRoot(
         }
     }
 
+    CompositionLocalProvider(LocalTapEffects provides tapEffects) {
     Box(modifier = Modifier.fillMaxSize()) {
         val builtinRes = resolveBuiltinWallpaperRes(appearance.wallpaperUri)
         if (builtinRes != null) {
@@ -479,13 +551,23 @@ private fun TnhacNativeRoot(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     val currentTrack = uiState.currentTrack
                     if (pagerState.currentPage != 0 && currentTrack != null) {
+                        DisposableEffect(Unit) {
+                            onDispose { tapEffects.miniCoverRect = null }
+                        }
                         val progressFraction = if (uiState.durationMs > 0L) {
                             (uiState.positionMs.toFloat() / uiState.durationMs.toFloat()).coerceIn(0f, 1f)
                         } else 0f
+                        val miniInfoInteraction = remember { MutableInteractionSource() }
+                        val miniInfoPressScale = rememberSpringPressScale(miniInfoInteraction, pressedScale = 0.965f)
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer {
+                                    translationY = miniBarTranslateYPx
+                                    scaleX = miniBarScale
+                                    scaleY = miniBarScale
+                                }
                                 .tnhacGlassBar(
                                     alpha = appearance.miniBarGlassOpacity.coerceIn(0.18f, 0.96f),
                                     glass3d = appearance.glass3dEnabled,
@@ -504,6 +586,13 @@ private fun TnhacNativeRoot(
                                         .fillMaxWidth(progressFraction)
                                         .background(palette.accent),
                                 )
+                                if (miniBarGlowAlpha > 0.01f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(tapEffects.landingColor.copy(alpha = miniBarGlowAlpha)),
+                                    )
+                                }
                             }
 
                             Row(
@@ -517,7 +606,14 @@ private fun TnhacNativeRoot(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable {
+                                        .graphicsLayer {
+                                            scaleX = miniInfoPressScale
+                                            scaleY = miniInfoPressScale
+                                        }
+                                        .clickable(
+                                            interactionSource = miniInfoInteraction,
+                                            indication = null,
+                                        ) {
                                             controller.triggerUiTapHaptic()
                                             scope.launch { pagerState.animateScrollToPage(0) }
                                         },
@@ -525,8 +621,23 @@ private fun TnhacNativeRoot(
                                     Box(
                                         modifier = Modifier
                                             .size(40.dp)
+                                            .onGloballyPositioned { coords ->
+                                                tapEffects.miniCoverRect = coords.boundsInRoot()
+                                            }
+                                            .graphicsLayer {
+                                                scaleX = miniCoverPopScale
+                                                scaleY = miniCoverPopScale
+                                            }
                                             .clip(RoundedCornerShape(12.dp))
-                                            .border(1.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(12.dp)),
+                                            .border(
+                                                width = if (miniBarGlowAlpha > 0.05f) 1.6.dp else 1.dp,
+                                                color = if (miniBarGlowAlpha > 0.05f) {
+                                                    tapEffects.landingColor.copy(alpha = miniBarGlowAlpha.coerceIn(0.4f, 1f))
+                                                } else {
+                                                    Color.White.copy(alpha = 0.88f)
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                            ),
                                     ) {
                                         TrackCoverImage(
                                             coverUri = currentTrack.coverUri,
@@ -550,7 +661,11 @@ private fun TnhacNativeRoot(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
-                                            OscillatingKnittedBadge(isPlaying = uiState.isPlaying, sizeDp = 16.dp)
+                                            OscillatingKnittedBadge(
+                                                isPlaying = uiState.isPlaying,
+                                                sizeDp = 16.dp,
+                                                spinPopSeq = tapEffects.landingSeq,
+                                            )
                                             Text(
                                                 text = currentTrack.title,
                                                 fontSize = 13.sp,
@@ -565,6 +680,7 @@ private fun TnhacNativeRoot(
                                             MiniPlayerWaveform(
                                                 active = uiState.isPlaying,
                                                 accentColor = palette.accent,
+                                                surgeSeq = tapEffects.landingSeq,
                                             )
                                         }
                                         Text(
@@ -607,7 +723,6 @@ private fun TnhacNativeRoot(
                         }
                     }
 
-                    val activeBottomTab = if (settingsOpen) 3 else pagerState.currentPage
                     val spinningTransition = rememberInfiniteTransition(label = "tabDisc")
                     val discAngle by spinningTransition.animateFloat(
                         initialValue = 0f,
@@ -631,7 +746,7 @@ private fun TnhacNativeRoot(
                             val pillWidth = 40.dp
                             val indicatorOffset by animateDpAsState(
                                 targetValue = tabWidth * activeBottomTab.toFloat() + (tabWidth - pillWidth) / 2f,
-                                animationSpec = tween(220),
+                                animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
                                 label = "tabIndicatorOffset",
                             )
                             Box(
@@ -654,6 +769,8 @@ private fun TnhacNativeRoot(
                                     label = "Đang phát",
                                     accent = palette.accent,
                                     muted = palette.muted,
+                                    tabDir = tabDir,
+                                    switchSeq = tabSwitchSeq,
                                     onClick = {
                                         settingsOpen = false
                                         controller.triggerUiTapHaptic()
@@ -676,6 +793,8 @@ private fun TnhacNativeRoot(
                                     label = "Nhạc Online",
                                     accent = palette.accent,
                                     muted = palette.muted,
+                                    tabDir = tabDir,
+                                    switchSeq = tabSwitchSeq,
                                     onClick = {
                                         settingsOpen = false
                                         controller.triggerUiTapHaptic()
@@ -691,6 +810,8 @@ private fun TnhacNativeRoot(
                                     label = "Danh sách",
                                     accent = palette.accent,
                                     muted = palette.muted,
+                                    tabDir = tabDir,
+                                    switchSeq = tabSwitchSeq,
                                     onClick = {
                                         settingsOpen = false
                                         controller.triggerUiTapHaptic()
@@ -706,6 +827,8 @@ private fun TnhacNativeRoot(
                                     label = "Cài đặt",
                                     accent = palette.accent,
                                     muted = palette.muted,
+                                    tabDir = tabDir,
+                                    switchSeq = tabSwitchSeq,
                                     onClick = {
                                         controller.triggerUiTapHaptic()
                                         settingsOpen = true
@@ -783,6 +906,13 @@ private fun TnhacNativeRoot(
                 }
             }
         }
+
+        TapEffectOverlay(
+            controller = tapEffects,
+            defaultCoverUri = appearance.defaultCoverUri.ifBlank { null },
+            defaultCoverOpacity = appearance.defaultCoverOpacity,
+        )
+    }
     }
 
     if (settingsOpen) {
@@ -914,31 +1044,117 @@ private fun BottomNavTab(
     label: String,
     accent: Color,
     muted: Color,
+    tabDir: Float,
+    switchSeq: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: @Composable (Color) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressScale = rememberSpringPressScale(interactionSource, pressedScale = 0.92f)
     val tint = if (selected) accent else muted
-    val itemScale = if (selected) 1.05f else 1f
+
+    val iconAnim = remember { Animatable(1f) }
+    val labelAnim = remember { Animatable(1f) }
+
+    LaunchedEffect(selected, switchSeq) {
+        if (selected && switchSeq > 0) {
+            iconAnim.snapTo(0f)
+            labelAnim.snapTo(0f)
+            launch {
+                iconAnim.animateTo(1f, animationSpec = tween(durationMillis = 310, easing = LinearEasing))
+            }
+            launch {
+                labelAnim.animateTo(1f, animationSpec = tween(durationMillis = 330, easing = LinearEasing))
+            }
+        }
+    }
+
+    val it = iconAnim.value
+    val isIconAnimating = selected && switchSeq > 0 && it < 1f
+    val iconTranslateXPx = if (!isIconAnimating) {
+        0f
+    } else with(density) {
+        val dpShift = if (it < 0.62f) {
+            -tabDir * 10f + (tabDir * 11.5f) * (it / 0.62f)
+        } else {
+            tabDir * 1.5f * (1f - (it - 0.62f) / 0.38f)
+        }
+        dpShift.dp.toPx()
+    }
+    val iconScale = if (!selected) {
+        1.0f
+    } else if (!isIconAnimating) {
+        1.05f
+    } else when {
+        it < 0.60f -> 0.84f + 0.32f * (it / 0.60f)
+        else -> 1.16f - 0.11f * ((it - 0.60f) / 0.40f)
+    }
+
+    val lt = labelAnim.value
+    val isLabelAnimating = selected && switchSeq > 0 && lt < 1f
+    val labelTranslateXPx = if (!isLabelAnimating) {
+        0f
+    } else with(density) {
+        val dpShift = if (lt < 0.62f) {
+            -tabDir * 20f + (tabDir * 23f) * (lt / 0.62f)
+        } else {
+            tabDir * 3f * (1f - (lt - 0.62f) / 0.38f)
+        }
+        dpShift.dp.toPx()
+    }
+    val labelScale = if (!selected) {
+        0.95f
+    } else if (!isLabelAnimating) {
+        1.06f
+    } else when {
+        lt < 0.60f -> 0.76f + 0.42f * (lt / 0.60f)
+        else -> 1.18f - 0.12f * ((lt - 0.60f) / 0.40f)
+    }
+    val labelAlpha = if (!isLabelAnimating) {
+        1f
+    } else {
+        (0.35f + 0.65f * (lt / 0.55f)).coerceIn(0.35f, 1f)
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 3.dp)
             .graphicsLayer {
-                scaleX = itemScale
-                scaleY = itemScale
-            },
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(vertical = 3.dp),
     ) {
-        icon(tint)
+        Box(
+            modifier = Modifier.graphicsLayer {
+                translationX = iconTranslateXPx
+                scaleX = iconScale
+                scaleY = iconScale
+            },
+        ) {
+            icon(tint)
+        }
         Text(
             text = label,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = tint,
             maxLines = 1,
+            modifier = Modifier.graphicsLayer {
+                translationX = labelTranslateXPx
+                scaleX = labelScale
+                scaleY = labelScale
+                alpha = labelAlpha
+            },
         )
     }
 }

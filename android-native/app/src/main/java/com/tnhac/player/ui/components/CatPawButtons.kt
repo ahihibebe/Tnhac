@@ -1,5 +1,6 @@
 package com.tnhac.player.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -383,6 +385,7 @@ fun MiniPlayerWaveform(
     active: Boolean,
     accentColor: Color,
     modifier: Modifier = Modifier,
+    surgeSeq: Int = 0,
 ) {
     val transition = rememberInfiniteTransition(label = "miniWave")
     val b0 by transition.animateFloat(
@@ -409,6 +412,17 @@ fun MiniPlayerWaveform(
         animationSpec = infiniteRepeatable(tween(420, easing = EaseInOutSine), RepeatMode.Reverse),
         label = "b3",
     )
+
+    val surgeAnim = remember { Animatable(1f) }
+    LaunchedEffect(surgeSeq) {
+        if (surgeSeq > 0) {
+            surgeAnim.snapTo(0f)
+            surgeAnim.animateTo(1f, tween(durationMillis = 420, easing = LinearEasing))
+        }
+    }
+    val surgeT = surgeAnim.value
+    val isSurging = surgeSeq > 0 && surgeT < 1f
+
     val scales = if (active) listOf(b0, b1, b2, b3) else listOf(0.35f, 0.55f, 0.42f, 0.30f)
 
     Row(
@@ -416,13 +430,30 @@ fun MiniPlayerWaveform(
         verticalAlignment = Alignment.Bottom,
         modifier = modifier.height(14.dp),
     ) {
-        scales.forEach { f ->
+        scales.forEachIndexed { idx, f ->
+            val surgeScaleY = if (!isSurging) {
+                1f
+            } else {
+                val delay = idx * 0.08f
+                val u = ((surgeT - delay) / (1f - delay * 0.5f)).coerceIn(0f, 1f)
+                val peak = if (idx % 2 == 0) 1.38f else 1.24f
+                val dip = if (idx % 2 == 0) 0.65f else 1.18f
+                when {
+                    u < 0.25f -> 0.45f + (peak - 0.45f) * (u / 0.25f)
+                    u < 0.58f -> peak + (dip - peak) * ((u - 0.25f) / 0.33f)
+                    else -> dip + (1f - dip) * ((u - 0.58f) / 0.42f)
+                }
+            }
             Box(
                 modifier = Modifier
                     .width(2.5.dp)
                     .fillMaxHeight(f)
+                    .graphicsLayer {
+                        scaleY = surgeScaleY
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    }
                     .clip(RoundedCornerShape(50))
-                    .background(if (active) accentColor else Color(0xFF94A3B8).copy(alpha = 0.75f))
+                    .background(if (active || isSurging) accentColor else Color(0xFF94A3B8).copy(alpha = 0.75f))
             )
         }
     }
@@ -433,6 +464,7 @@ fun OscillatingKnittedBadge(
     isPlaying: Boolean,
     sizeDp: Dp = 17.dp,
     modifier: Modifier = Modifier,
+    spinPopSeq: Int = 0,
 ) {
     val transition = rememberInfiniteTransition(label = "knittedSpin")
     val angle by transition.animateFloat(
@@ -441,10 +473,32 @@ fun OscillatingKnittedBadge(
         animationSpec = infiniteRepeatable(tween(1100, easing = EaseInOutSine), RepeatMode.Reverse),
         label = "osc",
     )
+    val spinPopAnim = remember { Animatable(1f) }
+    LaunchedEffect(spinPopSeq) {
+        if (spinPopSeq > 0) {
+            spinPopAnim.snapTo(0f)
+            spinPopAnim.animateTo(1f, tween(durationMillis = 480, easing = LinearEasing))
+        }
+    }
+    val spT = spinPopAnim.value
+    val isPopping = spinPopSeq > 0 && spT < 1f
+    val spinAngle = if (isPopping) 360f * spT else 0f
+    val popScale = if (!isPopping) {
+        1f
+    } else when {
+        spT < 0.38f -> 1f + 0.36f * (spT / 0.38f)
+        spT < 0.72f -> 1.36f - 0.24f * ((spT - 0.38f) / 0.34f)
+        else -> 1.12f - 0.12f * ((spT - 0.72f) / 0.28f)
+    }
+
     Box(
         modifier = modifier
             .size(sizeDp)
-            .graphicsLayer { rotationZ = if (isPlaying) angle else 0f }
+            .graphicsLayer {
+                rotationZ = (if (isPlaying) angle else 0f) + spinAngle
+                scaleX = popScale
+                scaleY = popScale
+            }
             .clip(CircleShape)
             .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape)
             .background(Color(0xFFF5EFE2)),

@@ -1,9 +1,12 @@
 package com.tnhac.player.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,12 +42,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +66,11 @@ import com.tnhac.player.model.Track
 import com.tnhac.player.model.TrackSource
 import com.tnhac.player.player.LibrarySourceFilter
 import com.tnhac.player.player.PlayerUiState
+import com.tnhac.player.ui.components.LocalTapEffects
+import com.tnhac.player.ui.components.MiniPlayerWaveform
+import com.tnhac.player.ui.components.TnhacSongRowContainer
 import com.tnhac.player.ui.components.TrackCoverImage
+import com.tnhac.player.ui.components.rememberSpringPressScale
 import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.tnhacGlassPanel
 import com.tnhac.player.ui.theme.tnhacGlassSub
@@ -77,6 +91,7 @@ fun OnlineLibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTnhacPalette.current
+    val tapEffects = LocalTapEffects.current
     val appearance = state.appearance
     val allTracksCount = state.onlineTracks.size + state.offlineTracks.size
 
@@ -375,19 +390,31 @@ fun OnlineLibraryScreen(
                             bitKhz.takeIf { it.isNotBlank() },
                             sourceLabel,
                         ).joinToString(" · ")
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (isCurrent) palette.activeRowBg else Color.Transparent)
-                                .clickable { onPlayTrack(track, filteredTracks) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        var coverRect by remember(track.id) { mutableStateOf<Rect?>(null) }
+
+                        TnhacSongRowContainer(
+                            isActive = isCurrent,
+                            accentColor = palette.accent,
+                            activeBgColor = palette.activeRowBg,
+                            horizontalPadding = 12.dp,
+                            verticalPadding = 8.dp,
+                            onClick = {
+                                coverRect?.let { rect ->
+                                    tapEffects?.launchCoverFlight(
+                                        srcRect = rect,
+                                        coverUri = track.coverUri,
+                                        accentColor = palette.accent,
+                                    )
+                                }
+                                onPlayTrack(track, filteredTracks)
+                            },
                         ) {
                             Text(
                                 text = String.format(Locale.US, "%02d", idx + 1),
                                 fontSize = 10.5.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = palette.muted,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isCurrent) palette.accent else palette.muted,
                                 modifier = Modifier.width(20.dp),
                             )
                             Spacer(Modifier.width(4.dp))
@@ -395,8 +422,15 @@ fun OnlineLibraryScreen(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(36.dp)
+                                    .onGloballyPositioned { coords ->
+                                        coverRect = coords.boundsInRoot()
+                                    }
                                     .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(8.dp)),
+                                    .border(
+                                        width = if (isCurrent) 1.5.dp else 1.dp,
+                                        color = if (isCurrent) palette.accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.8f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    ),
                             ) {
                                 TrackCoverImage(
                                     coverUri = track.coverUri,
@@ -408,9 +442,12 @@ fun OnlineLibraryScreen(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(Color.Black.copy(alpha = 0.38f)),
+                                            .background(Color.Black.copy(alpha = 0.40f)),
                                     ) {
-                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        MiniPlayerWaveform(
+                                            active = state.isPlaying,
+                                            accentColor = Color.White,
+                                        )
                                     }
                                 }
                             }
@@ -437,7 +474,7 @@ fun OnlineLibraryScreen(
                                 text = formatFileSizeMb(track.fileSizeBytes),
                                 fontSize = 10.5.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = palette.muted,
+                                color = if (isCurrent) palette.accent else palette.muted,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                             IconButton(onClick = { onToggleFavorite(track.id) }, modifier = Modifier.size(28.dp)) {
@@ -466,26 +503,45 @@ private fun SourcePill(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTnhacPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressScale = rememberSpringPressScale(interactionSource, pressedScale = 0.94f)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) Color.White.copy(alpha = 0.94f) else Color.Transparent,
+        animationSpec = tween(220),
+        label = "sourcePillBg",
+    )
+    val contentTint by animateColorAsState(
+        targetValue = if (selected) palette.accent else palette.muted,
+        animationSpec = tween(220),
+        label = "sourcePillTint",
+    )
     Row(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(9.dp))
+            .background(bgColor)
             .then(
                 if (selected) {
-                    Modifier
-                        .background(Color.White.copy(alpha = 0.92f))
-                        .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                    Modifier.border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
                 } else Modifier
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(vertical = 6.dp, horizontal = 4.dp),
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) palette.accent else palette.muted,
+                tint = contentTint,
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(4.dp))
@@ -494,7 +550,7 @@ private fun SourcePill(
             text = label,
             fontSize = 11.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) palette.accent else palette.muted,
+            color = contentTint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
