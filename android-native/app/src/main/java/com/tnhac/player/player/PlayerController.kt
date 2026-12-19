@@ -30,6 +30,7 @@ import com.tnhac.player.model.Track
 import com.tnhac.player.model.TrackSource
 import com.tnhac.player.model.VisualizerMode
 import com.tnhac.player.widget.TnhacAppWidgetProvider
+import com.tnhac.player.widget.TnhacLyricsWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -118,6 +119,8 @@ class PlayerController(context: Context) {
     private var queuedTracks: List<Track> = emptyList()
     private var unmutedVolumeFraction: Float = 0.7f
     private var lastShakeAtMs: Long = 0L
+    private var lastWidgetLyricKey: String = ""
+    private var lastWidgetProgressSec: Long = -1L
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -599,8 +602,8 @@ class PlayerController(context: Context) {
         transform: (AppearanceSettings) -> AppearanceSettings,
         forceHaptic: Boolean = false,
     ) {
-        val prevOpacity = _uiState.value.appearance.widgetGlassOpacity
-        val next = transform(_uiState.value.appearance)
+        val prev = _uiState.value.appearance
+        val next = transform(prev)
         settingsStore.saveAppearance(next)
         _uiState.update { it.copy(appearance = next) }
         AudioFxEngine.setEqPreset(next.eqPreset)
@@ -608,8 +611,18 @@ class PlayerController(context: Context) {
             next.visualizerMode == VisualizerMode.WAVE ||
             next.visualizerMode == VisualizerMode.DISC
         AudioFxEngine.setVisualizerActive(appContext, wantsVis, true)
-        if (kotlin.math.abs(next.widgetGlassOpacity - prevOpacity) > 0.005f) {
-            TnhacAppWidgetProvider.updateAllWidgets(appContext, glassOpacity = next.widgetGlassOpacity)
+        val widgetChanged = kotlin.math.abs(next.widgetGlassOpacity - prev.widgetGlassOpacity) > 0.005f ||
+            next.glass3dEnabled != prev.glass3dEnabled ||
+            next.uiThemeColor != prev.uiThemeColor ||
+            next.playButtonStyle != prev.playButtonStyle
+        if (widgetChanged) {
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = appContext,
+                glassOpacity = next.widgetGlassOpacity,
+                glass3dEnabled = next.glass3dEnabled,
+                themeColorId = next.uiThemeColor.id,
+                playStyleId = next.playButtonStyle.id,
+            )
         }
         if (forceHaptic) {
             HapticFeedbackHelper.trigger(appContext, next.hapticsEnabled, next.hapticStrength, HapticEvent.DICE, force = true)
@@ -673,6 +686,7 @@ class PlayerController(context: Context) {
                         statusMessage = if (found.synced) "Đã tải lời đồng bộ karaoke" else "Đã tải lời bài hát",
                     )
                 }
+                syncLyricsWidgetNow(parsed, activeIdx, force = true)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -698,6 +712,7 @@ class PlayerController(context: Context) {
                 statusMessage = if (lrcText.isBlank()) "Đã xóa lời bài hát" else "Đã lưu lời bài hát",
             )
         }
+        syncLyricsWidgetNow(parsed, activeIdx, force = true)
     }
 
     fun deleteLyricsForCurrentTrack() {
@@ -846,6 +861,8 @@ class PlayerController(context: Context) {
                     positionMs = posMs,
                 )
             }
+            val activeIdxNow = LrcParser.findActiveLineIndex(parsed, posMs / 1000.0)
+            val ap = _uiState.value.appearance
             TnhacAppWidgetProvider.updateAllWidgets(
                 context = appContext,
                 title = enriched.title,
@@ -853,8 +870,15 @@ class PlayerController(context: Context) {
                 coverUri = enriched.coverUri,
                 updateCover = true,
                 isPlaying = mediaController?.isPlaying ?: _uiState.value.isPlaying,
-                glassOpacity = _uiState.value.appearance.widgetGlassOpacity,
+                positionMs = posMs,
+                durationMs = durMs,
+                glassOpacity = ap.widgetGlassOpacity,
+                glass3dEnabled = ap.glass3dEnabled,
+                themeColorId = ap.uiThemeColor.id,
+                playStyleId = ap.playButtonStyle.id,
+                alsoRefreshLyricsWidget = false,
             )
+            syncLyricsWidgetNow(parsed, activeIdxNow, force = true)
         }
     }
 
@@ -889,14 +913,57 @@ class PlayerController(context: Context) {
     }
 
     private fun updatePositionAndLyricIndex(posMs: Long, durMs: Long? = null) {
+        var lyricsList: List<LyricLine> = emptyList()
+        var activeIdx = -1
+        var effectiveDur = durMs ?: 0L
         _uiState.update { state ->
             val idx = LrcParser.findActiveLineIndex(state.currentLyrics, posMs / 1000.0)
+            lyricsList = state.currentLyrics
+            activeIdx = idx
+            effectiveDur = durMs ?: state.durationMs
             state.copy(
                 positionMs = posMs,
-                durationMs = durMs ?: state.durationMs,
+                durationMs = effectiveDur,
                 activeLyricIndex = idx,
             )
         }
+        val secNow = posMs / 1000L
+        if (secNow != lastWidgetProgressSec) {
+            lastWidgetProgressSec = secNow
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = appContext,
+                positionMs = posMs,
+                durationMs = effectiveDur,
+                alsoRefreshLyricsWidget = false,
+            )
+        }
+        syncLyricsWidgetNow(lyricsList, activeIdx, force = false)
+    }
+
+    private fun syncLyricsWidgetNow(lyrics: List<LyricLine>, activeIdx: Int, force: Boolean) {
+        val prev = if (activeIdx > 0 && activeIdx - 1 < lyrics.size) lyrics[activeIdx - 1].text else ""
+        val active = if (activeIdx in lyrics.indices) {
+            lyrics[activeIdx].text
+        } else if (lyrics.isNotEmpty()) {
+            lyrics[0].text
+        } else {
+            ""
+        }
+        val nextBase = if (activeIdx in lyrics.indices) activeIdx else 0
+        val next1 = lyrics.getOrNull(nextBase + 1)?.text.orEmpty()
+        val next2 = lyrics.getOrNull(nextBase + 2)?.text.orEmpty()
+        val next3 = lyrics.getOrNull(nextBase + 3)?.text.orEmpty()
+        val key = "$prev|$active|$next1|$next2|$next3"
+        if (!force && key == lastWidgetLyricKey) return
+        lastWidgetLyricKey = key
+        TnhacLyricsWidgetProvider.updateLyrics(
+            context = appContext,
+            prevLine = prev,
+            activeLine = active,
+            nextLine1 = next1,
+            nextLine2 = next2,
+            nextLine3 = next3,
+        )
     }
 
     private fun applyShuffleAndRepeatToController(ctrl: MediaController) {

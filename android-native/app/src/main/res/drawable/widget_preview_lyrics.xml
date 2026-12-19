@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Backdrop pastel glass stage -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#FFE0F2FE"
+                android:centerColor="#FFEDE9FE"
+                android:endColor="#FFFCE7F3" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <!-- Soft shadow -->
+    <item android:left="14dp" android:right="14dp" android:top="18dp" android:bottom="14dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#1F0F172A" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <!-- 3D frosted glass card -->
+    <item android:left="14dp" android:right="14dp" android:top="14dp" android:bottom="18dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#CCFFFFFF"
+                android:centerColor="#80FFFFFF"
+                android:endColor="#88E2E8F0" />
+            <corners android:radius="20dp" />
+            <stroke android:width="1.5dp" android:color="#F2FFFFFF" />
+        </shape>
+    </item>
+    <!-- Prev line -->
+    <item android:left="36dp" android:right="36dp" android:top="48dp" android:height="8dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#4D9D174D" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+    <!-- Active highlighted lyric line -->
+    <item android:left="26dp" android:right="26dp" android:top="70dp" android:height="12dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="0"
+                android:startColor="#FFDB2777"
+                android:endColor="#FFF43F5E" />
+            <corners android:radius="6dp" />
+        </shape>
+    </item>
+    <!-- Next line -->
+    <item android:left="42dp" android:right="42dp" android:top="96dp" android:height="8dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#559D174D" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+    <!-- Play circle -->
+    <item android:gravity="center_horizontal|bottom" android:bottom="28dp" android:width="28dp" android:height="28dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="315"
+                android:startColor="#FFF472B6"
+                android:endColor="#FFBE185D" />
+            <stroke android:width="1.5dp" android:color="#E6FFFFFF" />
+        </shape>
+    </item>
+</layer-list>

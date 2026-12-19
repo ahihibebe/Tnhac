@@ -192,9 +192,9 @@ fun VisualizerStage(
                         false
                     }
 
-                    // Exact TTPodVisualizer.tsx BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and peak drop (1.35dp/frame @60Hz)
-                    val smoothKeep = 0.68f.pow(dtFrames)
-                    val peakDropNorm = (1.35f / maxBarHDp) * dtFrames
+                    // Progressive BARS physics: tall/bass columns swing wider & more dynamically,
+                    // tapering smoothly down to calmer, gentler motion on the shortest columns.
+                    val basePeakDropNorm = (1.35f / maxBarHDp) * dtFrames
                     for (i in 0 until barCountNow) {
                         val normI = i.toFloat() / barCountNow.toFloat()
                         val rawVal = if (isPlaying) {
@@ -208,18 +208,28 @@ fun VisualizerStage(
                                 // Calm, gentle breathing wave while waiting for the first PCM frame or seeking
                                 val waveA = 0.5f + 0.5f * sin(animClock * 0.52f + normI * 5.2f)
                                 val waveB = 0.5f + 0.5f * cos(animClock * 0.34f - normI * 3.1f)
-                                val arch = 1f - abs(normI - 0.38f) * 0.85f
-                                (0.08f + arch.coerceIn(0.2f, 1f) * (0.14f * waveA + 0.12f * waveB)).coerceIn(0.05f, 0.42f)
+                                val arch = 1f - normI * 0.65f
+                                (0.09f + arch.coerceIn(0.2f, 1f) * (0.28f * waveA + 0.22f * waveB)).coerceIn(0.05f, 0.62f)
                             }
                         } else {
                             0f
                         }
-                        val idleVal = 0.03f + 0.018f * sin(animClock * 1.4f + i * 0.25f)
-                        val target = if (isPlaying) max(0.03f, rawVal) else idleVal
+                        val ampScale = 0.28f + 0.86f * (1f - normI).pow(0.85f)
+                        val dynamicExp = 1.0f + 0.42f * (1f - normI)
+                        val shapedVal = if (rawVal > 0f) {
+                            (rawVal.pow(dynamicExp) * ampScale).coerceIn(0.03f, 0.98f)
+                        } else {
+                            0f
+                        }
+                        val idleVal = (0.03f + 0.018f * sin(animClock * 1.4f + i * 0.25f)) * (0.55f + 0.45f * (1f - normI))
+                        val target = if (isPlaying) max(0.03f, shapedVal) else idleVal
 
+                        val keepBase = 0.68f + 0.14f * normI
+                        val smoothKeep = keepBase.pow(dtFrames)
                         val nextBar = smoothBars[i] * smoothKeep + target * (1f - smoothKeep)
                         smoothBars[i] = nextBar
 
+                        val peakDropNorm = basePeakDropNorm * (0.42f + 0.68f * (1f - normI))
                         if (nextBar >= peakNormBars[i]) {
                             peakNormBars[i] = nextBar
                             peakHoldSec[i] = 14f / 60f

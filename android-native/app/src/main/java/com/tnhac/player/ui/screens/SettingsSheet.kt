@@ -108,7 +108,9 @@ import com.tnhac.player.model.SeekbarStyle
 import com.tnhac.player.model.UiThemeColor
 import com.tnhac.player.player.PlayerUiState
 import com.tnhac.player.ui.components.HapticSignalBars
+import androidx.compose.material.icons.rounded.Lyrics
 import com.tnhac.player.ui.components.KnittedPlayerWidgetPreview
+import com.tnhac.player.ui.components.LyricsWidgetPreview
 import com.tnhac.player.ui.components.PlayButtonStylePreview
 import com.tnhac.player.ui.components.PlaylistScrollbarMascot
 import com.tnhac.player.ui.components.SeekbarRunnerIcon
@@ -118,6 +120,7 @@ import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.VISUALIZER_COLOR_PRESETS
 import com.tnhac.player.ui.theme.paletteForColor
 import com.tnhac.player.widget.TnhacAppWidgetProvider
+import com.tnhac.player.widget.TnhacLyricsWidgetProvider
 import java.util.Locale
 
 private const val INFO_FACEBOOK_URL = "https://www.facebook.com/truongalone"
@@ -173,6 +176,7 @@ fun SettingsSheet(
     var hexDraft by remember(appearance.barColorHex) {
         mutableStateOf(String.format(Locale.US, "#%06X", (appearance.barColorHex and 0xFFFFFFL)))
     }
+    var widgetPreviewTab by remember { mutableIntStateOf(0) } // 0 = Player, 1 = Lyrics
     var copiedKey by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
@@ -764,12 +768,12 @@ fun SettingsSheet(
                         HorizontalDivider(color = softDivider)
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "Widget trình phát",
+                                text = "Widget",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp,
                                 color = palette.heading,
@@ -780,21 +784,50 @@ fun SettingsSheet(
                             Button(
                                 colors = themedButtonColors,
                                 shape = RoundedCornerShape(9.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
                                 onClick = { TnhacAppWidgetProvider.requestPinWidget(context) },
-                                modifier = Modifier.height(30.dp),
+                                modifier = Modifier.height(29.dp),
                             ) {
-                                Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(13.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Thêm widget", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(12.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("Nhạc", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                border = themedOutlinedBorder,
+                                colors = themedOutlinedColors,
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                onClick = { TnhacLyricsWidgetProvider.requestPinWidget(context) },
+                                modifier = Modifier.height(29.dp),
+                            ) {
+                                Icon(Icons.Rounded.Lyrics, contentDescription = null, modifier = Modifier.size(12.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("Lời", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                             }
                         }
 
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            SelectPill(
+                                selected = widgetPreviewTab == 0,
+                                label = "Xem trước: Trình phát",
+                                onClick = { widgetPreviewTab = 0 },
+                            )
+                            SelectPill(
+                                selected = widgetPreviewTab == 1,
+                                label = "Xem trước: Lời bài hát",
+                                onClick = { widgetPreviewTab = 1 },
+                            )
+                        }
+
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(18.dp)),
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(14.dp)),
                         ) {
                             val stageBuiltin = BUILTIN_WALLPAPERS.firstOrNull { it.uri == appearance.wallpaperUri }?.drawableRes
                             if (stageBuiltin != null) {
@@ -812,44 +845,101 @@ fun SettingsSheet(
                                     modifier = Modifier.matchParentSize(),
                                 )
                             } else {
+                                // Exact .tnhac-glass-preview-stage backdrop from src/index.css
                                 Box(
                                     modifier = Modifier
                                         .matchParentSize()
                                         .background(
                                             Brush.linearGradient(
                                                 colors = listOf(
-                                                    Color(0xFFDBEAFE),
-                                                    palette.accentSoftBg,
-                                                    Color(0xFFFDE68A).copy(alpha = 0.5f),
+                                                    Color(0xFFE0F2FE),
+                                                    Color(0xFFEDE9FE),
+                                                    Color(0xFFFEF3C7),
                                                 )
                                             )
                                         )
                                 )
-                            }
-                            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                                KnittedPlayerWidgetPreview(
-                                    track = state.currentTrack,
-                                    isPlaying = state.isPlaying,
-                                    positionMs = state.positionMs,
-                                    durationMs = state.durationMs,
-                                    widgetSize = appearance.widgetSize,
-                                    widgetGlassOpacity = appearance.widgetGlassOpacity,
-                                    playButtonStyle = appearance.playButtonStyle,
-                                    defaultCoverUri = appearance.defaultCoverUri,
-                                    defaultCoverOpacity = appearance.defaultCoverOpacity,
-                                    onCycleWidgetSize = {
-                                        val nextSize = when (appearance.widgetSize) {
-                                            "compact" -> "medium"
-                                            "medium" -> "large"
-                                            else -> "compact"
-                                        }
-                                        onUpdateAppearance({ it.copy(widgetSize = nextSize) }, false)
-                                    },
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onPrev = onPrev,
-                                    onNext = onNext,
-                                    modifier = Modifier.fillMaxWidth(),
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            Brush.radialGradient(
+                                                colors = listOf(
+                                                    Color(0x8C38BDF8),
+                                                    Color.Transparent,
+                                                ),
+                                                center = androidx.compose.ui.geometry.Offset(90f, 40f),
+                                                radius = 280f,
+                                            )
+                                        )
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            Brush.radialGradient(
+                                                colors = listOf(
+                                                    Color(0x73A78BFA),
+                                                    Color.Transparent,
+                                                ),
+                                                center = androidx.compose.ui.geometry.Offset(680f, 220f),
+                                                radius = 320f,
+                                            )
+                                        )
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                            ) {
+                                if (widgetPreviewTab == 0) {
+                                    KnittedPlayerWidgetPreview(
+                                        track = state.currentTrack,
+                                        isPlaying = state.isPlaying,
+                                        positionMs = state.positionMs,
+                                        durationMs = state.durationMs,
+                                        widgetSize = appearance.widgetSize,
+                                        widgetGlassOpacity = appearance.widgetGlassOpacity,
+                                        glass3dEnabled = appearance.glass3dEnabled,
+                                        playButtonStyle = appearance.playButtonStyle,
+                                        defaultCoverUri = appearance.defaultCoverUri,
+                                        defaultCoverOpacity = appearance.defaultCoverOpacity,
+                                        onCycleWidgetSize = {
+                                            val nextSize = when (appearance.widgetSize) {
+                                                "compact" -> "medium"
+                                                "medium" -> "large"
+                                                else -> "compact"
+                                            }
+                                            onUpdateAppearance({ it.copy(widgetSize = nextSize) }, false)
+                                        },
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onPrev = onPrev,
+                                        onNext = onNext,
+                                    )
+                                } else {
+                                    val idx = state.activeLyricIndex
+                                    val lyrics = state.currentLyrics
+                                    val prevLine = if (idx > 0 && idx - 1 < lyrics.size) lyrics[idx - 1].text else ""
+                                    val activeLine = if (idx in lyrics.indices) lyrics[idx].text else lyrics.firstOrNull()?.text.orEmpty()
+                                    val nextLine = lyrics.getOrNull(if (idx in lyrics.indices) idx + 1 else 1)?.text.orEmpty()
+                                    LyricsWidgetPreview(
+                                        track = state.currentTrack,
+                                        isPlaying = state.isPlaying,
+                                        prevLine = prevLine,
+                                        activeLine = activeLine,
+                                        nextLine = nextLine,
+                                        widgetGlassOpacity = appearance.widgetGlassOpacity,
+                                        glass3dEnabled = appearance.glass3dEnabled,
+                                        playButtonStyle = appearance.playButtonStyle,
+                                        defaultCoverUri = appearance.defaultCoverUri,
+                                        defaultCoverOpacity = appearance.defaultCoverOpacity,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onPrev = onPrev,
+                                        onNext = onNext,
+                                    )
+                                }
                             }
                         }
 

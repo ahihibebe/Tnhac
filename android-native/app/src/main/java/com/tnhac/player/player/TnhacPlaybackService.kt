@@ -53,6 +53,8 @@ class TnhacPlaybackService : MediaSessionService() {
             coverUri = meta?.artworkUri?.toString(),
             updateCover = meta != null,
             isPlaying = player.isPlaying,
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            durationMs = player.duration.takeIf { it > 0L },
         )
     }
 
@@ -107,6 +109,13 @@ class TnhacPlaybackService : MediaSessionService() {
         super.onCreate()
         val settings = SettingsStore(this).loadAppearance()
         AudioFxEngine.setEqPreset(settings.eqPreset)
+        TnhacAppWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            glassOpacity = settings.widgetGlassOpacity,
+            glass3dEnabled = settings.glass3dEnabled,
+            themeColorId = settings.uiThemeColor.id,
+            playStyleId = settings.playButtonStyle.id,
+        )
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

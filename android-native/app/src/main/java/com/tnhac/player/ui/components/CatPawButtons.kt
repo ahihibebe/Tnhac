@@ -34,11 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -619,6 +622,7 @@ fun KnittedPlayerWidgetPreview(
     durationMs: Long,
     widgetSize: String,
     widgetGlassOpacity: Float,
+    glass3dEnabled: Boolean = true,
     playButtonStyle: PlayButtonStyle,
     defaultCoverUri: String,
     defaultCoverOpacity: Float,
@@ -630,45 +634,74 @@ fun KnittedPlayerWidgetPreview(
 ) {
     val palette = LocalTnhacPalette.current
     val glassAlpha = widgetGlassOpacity.coerceIn(0.06f, 0.75f)
-    val coverSize = when (widgetSize) {
-        "compact" -> 44.dp
-        "large" -> 62.dp
-        else -> 52.dp
+    val isCompact = widgetSize == "compact"
+    val targetWidthDp = when (widgetSize) {
+        "compact" -> 220.dp
+        "large" -> 312.dp
+        else -> 264.dp
     }
-    val sizeLabel = when (widgetSize) {
-        "compact" -> "Nhỏ"
-        "large" -> "Lớn"
-        else -> "Vừa"
-    }
+    val outerRadius = if (isCompact) 20.dp else 24.dp
+    val innerRadius = if (isCompact) 15.dp else 18.dp
+    val coverSize = if (isCompact) 40.dp else 48.dp
     val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0.35f
     val posSec = (positionMs / 1000L).coerceAtLeast(0L)
     val durSec = (durationMs / 1000L).coerceAtLeast(0L)
     val timeText = "${posSec / 60}:${(posSec % 60).toString().padStart(2, '0')} / ${durSec / 60}:${(durSec % 60).toString().padStart(2, '0')}"
 
+    val shellBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = (glassAlpha * 1.12f + 0.06f).coerceIn(0.14f, 0.90f)),
+            Color.White.copy(alpha = (glassAlpha).coerceIn(0.08f, 0.80f)),
+            Color(0xFFE2E8F0).copy(alpha = (glassAlpha * 0.90f + 0.03f).coerceIn(0.10f, 0.82f)),
+        ),
+    )
+    val innerBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (glass3dEnabled) 0.38f else 0.28f),
+            Color.White.copy(alpha = if (glass3dEnabled) 0.12f else 0.18f),
+            Color(0xFFF1F5F9).copy(alpha = if (glass3dEnabled) 0.26f else 0.22f),
+        ),
+    )
+    val shellBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.94f),
+            Color.White.copy(alpha = 0.72f),
+            Color(0xFF94A3B8).copy(alpha = 0.44f),
+            Color(0xFF64748B).copy(alpha = 0.48f),
+        ),
+    )
+    val innerBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.78f),
+            Color(0xFFCBD5E1).copy(alpha = 0.38f),
+            Color(0xFF94A3B8).copy(alpha = 0.38f),
+        ),
+    )
+
     Box(
         modifier = modifier
-            .shadow(elevation = 6.dp, shape = RoundedCornerShape(24.dp), ambientColor = Color(0x220F172A), spotColor = Color(0x220F172A))
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.White.copy(alpha = (glassAlpha * 0.88f).coerceIn(0.10f, 0.78f)))
-            .border(
-                width = 1.4.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.96f), Color(0xFF94A3B8).copy(alpha = 0.36f))
-                ),
-                shape = RoundedCornerShape(24.dp),
+            .width(targetWidthDp)
+            .shadow(
+                elevation = if (glass3dEnabled) 10.dp else 3.dp,
+                shape = RoundedCornerShape(outerRadius),
+                ambientColor = Color(0x330F172A),
+                spotColor = Color(0x380F172A),
             )
-            .padding(6.dp),
+            .clip(RoundedCornerShape(outerRadius))
+            .background(shellBrush)
+            .border(width = 1.5.dp, brush = shellBorderBrush, shape = RoundedCornerShape(outerRadius))
+            .padding(if (isCompact) 4.dp else 6.dp),
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(if (widgetSize == "compact") 6.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = (glassAlpha * 0.72f + 0.10f).coerceIn(0.12f, 0.86f)))
-                .border(1.dp, Color.White.copy(alpha = 0.86f), RoundedCornerShape(18.dp))
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .clip(RoundedCornerShape(innerRadius))
+                .background(innerBrush)
+                .border(1.dp, innerBorderBrush, RoundedCornerShape(innerRadius))
+                .padding(if (isCompact) 8.dp else 10.dp),
         ) {
-            // Top header row: knitted icon + title + size toggle
+            // Top header row matching KnittedPlayerWidget.tsx 1:1
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -677,33 +710,35 @@ fun KnittedPlayerWidgetPreview(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    OscillatingKnittedBadge(isPlaying = isPlaying, sizeDp = 18.dp)
+                    OscillatingKnittedBadge(isPlaying = isPlaying, sizeDp = if (isCompact) 20.dp else 24.dp)
                     Text(
-                        text = "Trình Phát TNhạc",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = if (isCompact) "TNhạc" else "Trình Phát TNhạc",
+                        fontSize = if (isCompact) 10.sp else 11.sp,
+                        fontWeight = FontWeight.Bold,
                         color = palette.heading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .size(24.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(palette.accentSoftBg)
-                        .border(1.dp, palette.accentBorder, RoundedCornerShape(8.dp))
-                        .clickable(onClick = onCycleWidgetSize)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                        .clickable(onClick = onCycleWidgetSize),
                 ) {
-                    Text(
-                        text = "Cỡ: $sizeLabel",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.accent,
+                    Icon(
+                        imageVector = if (isCompact) Icons.Rounded.OpenInFull else Icons.Rounded.CloseFullscreen,
+                        contentDescription = if (isCompact) "Phóng to widget" else "Thu gọn widget",
+                        tint = Color(0xFF334155),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
             }
 
-            // Middle row: cover + title / artist / time
+            // Cover + Title / Artist / Time matching KnittedPlayerWidget.tsx
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
@@ -711,100 +746,236 @@ fun KnittedPlayerWidgetPreview(
                 Box(
                     modifier = Modifier
                         .size(coverSize)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(12.dp)),
+                        .clip(RoundedCornerShape(if (isCompact) 12.dp else 16.dp))
+                        .background(Color.White.copy(alpha = 0.45f))
+                        .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(if (isCompact) 12.dp else 16.dp))
+                        .padding(2.dp),
                 ) {
                     TrackCoverImage(
                         coverUri = track?.coverUri,
                         defaultCoverUri = defaultCoverUri.ifBlank { null },
                         defaultCoverOpacity = defaultCoverOpacity,
                         contentDescription = track?.title ?: "Widget",
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(if (isCompact) 9.dp else 12.dp)),
                     )
                 }
 
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(if (isCompact) 8.dp else 10.dp))
 
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(
-                            text = track?.title ?: "Chưa có bài hát",
-                            fontSize = if (widgetSize == "large") 13.5.sp else 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.heading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        MiniPlayerWaveform(active = isPlaying, accentColor = palette.accent)
-                    }
+                    Text(
+                        text = track?.title ?: "Trình Phát TNhạc",
+                        fontSize = if (isCompact) 12.sp else 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.heading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                         text = track?.artist?.takeIf { it.isNotBlank() } ?: "Trình Phát TNhạc",
-                        fontSize = 11.sp,
+                        fontSize = if (isCompact) 10.5.sp else 11.5.sp,
+                        fontWeight = FontWeight.Medium,
                         color = palette.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (widgetSize != "compact") {
+                    if (!isCompact) {
                         Text(
                             text = timeText,
-                            fontSize = 9.5.sp,
+                            fontSize = 10.sp,
                             color = palette.muted.copy(alpha = 0.85f),
                         )
                     }
                 }
             }
 
-            // 4dp progress bar
+            // 4dp frosted progress bar matching KnittedPlayerWidget.tsx
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(palette.seekbarTrack),
+                    .background(Color.White.copy(alpha = 0.42f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(50)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(frac)
                         .clip(RoundedCornerShape(50))
-                        .background(palette.accent)
+                        .background(Brush.horizontalGradient(listOf(palette.seekbarFillStart, palette.seekbarFillEnd)))
                 )
             }
 
-            // Centered transport controls row
+            // Centered transport controls matching KnittedPlayerWidget.tsx
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp, Alignment.CenterHorizontally),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 TnhacStepButton(
                     style = playButtonStyle,
                     isNext = false,
-                    sizeDp = if (widgetSize == "compact") 30.dp else 34.dp,
+                    sizeDp = if (isCompact) 30.dp else 34.dp,
                     onClick = onPrev,
                 )
                 TnhacPlayButton(
                     style = playButtonStyle,
                     isPlaying = isPlaying,
                     enabled = true,
-                    sizeDp = if (widgetSize == "compact") 38.dp else 44.dp,
+                    sizeDp = if (isCompact) 36.dp else 40.dp,
                     onClick = onTogglePlayPause,
                 )
                 TnhacStepButton(
                     style = playButtonStyle,
                     isNext = true,
-                    sizeDp = if (widgetSize == "compact") 30.dp else 34.dp,
+                    sizeDp = if (isCompact) 30.dp else 34.dp,
                     onClick = onNext,
                 )
             }
         }
     }
 }
+
+@Composable
+fun LyricsWidgetPreview(
+    track: com.tnhac.player.model.Track?,
+    isPlaying: Boolean,
+    prevLine: String,
+    activeLine: String,
+    nextLine: String,
+    widgetGlassOpacity: Float,
+    glass3dEnabled: Boolean = true,
+    playButtonStyle: PlayButtonStyle,
+    defaultCoverUri: String,
+    defaultCoverOpacity: Float,
+    onTogglePlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTnhacPalette.current
+    val glassAlpha = widgetGlassOpacity.coerceIn(0.06f, 0.75f)
+    val shellBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = (glassAlpha * 1.12f + 0.06f).coerceIn(0.14f, 0.90f)),
+            Color.White.copy(alpha = glassAlpha.coerceIn(0.08f, 0.80f)),
+            Color(0xFFE2E8F0).copy(alpha = (glassAlpha * 0.90f + 0.03f).coerceIn(0.10f, 0.82f)),
+        ),
+    )
+    val innerBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (glass3dEnabled) 0.38f else 0.28f),
+            Color.White.copy(alpha = if (glass3dEnabled) 0.12f else 0.18f),
+            Color(0xFFF1F5F9).copy(alpha = if (glass3dEnabled) 0.26f else 0.22f),
+        ),
+    )
+    val shellBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.94f),
+            Color.White.copy(alpha = 0.72f),
+            Color(0xFF94A3B8).copy(alpha = 0.44f),
+            Color(0xFF64748B).copy(alpha = 0.48f),
+        ),
+    )
+
+    Box(
+        modifier = modifier
+            .width(264.dp)
+            .shadow(
+                elevation = if (glass3dEnabled) 10.dp else 3.dp,
+                shape = RoundedCornerShape(24.dp),
+                ambientColor = Color(0x330F172A),
+                spotColor = Color(0x380F172A),
+            )
+            .clip(RoundedCornerShape(24.dp))
+            .background(shellBrush)
+            .border(1.5.dp, shellBorderBrush, RoundedCornerShape(24.dp))
+            .padding(6.dp),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(innerBrush)
+                .border(1.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(7.dp)),
+                ) {
+                    TrackCoverImage(
+                        coverUri = track?.coverUri,
+                        defaultCoverUri = defaultCoverUri.ifBlank { null },
+                        defaultCoverOpacity = defaultCoverOpacity,
+                        contentDescription = track?.title ?: "Lời",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Text(
+                    text = track?.title ?: "Lời bài hát · Kính 3D",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.heading,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TnhacStepButton(style = playButtonStyle, isNext = false, sizeDp = 24.dp, onClick = onPrev)
+                TnhacPlayButton(style = playButtonStyle, isPlaying = isPlaying, enabled = true, sizeDp = 28.dp, onClick = onTogglePlayPause)
+                TnhacStepButton(style = playButtonStyle, isNext = true, sizeDp = 24.dp, onClick = onNext)
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+            ) {
+                Text(
+                    text = prevLine.ifBlank { "Dòng lời trước dịu nhẹ..." },
+                    fontSize = 10.5.sp,
+                    color = palette.muted.copy(alpha = 0.72f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = activeLine.ifBlank { "♪ Dòng lời đang hát nổi bật ♪" },
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = palette.accent,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = nextLine.ifBlank { "Dòng lời tiếp theo sắp đến..." },
+                    fontSize = 10.5.sp,
+                    color = palette.muted.copy(alpha = 0.80f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 

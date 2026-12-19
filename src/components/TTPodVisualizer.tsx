@@ -440,25 +440,36 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
           const radius = Math.min(3, barWidth / 2);
 
           for (let i = 0; i < barCount; i += 1) {
+            const normI = i / barCount;
             const binIdx = Math.min(
               binLimit - 1,
-              Math.floor(Math.pow(i / barCount, 1.15) * binLimit)
+              Math.floor(Math.pow(normI, 1.15) * binLimit)
             );
             const rawVal = activeAnalyser && playing ? freqData[binIdx] / 255 : 0;
-            const idleVal = 0.03 + 0.018 * Math.sin(phaseRef.current * 1.4 + i * 0.25);
-            const target = playing ? Math.max(0.03, rawVal) : idleVal;
+            const ampScale = 0.28 + 0.86 * Math.pow(1 - normI, 0.85);
+            const dynamicExp = 1.0 + 0.42 * (1 - normI);
+            const shapedVal =
+              rawVal > 0
+                ? Math.max(0.03, Math.min(0.98, Math.pow(rawVal, dynamicExp) * ampScale))
+                : 0;
+            const idleVal =
+              (0.03 + 0.018 * Math.sin(phaseRef.current * 1.4 + i * 0.25)) *
+              (0.55 + 0.45 * (1 - normI));
+            const target = playing ? Math.max(0.03, shapedVal) : idleVal;
 
+            const keepBase = 0.68 + 0.14 * normI;
             smoothBarsRef.current[i] =
-              smoothBarsRef.current[i] * 0.68 + target * 0.32;
+              smoothBarsRef.current[i] * keepBase + target * (1 - keepBase);
             const barH = smoothBarsRef.current[i] * maxBarHeight;
 
+            const peakDropPx = 1.35 * (0.42 + 0.68 * (1 - normI));
             if (barH >= peaksRef.current[i]) {
               peaksRef.current[i] = barH;
               peakHoldRef.current[i] = 14;
             } else if (peakHoldRef.current[i] > 0) {
               peakHoldRef.current[i] -= 1;
             } else {
-              peaksRef.current[i] = Math.max(barH, peaksRef.current[i] - 1.35);
+              peaksRef.current[i] = Math.max(barH, peaksRef.current[i] - peakDropPx);
             }
 
             const x = startX + i * (barWidth + gap);
