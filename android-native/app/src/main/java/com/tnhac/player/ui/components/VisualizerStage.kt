@@ -192,8 +192,8 @@ fun VisualizerStage(
                         false
                     }
 
-                    // Original BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and peak drop (1.35dp/frame @60Hz)
-                    val smoothKeep = 0.68f.pow(dtFrames)
+                    // BARS smoothing (0.72 @60Hz for calm raw-PCM parity), hold (14 frames @60Hz) and peak drop (1.35dp/frame @60Hz)
+                    val smoothKeep = 0.72f.pow(dtFrames)
                     val peakDropNorm = (1.35f / maxBarHDp) * dtFrames
                     for (i in 0 until barCountNow) {
                         val normI = i.toFloat() / barCountNow.toFloat()
@@ -205,19 +205,11 @@ fun VisualizerStage(
                                 val frac = mappedPos - idx0
                                 (liveBands[idx0] * (1f - frac) + liveBands[idx1] * frac).coerceIn(0f, 1f)
                             } else {
-                                // Organic multi-band musical spectrum fallback before first PCM frame
-                                val beatPhase = animClock * 2.15f
-                                val kick = max(0f, sin(beatPhase)).pow(5f)
-                                val snare = max(0f, sin(beatPhase * 0.5f + 1.57f)).pow(7f)
-                                val hashA = sin(i * 12.9898f + 78.233f) * 43758.5453f
-                                val seed = hashA - floor(hashA)
-                                val fastJitter = 0.5f + 0.5f * sin(animClock * (2.6f + seed * 3.8f) + i * 1.37f)
-                                val slowSwell = 0.55f + 0.45f * cos(animClock * (0.65f + seed * 0.55f) + normI * 4.2f)
-                                val bassBand = exp(-normI * normI * 18f) * (0.28f + 0.68f * kick)
-                                val midBand = exp(-((normI - 0.40f) * (normI - 0.40f)) * 12f) * (0.18f + 0.52f * snare + 0.25f * fastJitter * slowSwell)
-                                val highBand = exp(-((normI - 0.78f) * (normI - 0.78f)) * 10f) * (0.08f + 0.46f * fastJitter * (0.4f + 0.6f * snare))
-                                val baseFloor = (1f - normI * 0.45f) * (0.10f + 0.28f * fastJitter * slowSwell)
-                                (baseFloor + bassBand + midBand + highBand).coerceIn(0.03f, 0.96f)
+                                // Calm, gentle breathing wave while waiting for the first PCM frame or seeking
+                                val waveA = 0.5f + 0.5f * sin(animClock * 0.52f + normI * 5.2f)
+                                val waveB = 0.5f + 0.5f * cos(animClock * 0.34f - normI * 3.1f)
+                                val arch = 1f - abs(normI - 0.38f) * 0.85f
+                                (0.08f + arch.coerceIn(0.2f, 1f) * (0.14f * waveA + 0.12f * waveB)).coerceIn(0.05f, 0.42f)
                             }
                         } else {
                             0f

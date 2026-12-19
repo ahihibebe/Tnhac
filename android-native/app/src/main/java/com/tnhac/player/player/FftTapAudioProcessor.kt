@@ -35,11 +35,13 @@ class FftTapAudioProcessor(
         const val HALF_FFT = FFT_SIZE / 2
         const val BAND_COUNT = 48
         const val HOP_SIZE = 256
-        const val SMOOTHING_TIME_CONSTANT = 0.76f // matches src/App.tsx analyser.smoothingTimeConstant
+        // Slightly calmer than Web Audio's 0.76 because ExoPlayer taps raw uncompressed PCM
+        // without Chrome's pre-analyser DynamicsCompressor and render buffering latency.
+        const val SMOOTHING_TIME_CONSTANT = 0.82f
         const val MIN_DECIBELS = -100f
         const val MAX_DECIBELS = -30f
         const val DB_RANGE = MAX_DECIBELS - MIN_DECIBELS
-        const val LIVE_TIMEOUT_NS = 500_000_000L // 0.5s without PCM drops back gracefully
+        const val LIVE_TIMEOUT_NS = 3_000_000_000L // 3.0s tolerates AudioTrack / Bluetooth buffering gaps
     }
 
     // Exact Web Audio AnalyserNode Blackman window (alpha = 0.16)
@@ -71,7 +73,7 @@ class FftTapAudioProcessor(
 
     // Lock-protected handoff between ExoPlayer audio thread and 60fps UI render loop
     private val specLock = Any()
-    private val latestMag = FloatArray(HALF_FFT)
+    private val lastBurstMag = FloatArray(HALF_FFT)
     private val frameAccumMag = FloatArray(HALF_FFT)
     private val smoothedMag = FloatArray(HALF_FFT)
     private var frameHopCount = 0
@@ -81,7 +83,7 @@ class FftTapAudioProcessor(
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         resetRing()
         decimationStride = if (inputAudioFormat.sampleRate > 0) {
-            (inputAudioFormat.sampleRate / 48_000).coerceIn(1, 8)
+            ((inputAudioFormat.sampleRate + 24_000) / 48_000).coerceIn(1, 8)
         } else {
             1
         }
@@ -102,6 +104,11 @@ class FftTapAudioProcessor(
         if (shouldCapture()) {
             runCatching {
                 tapPcmSamples(inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN), remaining)
+                synchronized(specLock) {
+                    if (hasLiveData) {
+                        lastPcmNs = System.nanoTime()
+                    }
+                }
             }
         }
 
@@ -123,7 +130,7 @@ class FftTapAudioProcessor(
         decimationCount = 0
         decimationAccum = 0f
         synchronized(specLock) {
-            latestMag.fill(0f)
+            lastBurstMag.fill(0f)
             frameAccumMag.fill(0f)
             smoothedMag.fill(0f)
             frameHopCount = 0
@@ -263,15 +270,13 @@ class FftTapAudioProcessor(
         synchronized(specLock) {
             for (bin in 0 until HALF_FFT) {
                 val rawMag = hypot(fftReal[bin], fftImag[bin]) * normScale
-                latestMag[bin] = rawMag
-                // Average hops inside the same display frame so micro-transients never drown out the beat
+                // Average all hops inside the same display frame so micro-transients never spike bars
                 frameAccumMag[bin] += rawMag
             }
             frameHopCount += 1
             hasLiveData = true
             lastPcmNs = nowNs
         }
-        onSpectrum(FloatArray(0))
     }
 
     /**
@@ -298,13 +303,18 @@ class FftTapAudioProcessor(
             }
 
             val hops = frameHopCount
-            val invHops = if (hops > 0) 1f / hops.toFloat() else 1f
-            for (bin in 0 until HALF_FFT) {
-                val targetMag = if (hops > 0) frameAccumMag[bin] * invHops else latestMag[bin]
-                smoothedMag[bin] = k * smoothedMag[bin] + invK * targetMag
-                frameAccumMag[bin] = 0f
+            if (hops > 0) {
+                val invHops = 1f / hops.toFloat()
+                for (bin in 0 until HALF_FFT) {
+                    val avgMag = frameAccumMag[bin] * invHops
+                    lastBurstMag[bin] = avgMag
+                    frameAccumMag[bin] = 0f
+                }
+                frameHopCount = 0
             }
-            frameHopCount = 0
+            for (bin in 0 until HALF_FFT) {
+                smoothedMag[bin] = k * smoothedMag[bin] + invK * lastBurstMag[bin]
+            }
 
             // Exact TTPodVisualizer.tsx mapping: binLimit = floor(length * 0.72), pow(i/count, 1.15)
             for (i in 0 until count) {
