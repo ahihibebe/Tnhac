@@ -192,8 +192,8 @@ fun VisualizerStage(
                         false
                     }
 
-                    // BARS smoothing (0.72 @60Hz for calm raw-PCM parity), hold (14 frames @60Hz) and peak drop (1.35dp/frame @60Hz)
-                    val smoothKeep = 0.72f.pow(dtFrames)
+                    // Exact TTPodVisualizer.tsx BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and peak drop (1.35dp/frame @60Hz)
+                    val smoothKeep = 0.68f.pow(dtFrames)
                     val peakDropNorm = (1.35f / maxBarHDp) * dtFrames
                     for (i in 0 until barCountNow) {
                         val normI = i.toFloat() / barCountNow.toFloat()

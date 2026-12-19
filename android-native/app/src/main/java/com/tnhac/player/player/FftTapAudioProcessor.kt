@@ -7,7 +7,9 @@ import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.log10
@@ -16,12 +18,15 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Zero-permission, bit-perfect passthrough Media3 AudioProcessor that taps ExoPlayer's
- * decoded PCM frames directly to compute a real 512-point Blackman-windowed FFT spectrum
- * matching Web Audio's AnalyserNode (48 power-curved log-dB bands).
+ * Zero-permission, bit-perfect passthrough Media3 AudioProcessor replicating the web preview's
+ * exact Web Audio API pipeline on a non-destructive PCM tap:
+ *   PCM tap -> Analysis-only DynamicsCompressor (-1.5dB, knee 6, ratio 4, 3ms/80ms)
+ *           -> 512-pt Blackman-windowed FFT (alpha=0.16)
+ *           -> Real-time playback-paced spectrum FIFO (prevents ExoPlayer decode-burst jumping)
+ *           -> AnalyserNode smoothingTimeConstant (0.76 @60Hz) & dB scale (-100..-30 dB)
+ *           -> Exact TTPodVisualizer.tsx band mapping (binLimit 0.72, pow 1.15)
  *
- * Requires NO RECORD_AUDIO / microphone permission and works on every Android device
- * including Bluetooth, USB DAC, speaker, and wired headphones.
+ * Audio output bytes are copied untouched (bit-perfect). Zero RECORD_AUDIO permission required.
  */
 @UnstableApi
 class FftTapAudioProcessor(
@@ -35,13 +40,23 @@ class FftTapAudioProcessor(
         const val HALF_FFT = FFT_SIZE / 2
         const val BAND_COUNT = 48
         const val HOP_SIZE = 256
-        // Slightly calmer than Web Audio's 0.76 because ExoPlayer taps raw uncompressed PCM
-        // without Chrome's pre-analyser DynamicsCompressor and render buffering latency.
-        const val SMOOTHING_TIME_CONSTANT = 0.82f
+        const val SMOOTHING_TIME_CONSTANT = 0.76f // exact match to src/App.tsx analyser.smoothingTimeConstant
         const val MIN_DECIBELS = -100f
         const val MAX_DECIBELS = -30f
         const val DB_RANGE = MAX_DECIBELS - MIN_DECIBELS
-        const val LIVE_TIMEOUT_NS = 3_000_000_000L // 3.0s tolerates AudioTrack / Bluetooth buffering gaps
+        const val LIVE_TIMEOUT_NS = 3_000_000_000L // tolerates AudioTrack / Bluetooth buffering gaps
+
+        // Real-time paced hop queue (~370ms at 44.1/48kHz) so decode bursts play back smoothly
+        const val MAG_RING_CAPACITY = 64
+        const val MAG_RING_HIGH_WATER = 44
+
+        // Web Audio DynamicsCompressor constants matching src/App.tsx (threshold=-1.5, knee=6, ratio=4)
+        const val COMP_THRESHOLD_DB = -1.5f
+        const val COMP_HALF_KNEE_DB = 3.0f
+        const val COMP_SLOPE = 0.75f // 1 - 1/ratio for ratio = 4
+        const val COMP_ATTACK_SEC = 0.003f
+        const val COMP_RELEASE_SEC = 0.080f
+        const val DB_TO_LN = 0.11512925f // ln(10) / 20
     }
 
     // Exact Web Audio AnalyserNode Blackman window (alpha = 0.16)
@@ -62,31 +77,55 @@ class FftTapAudioProcessor(
     private val fftReal = FloatArray(FFT_SIZE)
     private val fftImag = FloatArray(FFT_SIZE)
 
-    // Decimation stride so 96kHz/192kHz Hi-Res FLAC keeps exact ~44.1/48kHz FFT bin spacing
+    // Decimation stride so 88.2/96/192kHz Hi-Res keeps ~44.1/48kHz FFT bin spacing
     private var decimationStride = 1
     private var decimationCount = 0
     private var decimationAccum = 0f
+    @Volatile
+    private var effectiveSampleRate = 44_100f
+
+    // Analysis-only compressor envelope (never modifies audio output buffer)
+    private var compEnv = 0f
+    private var compAttackCoef = 0f
+    private var compReleaseCoef = 0f
 
     private var ringWritePos = 0
     private var samplesFilled = 0
     private var samplesSinceLastFft = 0
 
-    // Lock-protected handoff between ExoPlayer audio thread and 60fps UI render loop
+    // Lock-protected spectrum FIFO between ExoPlayer audio thread and 60/120Hz Compose UI loop
     private val specLock = Any()
-    private val lastBurstMag = FloatArray(HALF_FFT)
-    private val frameAccumMag = FloatArray(HALF_FFT)
+    private val magRing = Array(MAG_RING_CAPACITY) { FloatArray(HALF_FFT) }
+    private var magWriteIdx = 0
+    private var magReadIdx = 0
+    private var magCount = 0
+    private var readFrac = 0f
+    private val currentTargetMag = FloatArray(HALF_FFT)
     private val smoothedMag = FloatArray(HALF_FFT)
-    private var frameHopCount = 0
     private var hasLiveData = false
     private var lastPcmNs = 0L
 
+    init {
+        updateCompressorCoefficients(44_100f)
+    }
+
+    private fun updateCompressorCoefficients(sr: Float) {
+        val safeSr = sr.coerceAtLeast(8_000f)
+        compAttackCoef = exp(-1f / (COMP_ATTACK_SEC * safeSr))
+        compReleaseCoef = exp(-1f / (COMP_RELEASE_SEC * safeSr))
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        resetRing()
-        decimationStride = if (inputAudioFormat.sampleRate > 0) {
-            ((inputAudioFormat.sampleRate + 24_000) / 48_000).coerceIn(1, 8)
+        resetRing(clearSmoothed = true)
+        val sr = inputAudioFormat.sampleRate
+        decimationStride = if (sr > 0) {
+            ((sr + 24_000) / 48_000).coerceIn(1, 8)
         } else {
             1
         }
+        effectiveSampleRate = if (sr > 0) sr.toFloat() / decimationStride.toFloat() else 44_100f
+        updateCompressorCoefficients(effectiveSampleRate)
+
         return when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT,
             C.ENCODING_PCM_FLOAT,
@@ -117,23 +156,33 @@ class FftTapAudioProcessor(
         outputBuffer.flip()
     }
 
+    override fun onFlush() {
+        // Clear queued future hops on seek / track jump while allowing displayed bars to decay smoothly
+        resetRing(clearSmoothed = false)
+    }
+
     override fun onReset() {
-        resetRing()
+        resetRing(clearSmoothed = true)
         onClear()
     }
 
-    private fun resetRing() {
+    private fun resetRing(clearSmoothed: Boolean) {
         sampleRing.fill(0f)
         ringWritePos = 0
         samplesFilled = 0
         samplesSinceLastFft = 0
         decimationCount = 0
         decimationAccum = 0f
+        compEnv = 0f
         synchronized(specLock) {
-            lastBurstMag.fill(0f)
-            frameAccumMag.fill(0f)
-            smoothedMag.fill(0f)
-            frameHopCount = 0
+            magWriteIdx = 0
+            magReadIdx = 0
+            magCount = 0
+            readFrac = 0f
+            currentTargetMag.fill(0f)
+            if (clearSmoothed) {
+                smoothedMag.fill(0f)
+            }
             hasLiveData = false
             lastPcmNs = 0L
         }
@@ -187,7 +236,7 @@ class FftTapAudioProcessor(
                         val o = base + ch * 3
                         val b0 = buf.get(o).toInt() and 0xFF
                         val b1 = buf.get(o + 1).toInt() and 0xFF
-                        val b2 = buf.get(o + 2).toInt() // sign-extended top byte
+                        val b2 = buf.get(o + 2).toInt()
                         val sample24 = (b2 shl 16) or (b1 shl 8) or b0
                         sum += sample24.toFloat() / 8388608f
                     }
@@ -207,8 +256,26 @@ class FftTapAudioProcessor(
         }
     }
 
+    private fun applyAnalysisCompressor(x: Float): Float {
+        val absX = abs(x)
+        val coef = if (absX > compEnv) compAttackCoef else compReleaseCoef
+        compEnv = coef * compEnv + (1f - coef) * absX
+        if (compEnv <= 1e-5f) return x
+        val db = 20f * log10(compEnv)
+        val over = db - COMP_THRESHOLD_DB
+        val gainDb = when {
+            over <= -COMP_HALF_KNEE_DB -> 0f
+            over >= COMP_HALF_KNEE_DB -> -over * COMP_SLOPE
+            else -> {
+                val t = over + COMP_HALF_KNEE_DB
+                -(COMP_SLOPE * t * t) / (4f * COMP_HALF_KNEE_DB)
+            }
+        }
+        return x * exp(gainDb * DB_TO_LN)
+    }
+
     private fun pushSample(rawSample: Float) {
-        val sample = if (decimationStride <= 1) {
+        val decimated = if (decimationStride <= 1) {
             rawSample
         } else {
             decimationAccum += rawSample
@@ -220,18 +287,20 @@ class FftTapAudioProcessor(
             avg
         }
 
+        // Apply Web Audio-equivalent DynamicsCompressor strictly to the analysis copy
+        val sample = applyAnalysisCompressor(decimated)
+
         sampleRing[ringWritePos] = sample
         ringWritePos = (ringWritePos + 1) and (FFT_SIZE - 1)
         if (samplesFilled < FFT_SIZE) samplesFilled += 1
         samplesSinceLastFft += 1
         if (samplesFilled >= FFT_SIZE && samplesSinceLastFft >= HOP_SIZE) {
             samplesSinceLastFft = 0
-            computeAndStoreSpectrum()
+            computeAndQueueSpectrum()
         }
     }
 
-    private fun computeAndStoreSpectrum() {
-        // Copy chronologically from ring buffer into bit-reversed slots with Blackman window
+    private fun computeAndQueueSpectrum() {
         for (i in 0 until FFT_SIZE) {
             val srcIdx = (ringWritePos + i) and (FFT_SIZE - 1)
             val dstIdx = bitReverse[i]
@@ -268,12 +337,17 @@ class FftTapAudioProcessor(
         val normScale = 1f / FFT_SIZE.toFloat()
         val nowNs = System.nanoTime()
         synchronized(specLock) {
+            val slot = magRing[magWriteIdx]
             for (bin in 0 until HALF_FFT) {
-                val rawMag = hypot(fftReal[bin], fftImag[bin]) * normScale
-                // Average all hops inside the same display frame so micro-transients never spike bars
-                frameAccumMag[bin] += rawMag
+                slot[bin] = hypot(fftReal[bin], fftImag[bin]) * normScale
             }
-            frameHopCount += 1
+            magWriteIdx = (magWriteIdx + 1) % MAG_RING_CAPACITY
+            if (magCount < MAG_RING_CAPACITY) {
+                magCount += 1
+            } else {
+                // Drop oldest hop if producer outruns display loop
+                magReadIdx = (magReadIdx + 1) % MAG_RING_CAPACITY
+            }
             hasLiveData = true
             lastPcmNs = nowNs
         }
@@ -281,8 +355,8 @@ class FftTapAudioProcessor(
 
     /**
      * Called once per display frame (60Hz/120Hz) directly from Compose's withFrameNanos loop.
-     * Applies Web Audio AnalyserNode's smoothingTimeConstant (0.80 @60Hz) and pure averaged
-     * octave band mapping matching TTPodVisualizer.tsx 1:1.
+     * Drains the FFT hop FIFO at exact real-time playback rate and applies Web Audio AnalyserNode's
+     * exact smoothingTimeConstant (0.76 @60Hz), dB scale (-100..-30 dB), and TTPodVisualizer band map.
      */
     fun sampleSpectrumFrame(dtSec: Float, outBands: FloatArray): Boolean {
         val count = outBands.size.coerceAtMost(BAND_COUNT)
@@ -293,27 +367,43 @@ class FftTapAudioProcessor(
         val invK = 1f - k
 
         val binLimit = max(1, floor(HALF_FFT * 0.72f).toInt()).coerceAtMost(HALF_FFT)
+        val hopsPerSec = (effectiveSampleRate / HOP_SIZE.toFloat()).coerceAtLeast(30f)
+
         synchronized(specLock) {
             if (!hasLiveData || nowNs - lastPcmNs > LIVE_TIMEOUT_NS) {
-                // Smoothly decay smoothedMag toward zero while inactive
                 for (bin in 0 until HALF_FFT) {
                     smoothedMag[bin] *= k
                 }
                 return false
             }
 
-            val hops = frameHopCount
-            if (hops > 0) {
-                val invHops = 1f / hops.toFloat()
-                for (bin in 0 until HALF_FFT) {
-                    val avgMag = frameAccumMag[bin] * invHops
-                    lastBurstMag[bin] = avgMag
-                    frameAccumMag[bin] = 0f
+            // Pace hop consumption to real audio time; nudge gently only if FIFO nears capacity
+            if (magCount > 0) {
+                val paceBoost = if (magCount > MAG_RING_HIGH_WATER) 1.15f else 1.0f
+                readFrac += dtSec * hopsPerSec * paceBoost
+                val steps = floor(readFrac).toInt()
+                if (steps > 0) {
+                    readFrac -= steps.toFloat()
+                    val toConsume = steps.coerceAtMost(magCount)
+                    var lastSlot: FloatArray? = null
+                    repeat(toConsume) {
+                        lastSlot = magRing[magReadIdx]
+                        magReadIdx = (magReadIdx + 1) % MAG_RING_CAPACITY
+                        magCount -= 1
+                    }
+                    lastSlot?.let { src ->
+                        System.arraycopy(src, 0, currentTargetMag, 0, HALF_FFT)
+                    }
+                } else if (currentTargetMag[0] == 0f && magCount > 0) {
+                    System.arraycopy(magRing[magReadIdx], 0, currentTargetMag, 0, HALF_FFT)
                 }
-                frameHopCount = 0
+            } else {
+                // Keep fractional clock bounded during short inter-burst pauses
+                readFrac = readFrac.coerceAtMost(0.99f)
             }
+
             for (bin in 0 until HALF_FFT) {
-                smoothedMag[bin] = k * smoothedMag[bin] + invK * lastBurstMag[bin]
+                smoothedMag[bin] = k * smoothedMag[bin] + invK * currentTargetMag[bin]
             }
 
             // Exact TTPodVisualizer.tsx mapping: binLimit = floor(length * 0.72), pow(i/count, 1.15)
