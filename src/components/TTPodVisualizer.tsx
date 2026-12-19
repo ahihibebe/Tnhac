@@ -213,9 +213,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const peaksRef = useRef<number[]>(new Array(56).fill(0));
   const peakHoldRef = useRef<number[]>(new Array(56).fill(0));
-  const peakVelRef = useRef<number[]>(new Array(56).fill(0));
   const smoothBarsRef = useRef<number[]>(new Array(56).fill(0));
-  const barAutoPeakRef = useRef<number>(0.72);
   const phaseRef = useRef<number>(0);
   const bassAvgRef = useRef<number>(0.12);
   const midAvgRef = useRef<number>(0.1);
@@ -438,78 +436,30 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
           ctx.lineTo(startX + barWidth * barCount + totalGap, baselineY + 1);
           ctx.stroke();
 
-          const binLimit = Math.max(4, Math.floor(freqData.length * 0.78));
-          const usableBins = Math.max(2, binLimit - 2);
+          const binLimit = Math.max(1, Math.floor(freqData.length * 0.72));
           const radius = Math.min(3, barWidth / 2);
-          const dtFrames = dt * 60;
-          // Classic TTPod asymmetric ballistics: crisp fast attack, silky weighty decay
-          const attackAlpha = 1 - Math.pow(1 - 0.62, dtFrames);
-          const decayAlpha = 1 - Math.pow(1 - 0.145, dtFrames);
-          const autoDecay = Math.pow(0.996, dtFrames);
-
-          // Sample log-spaced musical octave slices & track rolling frame peak for auto-gain
-          const rawLevels = new Float32Array(barCount);
-          let frameMax = 0;
-          if (activeAnalyser && playing) {
-            for (let i = 0; i < barCount; i += 1) {
-              const t0 = i / barCount;
-              const t1 = (i + 1) / barCount;
-              const b0 = Math.min(binLimit - 1, 1 + Math.floor(Math.pow(t0, 1.55) * usableBins));
-              const b1 = Math.min(
-                binLimit,
-                Math.max(b0 + 1, 1 + Math.floor(Math.pow(t1, 1.55) * usableBins))
-              );
-              let sliceSum = 0;
-              let sliceMax = 0;
-              for (let b = b0; b < b1; b += 1) {
-                const v = freqData[b] / 255;
-                sliceSum += v;
-                if (v > sliceMax) sliceMax = v;
-              }
-              const sliceAvg = sliceSum / Math.max(1, b1 - b0);
-              const raw = sliceMax * 0.65 + sliceAvg * 0.35;
-              const tNorm = barCount > 1 ? i / (barCount - 1) : 0;
-              // Treble tilt keeps mids/highs lively alongside bass kicks
-              const tilt = 0.88 + 0.42 * tNorm;
-              // Slight contrast gamma opens crisp valleys between bouncing TTPod bars
-              const shaped = Math.pow(Math.max(0, Math.min(1, raw)), 1.32) * tilt;
-              rawLevels[i] = shaped;
-              if (shaped > frameMax) frameMax = shaped;
-            }
-            barAutoPeakRef.current = Math.max(
-              0.58,
-              Math.min(1.25, Math.max(barAutoPeakRef.current * autoDecay, frameMax * 0.94))
-            );
-          } else {
-            barAutoPeakRef.current = Math.max(0.72, barAutoPeakRef.current * autoDecay);
-          }
-          const gain = playing ? 0.92 / barAutoPeakRef.current : 1;
 
           for (let i = 0; i < barCount; i += 1) {
+            const binIdx = Math.min(
+              binLimit - 1,
+              Math.floor(Math.pow(i / barCount, 1.15) * binLimit)
+            );
+            const rawVal = activeAnalyser && playing ? freqData[binIdx] / 255 : 0;
             const idleVal = 0.03 + 0.018 * Math.sin(phaseRef.current * 1.4 + i * 0.25);
-            const target = playing
-              ? Math.max(0.03, Math.min(1, rawLevels[i] * gain))
-              : idleVal;
+            const target = playing ? Math.max(0.03, rawVal) : idleVal;
 
-            const prevNorm = smoothBarsRef.current[i];
-            const alpha = target > prevNorm ? attackAlpha : decayAlpha;
-            const nextNorm = prevNorm + (target - prevNorm) * alpha;
-            smoothBarsRef.current[i] = nextNorm;
-            const barH = nextNorm * maxBarHeight;
+            smoothBarsRef.current[i] =
+              smoothBarsRef.current[i] * 0.68 + target * 0.32;
+            const barH = smoothBarsRef.current[i] * maxBarHeight;
 
-            // Classic TTPod floating peak cap: brief hover then gravity-accelerated drop
-            let peakNorm = peaksRef.current[i];
-            if (nextNorm >= peakNorm) {
-              peakNorm = nextNorm;
-              peakHoldRef.current[i] = 0.16;
-              peakVelRef.current[i] = 0;
+            if (barH >= peaksRef.current[i]) {
+              peaksRef.current[i] = barH;
+              peakHoldRef.current[i] = 14;
             } else if (peakHoldRef.current[i] > 0) {
-              peakHoldRef.current[i] = Math.max(0, peakHoldRef.current[i] - dt);
+              peakHoldRef.current[i] -= 1;
             } else {
-              peakVelRef.current[i] += 2.6 * dt;
-              peakNorm = Math.max(nextNorm, peakNorm - peakVelRef.current[i] * dt);
+              peaksRef.current[i] = Math.max(barH, peaksRef.current[i] - 1.35);
             }
-            peaksRef.current[i] = peakNorm;
 
             const x = startX + i * (barWidth + gap);
             const y = baselineY - barH;
@@ -520,7 +470,7 @@ const SpectrumCanvasStage = memo(function SpectrumCanvasStage({
             ctx.fillStyle = cachedReflectionFill;
             ctx.fillRect(x, baselineY + 3, barWidth, Math.min(12, barH * 0.16));
 
-            const peakY = baselineY - peakNorm * maxBarHeight - 4;
+            const peakY = baselineY - peaksRef.current[i] - 4;
             ctx.fillStyle = cachedPeakFill;
             drawRoundedBar(ctx, x, Math.max(4, peakY), barWidth, 2.5, 1.25);
           }

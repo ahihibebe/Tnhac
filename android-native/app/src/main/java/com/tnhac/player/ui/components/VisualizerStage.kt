@@ -163,13 +163,11 @@ fun VisualizerStage(
     val smoothBars = remember { FloatArray(48) }
     val peakNormBars = remember { FloatArray(48) }
     val peakHoldSec = remember { FloatArray(48) }
-    val peakVelBars = remember { FloatArray(48) }
-    val rawLevels = remember { FloatArray(48) }
     val liveBands = remember { FloatArray(48) }
     val barPath = remember { Path() }
     val wavePulses = remember { mutableStateListOf<LaserWavePulse>() }
     val latestBarCount = remember { mutableIntStateOf(28) }
-    var barAutoPeak by remember { mutableFloatStateOf(0.72f) }
+    val latestMaxBarHeightDp = remember { mutableFloatStateOf(110f) }
 
     // Keep rock-steady frame-rate-independent motion across BARS, WAVE & DISC
     LaunchedEffect(isPlaying, mode) {
@@ -185,31 +183,27 @@ fun VisualizerStage(
                         discCoverAngle = (discCoverAngle + dt * 20f) % 360f
                     }
 
-                    // Sample exact Web Audio-equivalent FFT (smoothingTimeConstant=0.58 @60Hz) directly once per frame
+                    // Sample exact Web Audio-equivalent FFT (smoothingTimeConstant=0.76 @60Hz) directly once per frame
                     val barCountNow = latestBarCount.intValue.coerceIn(24, 48)
+                    val maxBarHDp = latestMaxBarHeightDp.floatValue.coerceAtLeast(36f)
                     val hasLiveFft = if (isPlaying) {
                         AudioFxEngine.sampleLiveSpectrum(dt, liveBands)
                     } else {
                         false
                     }
 
-                    // Classic TTPod asymmetric ballistics: snappy fast attack, silky weighty decay
-                    val attackAlpha = 1f - (1f - 0.62f).pow(dtFrames)
-                    val decayAlpha = 1f - (1f - 0.145f).pow(dtFrames)
-                    val autoDecay = 0.996f.pow(dtFrames)
-
-                    var frameMax = 0f
-                    if (isPlaying) {
-                        for (i in 0 until barCountNow) {
-                            val normI = if (barCountNow > 1) i.toFloat() / (barCountNow - 1).toFloat() else 0f
-                            val shaped = if (hasLiveFft) {
-                                val mappedPos = normI * (liveBands.size - 1)
+                    // Original BARS smoothing (0.68 @60Hz), hold (14 frames @60Hz) and peak drop (1.35dp/frame @60Hz)
+                    val smoothKeep = 0.68f.pow(dtFrames)
+                    val peakDropNorm = (1.35f / maxBarHDp) * dtFrames
+                    for (i in 0 until barCountNow) {
+                        val normI = i.toFloat() / barCountNow.toFloat()
+                        val rawVal = if (isPlaying) {
+                            if (hasLiveFft) {
+                                val mappedPos = normI.coerceIn(0f, 1f) * (liveBands.size - 1)
                                 val idx0 = floor(mappedPos).toInt().coerceIn(0, liveBands.lastIndex)
                                 val idx1 = min(liveBands.lastIndex, idx0 + 1)
                                 val frac = mappedPos - idx0
-                                val raw = (liveBands[idx0] * (1f - frac) + liveBands[idx1] * frac).coerceIn(0f, 1f)
-                                val tilt = 0.88f + 0.42f * normI
-                                raw.pow(1.32f) * tilt
+                                (liveBands[idx0] * (1f - frac) + liveBands[idx1] * frac).coerceIn(0f, 1f)
                             } else {
                                 // Organic multi-band musical spectrum fallback before first PCM frame
                                 val beatPhase = animClock * 2.15f
@@ -217,46 +211,30 @@ fun VisualizerStage(
                                 val snare = max(0f, sin(beatPhase * 0.5f + 1.57f)).pow(7f)
                                 val hashA = sin(i * 12.9898f + 78.233f) * 43758.5453f
                                 val seed = hashA - floor(hashA)
-                                val fastJitter = 0.5f + 0.5f * sin(animClock * (2.8f + seed * 4.1f) + i * 1.43f)
-                                val slowSwell = 0.55f + 0.45f * cos(animClock * (0.70f + seed * 0.60f) + normI * 4.2f)
-                                val bassBand = exp(-normI * normI * 18f) * (0.28f + 0.70f * kick)
-                                val midBand = exp(-((normI - 0.40f) * (normI - 0.40f)) * 12f) * (0.16f + 0.54f * snare + 0.28f * fastJitter * slowSwell)
-                                val highBand = exp(-((normI - 0.78f) * (normI - 0.78f)) * 10f) * (0.08f + 0.48f * fastJitter * (0.4f + 0.6f * snare))
-                                val baseFloor = (1f - normI * 0.42f) * (0.08f + 0.26f * fastJitter * slowSwell)
+                                val fastJitter = 0.5f + 0.5f * sin(animClock * (2.6f + seed * 3.8f) + i * 1.37f)
+                                val slowSwell = 0.55f + 0.45f * cos(animClock * (0.65f + seed * 0.55f) + normI * 4.2f)
+                                val bassBand = exp(-normI * normI * 18f) * (0.28f + 0.68f * kick)
+                                val midBand = exp(-((normI - 0.40f) * (normI - 0.40f)) * 12f) * (0.18f + 0.52f * snare + 0.25f * fastJitter * slowSwell)
+                                val highBand = exp(-((normI - 0.78f) * (normI - 0.78f)) * 10f) * (0.08f + 0.46f * fastJitter * (0.4f + 0.6f * snare))
+                                val baseFloor = (1f - normI * 0.45f) * (0.10f + 0.28f * fastJitter * slowSwell)
                                 (baseFloor + bassBand + midBand + highBand).coerceIn(0.03f, 0.96f)
                             }
-                            rawLevels[i] = shaped
-                            if (shaped > frameMax) frameMax = shaped
-                        }
-                        if (hasLiveFft) {
-                            barAutoPeak = max(0.58f, min(1.25f, max(barAutoPeak * autoDecay, frameMax * 0.94f)))
                         } else {
-                            barAutoPeak = max(0.72f, barAutoPeak * autoDecay)
+                            0f
                         }
-                    } else {
-                        barAutoPeak = max(0.72f, barAutoPeak * autoDecay)
-                    }
-                    val gain = if (isPlaying && hasLiveFft) 0.92f / barAutoPeak else 1f
-
-                    for (i in 0 until barCountNow) {
                         val idleVal = 0.03f + 0.018f * sin(animClock * 1.4f + i * 0.25f)
-                        val target = if (isPlaying) (rawLevels[i] * gain).coerceIn(0.03f, 1f) else idleVal
+                        val target = if (isPlaying) max(0.03f, rawVal) else idleVal
 
-                        val prevNorm = smoothBars[i]
-                        val alpha = if (target > prevNorm) attackAlpha else decayAlpha
-                        val nextBar = prevNorm + (target - prevNorm) * alpha
+                        val nextBar = smoothBars[i] * smoothKeep + target * (1f - smoothKeep)
                         smoothBars[i] = nextBar
 
-                        // Classic TTPod floating peak cap: brief hover then gravity-accelerated drop
                         if (nextBar >= peakNormBars[i]) {
                             peakNormBars[i] = nextBar
-                            peakHoldSec[i] = 0.16f
-                            peakVelBars[i] = 0f
+                            peakHoldSec[i] = 14f / 60f
                         } else if (peakHoldSec[i] > 0f) {
                             peakHoldSec[i] = max(0f, peakHoldSec[i] - dt)
                         } else {
-                            peakVelBars[i] += 2.6f * dt
-                            peakNormBars[i] = max(nextBar, peakNormBars[i] - peakVelBars[i] * dt)
+                            peakNormBars[i] = max(nextBar, peakNormBars[i] - peakDropNorm)
                         }
                     }
 
@@ -480,6 +458,10 @@ fun VisualizerStage(
                     val startX = (width - (barWidth * barCount + totalGap)) / 2f
                     val baselineY = height - 14.dp.toPx()
                     val maxBarHeight = max(36.dp.toPx(), floor(height * 0.48f))
+                    val maxBarHDp = maxBarHeight / density
+                    if (abs(latestMaxBarHeightDp.floatValue - maxBarHDp) > 0.5f) {
+                        latestMaxBarHeightDp.floatValue = maxBarHDp
+                    }
 
                     // Baseline stroke
                     drawLine(
