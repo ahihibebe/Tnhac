@@ -7,7 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,20 +51,58 @@ import com.tnhac.player.model.Track
 import com.tnhac.player.model.VisualizerMode
 import com.tnhac.player.player.VisualizerFrame
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.tanh
 
 private data class LaserWavePulse(
-    val xNorm: Float,
-    val vxNorm: Float,
-    val amp: Float,
-    val sigma: Float,
     val channel: Int, // 0 = silver-white, 1 = accent color
+    val cx: Float,
+    val vx: Float,
+    val sigma: Float,
+    val amp: Float,
+    val age: Float,
+    val life: Float,
 )
+
+private fun mixWithWhite(c: Color, factor: Float): Color {
+    val f = factor.coerceIn(0f, 1f)
+    return Color(
+        red = c.red + (1f - c.red) * f,
+        green = c.green + (1f - c.green) * f,
+        blue = c.blue + (1f - c.blue) * f,
+        alpha = c.alpha,
+    )
+}
+
+private fun darkenColor(c: Color, factor: Float): Color {
+    val f = factor.coerceIn(0f, 1f)
+    return Color(
+        red = c.red * f,
+        green = c.green * f,
+        blue = c.blue * f,
+        alpha = c.alpha,
+    )
+}
+
+private fun shiftHueColor(c: Color, deg: Float): Color {
+    val hsv = FloatArray(3)
+    val argb = android.graphics.Color.argb(
+        (c.alpha * 255f).toInt().coerceIn(0, 255),
+        (c.red * 255f).toInt().coerceIn(0, 255),
+        (c.green * 255f).toInt().coerceIn(0, 255),
+        (c.blue * 255f).toInt().coerceIn(0, 255),
+    )
+    android.graphics.Color.colorToHSV(argb, hsv)
+    hsv[0] = ((hsv[0] + deg) % 360f + 360f) % 360f
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
 
 @Composable
 fun VisualizerStage(
@@ -95,107 +135,163 @@ fun VisualizerStage(
     modifier: Modifier = Modifier,
 ) {
     val accentColor = Color(barColorHex)
-    val clampedBarAlpha = barOpacity.coerceIn(0.10f, 1.0f)
+    val lightColor = remember(accentColor) { mixWithWhite(accentColor, 0.45f) }
+    val darkColor = remember(accentColor) { darkenColor(accentColor, 0.72f) }
+    val laserCore1 = remember(accentColor) { mixWithWhite(accentColor, 0.72f) }
+    val silverTint = remember(accentColor) { mixWithWhite(shiftHueColor(accentColor, 145f), 0.82f) }
+
+    val barAlpha = barOpacity.coerceIn(0.10f, 1.0f)
     var dragAccum by remember { mutableFloatStateOf(0f) }
     var animClock by remember { mutableFloatStateOf(0f) }
-    var discAngle by remember { mutableFloatStateOf(0f) }
+    var discPhase by remember { mutableFloatStateOf(0f) }
+    var discCoverAngle by remember { mutableFloatStateOf(0f) }
     var haloRotDeg by remember { mutableFloatStateOf(0f) }
+    var discEnergy by remember { mutableFloatStateOf(0.08f) }
     var beatPulse by remember { mutableFloatStateOf(0f) }
-    var prevBass by remember { mutableFloatStateOf(0f) }
-    var prevMid by remember { mutableFloatStateOf(0f) }
+    var bassAvg by remember { mutableFloatStateOf(0f) }
+    var midAvg by remember { mutableFloatStateOf(0f) }
+    var lastBeatAt by remember { mutableFloatStateOf(0f) }
+    var lastMidBeatAt by remember { mutableFloatStateOf(0f) }
+    var beatCount by remember { mutableIntStateOf(0) }
+
+    val smoothBars = remember { FloatArray(48) }
+    val peakBars = remember { FloatArray(48) }
+    val peakHold = remember { IntArray(48) }
     val wavePulses = remember { mutableStateListOf<LaserWavePulse>() }
 
-    LaunchedEffect(isPlaying, mode) {
-        if (!isPlaying) return@LaunchedEffect
+    // Keep subtle alive motion in DISC mode even when paused (matches TTPodVisualizer.tsx!)
+    LaunchedEffect(isPlaying, mode, visualizerFrame.isLiveFft) {
         var lastNs = 0L
         while (true) {
             withFrameNanos { frameNs ->
                 if (lastNs != 0L) {
-                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    animClock += dt
-                    discAngle = (discAngle + dt * 20f) % 360f
-                    beatPulse = max(0f, beatPulse - dt * 2.5f)
-                    // v1.68 oscillating 3-arc halo angular velocity
-                    val energy = beatPulse.coerceIn(0f, 1f)
-                    val osc = tanh((sin(animClock * 0.85) * 2.6).toFloat())
-                    haloRotDeg = (haloRotDeg + osc * (1.9f + energy * 2.2f) * (dt * 60f)) % 360f
+                    val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    animClock += dt * (if (isPlaying) 2.7f else 0.72f)
 
-                    // Advance & decay traveling laser pulses
-                    val updated = wavePulses.mapNotNull { p ->
-                        val nextX = p.xNorm + p.vxNorm * dt
-                        val nextAmp = p.amp * (1f - dt * 1.45f)
-                        if (nextAmp < 0.03f || nextX < -0.15f || nextX > 1.15f) null
-                        else p.copy(xNorm = nextX, amp = nextAmp)
+                    if (isPlaying) {
+                        discCoverAngle = (discCoverAngle + dt * 20f) % 360f
                     }
-                    wavePulses.clear()
-                    wavePulses.addAll(updated)
+
+                    // DISC oscillating 3-arc white halo (exact TTPodVisualizer.tsx formula!)
+                    val rawEnergy = if (isPlaying) {
+                        if (visualizerFrame.isLiveFft) {
+                            visualizerFrame.bands.take(16).average().toFloat().coerceIn(0f, 1f)
+                        } else {
+                            (0.28f + 0.36f * (0.5f + 0.5f * sin(animClock * 1.45f))).coerceIn(0.12f, 0.78f)
+                        }
+                    } else 0.05f
+                    discEnergy = discEnergy * 0.82f + rawEnergy * 0.18f
+                    discPhase += dt * (if (isPlaying) 1.0f else 0.25f)
+                    val dirWave = tanh((sin(discPhase * 0.85) * 2.6).toFloat())
+                    val angularSpeed = if (isPlaying) (1.9f + discEnergy * 2.2f) else 0.28f
+                    // Convert radians/sec -> degrees
+                    haloRotDeg = (haloRotDeg + (dirWave * angularSpeed * dt) * (180f / PI.toFloat())) % 360f
+
+                    // WAVE beat-triggered symmetrical drifting Gaussian pulse pairs
+                    val nowSec = animClock
+                    val bassNow = if (isPlaying) {
+                        if (visualizerFrame.isLiveFft) visualizerFrame.bass
+                        else (0.34f + 0.42f * max(0f, sin(animClock * 1.65f))).coerceIn(0f, 1f)
+                    } else 0f
+                    val midNow = if (isPlaying) {
+                        if (visualizerFrame.isLiveFft) {
+                            visualizerFrame.bands.drop(8).take(12).average().toFloat().coerceIn(0f, 1f)
+                        } else (0.26f + 0.38f * max(0f, cos(animClock * 2.15f))).coerceIn(0f, 1f)
+                    } else 0f
+
+                    if (isPlaying) {
+                        val prevBass = bassAvg
+                        bassAvg = prevBass * 0.89f + bassNow * 0.11f
+                        val bassDelta = bassNow - prevBass * 1.06f
+
+                        val prevMid = midAvg
+                        midAvg = prevMid * 0.89f + midNow * 0.11f
+                        val midDelta = midNow - prevMid * 1.08f
+
+                        fun spawnPair(strength: Float) {
+                            beatCount += 1
+                            val idx = beatCount
+                            val baseCx = 0.2f + ((idx * 0.37f) % 0.46f)
+                            val pairDir = if (idx % 2 == 0) 1f else -1f
+                            val shift = if (baseCx < 0.45f) 0.105f else -0.105f
+                            val drift = 0.14f * pairDir
+
+                            wavePulses.add(
+                                LaserWavePulse(
+                                    channel = 0,
+                                    cx = baseCx,
+                                    vx = drift * 0.85f,
+                                    sigma = 0.072f,
+                                    amp = min(1.0f, 0.56f + strength * 0.48f),
+                                    age = 0f,
+                                    life = 0.88f,
+                                )
+                            )
+                            wavePulses.add(
+                                LaserWavePulse(
+                                    channel = 1,
+                                    cx = (baseCx + shift).coerceIn(0.14f, 0.86f),
+                                    vx = drift,
+                                    sigma = 0.086f,
+                                    amp = min(1.15f, 0.72f + strength * 0.55f),
+                                    age = 0f,
+                                    life = 0.96f,
+                                )
+                            )
+                        }
+
+                        if (bassDelta > 0.025f && (nowSec - lastBeatAt) > 0.42f) {
+                            lastBeatAt = nowSec
+                            val strength = min(1.0f, bassDelta * 5.2f + max(0f, bassNow - 0.35f) * 0.55f)
+                            beatPulse = max(beatPulse, 0.55f + strength * 0.45f)
+                            spawnPair(strength)
+                        } else if (bassNow > 0.5f && (nowSec - lastBeatAt) > 0.78f) {
+                            lastBeatAt = nowSec
+                            val strength = min(0.85f, (bassNow - 0.32f) * 1.15f)
+                            beatPulse = max(beatPulse, 0.42f + strength * 0.4f)
+                            spawnPair(strength)
+                        }
+
+                        if (midDelta > 0.032f && (nowSec - lastMidBeatAt) > 0.56f && wavePulses.size < 7) {
+                            lastMidBeatAt = nowSec
+                            val mIdx = beatCount + 1
+                            val mCx = if (mIdx % 2 == 0) 0.84f else 0.16f
+                            wavePulses.add(
+                                LaserWavePulse(
+                                    channel = if (mIdx % 2 == 0) 1 else 0,
+                                    cx = mCx,
+                                    vx = if (mCx > 0.5f) -0.1f else 0.1f,
+                                    sigma = 0.064f,
+                                    amp = min(0.7f, 0.34f + midDelta * 4.5f),
+                                    age = 0f,
+                                    life = 0.72f,
+                                )
+                            )
+                        }
+                        while (wavePulses.size > 8) {
+                            wavePulses.removeAt(0)
+                        }
+                    }
+
+                    beatPulse *= 0.03f.pow(dt)
+                    if (!isPlaying && beatPulse < 0.004f) beatPulse = 0f
+
+                    val ageStep = if (isPlaying) dt else dt * 3.8f
+                    var i = wavePulses.lastIndex
+                    while (i >= 0) {
+                        val p = wavePulses[i]
+                        val nextAge = p.age + ageStep
+                        if (nextAge >= p.life) {
+                            wavePulses.removeAt(i)
+                        } else {
+                            wavePulses[i] = p.copy(age = nextAge, cx = p.cx + p.vx * dt)
+                        }
+                        i--
+                    }
                 }
                 lastNs = frameNs
             }
         }
-    }
-
-    val effectiveBands = remember(visualizerFrame, animClock, isPlaying) {
-        if (visualizerFrame.isLiveFft) {
-            visualizerFrame.bands
-        } else if (!isPlaying) {
-            List(28) { 0.05f }
-        } else {
-            List(28) { idx ->
-                val phase = animClock * (3.2f + (idx % 5) * 0.6f) + idx * 0.42f
-                val env = 0.25f + 0.55f * (0.5f + 0.5f * sin(phase)) *
-                    (0.65f + 0.35f * cos(animClock * 1.9f + idx * 0.19f))
-                env.coerceIn(0.06f, 0.96f)
-            }
-        }
-    }
-
-    val liveBass = if (visualizerFrame.isLiveFft) {
-        visualizerFrame.bass
-    } else if (isPlaying) {
-        0.35f + 0.45f * max(0f, sin(animClock * 4.4f))
-    } else {
-        0f
-    }
-
-    val liveMid = if (visualizerFrame.isLiveFft) {
-        visualizerFrame.bands.drop(8).take(10).average().toFloat().coerceIn(0f, 1f)
-    } else if (isPlaying) {
-        0.28f + 0.40f * max(0f, cos(animClock * 5.6f))
-    } else {
-        0f
-    }
-
-    LaunchedEffect(liveBass, liveMid, isPlaying) {
-        if (isPlaying) {
-            if (liveBass - prevBass > 0.10f && wavePulses.size < 16) {
-                beatPulse = max(beatPulse, (liveBass * 1.15f).coerceIn(0.25f, 1f))
-                val fromLeft = (wavePulses.size % 2 == 0)
-                wavePulses.add(
-                    LaserWavePulse(
-                        xNorm = if (fromLeft) 0.14f else 0.86f,
-                        vxNorm = if (fromLeft) 0.42f else -0.42f,
-                        amp = (0.48f + liveBass * 0.6f).coerceIn(0.35f, 1.1f),
-                        sigma = 0.085f,
-                        channel = 1,
-                    )
-                )
-            }
-            if (liveMid - prevMid > 0.09f && wavePulses.size < 16) {
-                val fromLeft = (wavePulses.size % 2 != 0)
-                wavePulses.add(
-                    LaserWavePulse(
-                        xNorm = if (fromLeft) 0.22f else 0.78f,
-                        vxNorm = if (fromLeft) 0.55f else -0.55f,
-                        amp = (0.40f + liveMid * 0.55f).coerceIn(0.30f, 0.95f),
-                        sigma = 0.072f,
-                        channel = 0,
-                    )
-                )
-            }
-        }
-        prevBass = liveBass
-        prevMid = liveMid
     }
 
     val effectiveCoverUri = track?.coverUri?.takeIf { it.isNotBlank() } ?: defaultCoverUri.takeIf { it.isNotBlank() }
@@ -266,185 +362,227 @@ fun VisualizerStage(
         when (mode) {
             VisualizerMode.COVER -> Unit
 
+            // Exact TTPodVisualizer.tsx BARS port
             VisualizerMode.BARS -> {
-                val peakHeights = remember { FloatArray(48) }
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp)
-                ) {
-                    val totalW = size.width
-                    val h = size.height
-                    val count = (totalW / 9.dp.toPx()).toInt().coerceIn(24, 48)
-                    val step = totalW / count
-                    val barW = (step * 0.60f).coerceAtLeast(4.dp.toPx()).coerceAtMost(step - 2.dp.toPx())
-                    val baselineY = h - 14.dp.toPx()
-                    val maxBarH = h * 0.48f
-                    val srcSize = effectiveBands.size.coerceAtLeast(1)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val width = size.width
+                    val height = size.height
+                    val barCount = min(48, max(24, floor(width / 14.dp.toPx()).toInt()))
+                    val gap = max(3.dp.toPx(), floor(width * 0.005f))
+                    val totalGap = gap * (barCount - 1)
+                    val barWidth = max(4.dp.toPx(), (width - 16.dp.toPx() - totalGap) / barCount)
+                    val startX = (width - (barWidth * barCount + totalGap)) / 2f
+                    val baselineY = height - 14.dp.toPx()
+                    val maxBarHeight = max(36.dp.toPx(), floor(height * 0.48f))
 
+                    // Baseline stroke
                     drawLine(
-                        color = Color.White.copy(alpha = 0.18f),
-                        start = Offset(0f, baselineY),
-                        end = Offset(totalW, baselineY),
+                        color = lightColor.copy(alpha = min(0.65f, barAlpha * 0.55f)),
+                        start = Offset(startX, baselineY + 1.dp.toPx()),
+                        end = Offset(startX + barWidth * barCount + totalGap, baselineY + 1.dp.toPx()),
                         strokeWidth = 1.dp.toPx(),
                     )
 
-                    for (i in 0 until count) {
-                        val pos = (i.toFloat() / (count - 1).coerceAtLeast(1)) * (srcSize - 1)
-                        val i0 = pos.toInt().coerceIn(0, srcSize - 1)
-                        val i1 = (i0 + 1).coerceIn(0, srcSize - 1)
-                        val frac = pos - i0
-                        val rawV = effectiveBands[i0] * (1f - frac) + effectiveBands[i1] * frac
-                        val v = rawV.coerceIn(0.03f, 1f)
-                        if (v > peakHeights[i]) {
-                            peakHeights[i] = v
+                    val srcBands = visualizerFrame.bands
+                    val binLimit = max(1, (srcBands.size * 0.90f).toInt())
+                    val radius = min(3.dp.toPx(), barWidth / 2f)
+
+                    for (i in 0 until barCount) {
+                        val normI = i.toFloat() / barCount.toFloat()
+                        val rawVal = if (isPlaying) {
+                            if (visualizerFrame.isLiveFft && srcBands.isNotEmpty()) {
+                                val binIdx = min(binLimit - 1, floor(normI.pow(1.15f) * binLimit).toInt())
+                                srcBands[binIdx].coerceIn(0f, 1f)
+                            } else {
+                                // Musical spectral envelope when live FFT unavailable
+                                val tilt = (1f - normI * 0.48f)
+                                val w1 = 0.5f + 0.5f * sin(animClock * (1.2f + (i % 5) * 0.28f) + i * 0.45f)
+                                val w2 = 0.65f + 0.35f * cos(animClock * 0.85f + i * 0.19f)
+                                (0.10f + 0.72f * w1 * w2 * tilt).coerceIn(0.03f, 0.96f)
+                            }
                         } else {
-                            peakHeights[i] = max(v, peakHeights[i] - 0.012f)
+                            0f
                         }
-                        val barH = max(3.5.dp.toPx(), v * maxBarH)
-                        val left = i * step + (step - barW) / 2f
-                        val top = baselineY - barH
+                        val idleVal = 0.03f + 0.018f * sin(animClock * 1.4f + i * 0.25f)
+                        val target = if (isPlaying) max(0.03f, rawVal) else idleVal
+
+                        smoothBars[i] = smoothBars[i] * 0.68f + target * 0.32f
+                        val barH = smoothBars[i] * maxBarHeight
+
+                        if (barH >= peakBars[i]) {
+                            peakBars[i] = barH
+                            peakHold[i] = 14
+                        } else if (peakHold[i] > 0) {
+                            peakHold[i] -= 1
+                        } else {
+                            peakBars[i] = max(barH, peakBars[i] - 1.35.dp.toPx())
+                        }
+
+                        val x = startX + i * (barWidth + gap)
+                        val y = baselineY - barH
 
                         drawRoundRect(
                             brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = (0.95f * clampedBarAlpha).coerceAtMost(1f)),
-                                    accentColor.copy(alpha = (0.92f * clampedBarAlpha).coerceAtMost(1f)),
-                                    accentColor.copy(alpha = (0.45f * clampedBarAlpha).coerceAtMost(1f)),
-                                ),
-                                startY = top,
+                                0.0f to lightColor.copy(alpha = (barAlpha * 0.92f).coerceAtMost(1f)),
+                                0.5f to accentColor.copy(alpha = barAlpha),
+                                1.0f to darkColor.copy(alpha = min(1f, barAlpha * 1.05f)),
+                                startY = baselineY - maxBarHeight,
                                 endY = baselineY,
                             ),
-                            topLeft = Offset(left, top),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                            topLeft = Offset(x, y),
+                            size = Size(barWidth, max(2.dp.toPx(), barH)),
+                            cornerRadius = CornerRadius(radius, radius),
                         )
 
+                        // Soft floor reflection
                         val reflH = min(12.dp.toPx(), barH * 0.16f)
-                        drawRoundRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = 0.24f * clampedBarAlpha),
-                                    Color.Transparent,
-                                ),
-                                startY = baselineY + 1.5.dp.toPx(),
-                                endY = baselineY + 1.5.dp.toPx() + reflH,
-                            ),
-                            topLeft = Offset(left, baselineY + 1.5.dp.toPx()),
-                            size = Size(barW, reflH),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        drawRect(
+                            color = accentColor.copy(alpha = barAlpha * 0.30f),
+                            topLeft = Offset(x, baselineY + 3.dp.toPx()),
+                            size = Size(barWidth, reflH),
                         )
 
-                        val capY = (baselineY - peakHeights[i] * maxBarH - 4.dp.toPx()).coerceAtLeast(0f)
+                        // Floating peak cap
+                        val peakY = max(4.dp.toPx(), baselineY - peakBars[i] - 4.dp.toPx())
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.94f),
-                            topLeft = Offset(left, capY),
-                            size = Size(barW, 2.5.dp.toPx()),
-                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                            color = lightColor.copy(alpha = min(1f, barAlpha + 0.2f)),
+                            topLeft = Offset(x, peakY),
+                            size = Size(barWidth, 2.5.dp.toPx()),
+                            cornerRadius = CornerRadius(1.25.dp.toPx(), 1.25.dp.toPx()),
                         )
                     }
                 }
             }
 
+            // Exact TTPodVisualizer.tsx WAVE port — dual hue-shifted glowing laser waves w/ quadratic smoothing
             VisualizerMode.WAVE -> {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp)
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val midY = h * 0.54f
-                    val maxAmp = min(h * 0.34f, 74.dp.toPx()).coerceAtLeast(24f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val width = size.width
+                    val height = size.height
+                    val midY = height * 0.54f
+                    val beat = if (isPlaying) beatPulse else 0f
                     val segments = 96
+                    val maxAmp = min(height * 0.34f, 74.dp.toPx()).coerceAtLeast(24f)
 
-                    val upperSilver = Path()
-                    val lowerSilver = Path()
-                    val upperAccent = Path()
-                    val lowerAccent = Path()
-                    val idleAmp = if (isPlaying) 0.14f else 0.03f
+                    val xs = FloatArray(segments + 1)
+                    val disp0 = FloatArray(segments + 1)
+                    val disp1 = FloatArray(segments + 1)
 
-                    for (s in 0..segments) {
-                        val u = s.toFloat() / segments.toFloat()
-                        val x = u * w
-                        val edgeTaper = sin(u * PI.toFloat())
-                        var sum0 = idleAmp * exp(-((u - 0.35f) * (u - 0.35f)) / 0.035f)
-                        var sum1 = idleAmp * exp(-((u - 0.65f) * (u - 0.65f)) / 0.035f)
+                    for (i in 0..segments) {
+                        val t = i.toFloat() / segments.toFloat()
+                        xs[i] = width * t
+                        var sum0 = 0f
+                        var sum1 = 0f
+
                         for (p in wavePulses) {
-                            val d = (u - p.xNorm) / p.sigma
-                            val g = p.amp * exp(-(d * d))
-                            if (p.channel == 0) sum0 += g else sum1 += g
+                            val d = (t - p.cx) / p.sigma
+                            if (abs(d) > 3.2f) continue
+                            val rise = min(1f, p.age / 0.085f)
+                            val fall = max(0f, 1f - p.age / p.life).pow(1.4f)
+                            val env = p.amp * sin(rise * PI.toFloat() * 0.5f) * fall
+                            val gauss = exp(-0.5f * d * d) * env
+                            if (p.channel == 0) sum0 += gauss else sum1 += gauss
                         }
-                        val disp0 = tanh(sum0) * maxAmp * edgeTaper
-                        val disp1 = tanh(sum1) * maxAmp * edgeTaper
 
-                        if (s == 0) {
-                            upperSilver.moveTo(x, midY - disp0)
-                            lowerSilver.moveTo(x, midY + disp0)
-                            upperAccent.moveTo(x, midY - disp1)
-                            lowerAccent.moveTo(x, midY + disp1)
-                        } else {
-                            upperSilver.lineTo(x, midY - disp0)
-                            lowerSilver.lineTo(x, midY + disp0)
-                            upperAccent.lineTo(x, midY - disp1)
-                            lowerAccent.lineTo(x, midY + disp1)
+                        disp0[i] = maxAmp * tanh(sum0)
+                        disp1[i] = maxAmp * tanh(sum1)
+                    }
+
+                    fun buildSmoothSymmetricPath(disps: FloatArray, sign: Float): Path {
+                        return Path().apply {
+                            moveTo(xs[0], midY + sign * disps[0])
+                            for (i in 1 until xs.size - 1) {
+                                val xc = (xs[i] + xs[i + 1]) * 0.5f
+                                val yc = midY + sign * ((disps[i] + disps[i + 1]) * 0.5f)
+                                quadraticTo(xs[i], midY + sign * disps[i], xc, yc)
+                            }
+                            val last = xs.lastIndex
+                            lineTo(xs[last], midY + sign * disps[last])
                         }
                     }
 
-                    val haloW = (9.5f + beatPulse * 4.5f).dp.toPx()
-                    val midW = (3.2f + beatPulse * 0.9f).dp.toPx()
-                    val coreW = 1.35.dp.toPx()
+                    val upper1 = buildSmoothSymmetricPath(disp1, -1f)
+                    val lower1 = buildSmoothSymmetricPath(disp1, 1f)
+                    val upper0 = buildSmoothSymmetricPath(disp0, -1f)
+                    val lower0 = buildSmoothSymmetricPath(disp0, 1f)
 
-                    drawPath(upperAccent, color = accentColor.copy(alpha = 0.28f), style = Stroke(haloW, cap = StrokeCap.Round))
-                    drawPath(lowerAccent, color = accentColor.copy(alpha = 0.28f), style = Stroke(haloW, cap = StrokeCap.Round))
-                    drawPath(upperAccent, color = accentColor, style = Stroke(midW, cap = StrokeCap.Round))
-                    drawPath(lowerAccent, color = accentColor, style = Stroke(midW, cap = StrokeCap.Round))
-                    drawPath(upperAccent, color = Color.White.copy(alpha = 0.92f), style = Stroke(coreW, cap = StrokeCap.Round))
-                    drawPath(lowerAccent, color = Color.White.copy(alpha = 0.92f), style = Stroke(coreW, cap = StrokeCap.Round))
+                    val coreAlpha = min(1f, 0.45f + barAlpha * 0.55f)
+                    val laser1Outer = accentColor.copy(alpha = barAlpha * 0.28f)
+                    val laser1Mid = accentColor.copy(alpha = min(1f, barAlpha * 0.94f))
+                    val laser1Core = laserCore1.copy(alpha = coreAlpha)
 
-                    drawPath(upperSilver, color = Color.White.copy(alpha = 0.22f), style = Stroke(haloW * 0.8f, cap = StrokeCap.Round))
-                    drawPath(lowerSilver, color = Color.White.copy(alpha = 0.22f), style = Stroke(haloW * 0.8f, cap = StrokeCap.Round))
-                    drawPath(upperSilver, color = Color.White.copy(alpha = 0.94f), style = Stroke(midW * 0.72f, cap = StrokeCap.Round))
-                    drawPath(lowerSilver, color = Color.White.copy(alpha = 0.94f), style = Stroke(midW * 0.72f, cap = StrokeCap.Round))
+                    val silverOuter = silverTint.copy(alpha = barAlpha * 0.22f)
+                    val silverMid = Color(0xFFE8F2FF).copy(alpha = min(1f, barAlpha * 0.88f))
+                    val silverCore = Color.White.copy(alpha = min(1f, 0.62f + barAlpha * 0.38f))
+
+                    // Layer 1: Halo glow
+                    val halo1Stroke = Stroke((9.5f + beat * 4.5f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val halo0Stroke = Stroke((7.0f + beat * 3.0f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    drawPath(upper1, color = laser1Outer, style = halo1Stroke)
+                    drawPath(lower1, color = laser1Outer, style = halo1Stroke)
+                    drawPath(upper0, color = silverOuter, style = halo0Stroke)
+                    drawPath(lower0, color = silverOuter, style = halo0Stroke)
+
+                    // Layer 2: Primary accent symmetric laser beams
+                    val mid1Stroke = Stroke((3.2f + beat * 0.9f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val core1Stroke = Stroke(1.35.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    drawPath(upper1, color = laser1Mid, style = mid1Stroke)
+                    drawPath(lower1, color = laser1Mid, style = mid1Stroke)
+                    drawPath(upper1, color = laser1Core, style = core1Stroke)
+                    drawPath(lower1, color = laser1Core, style = core1Stroke)
+
+                    // Layer 3: Interwoven silver-white symmetric laser beams
+                    val mid0Stroke = Stroke((2.5f + beat * 0.7f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    val core0Stroke = Stroke(1.15.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    drawPath(upper0, color = silverMid, style = mid0Stroke)
+                    drawPath(lower0, color = silverMid, style = mid0Stroke)
+                    drawPath(upper0, color = silverCore, style = core0Stroke)
+                    drawPath(lower0, color = silverCore, style = core0Stroke)
                 }
             }
 
+            // Exact TTPodVisualizer.tsx DISC port — 3 white oscillating arcs scaled by barOpacity
             VisualizerMode.DISC -> {
-                // Match TTPodVisualizer.tsx: 108dp disc + thick 3-arc white halo ring
                 val discSizeDp = 108.dp
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val discR = discSizeDp.toPx() / 2f
-                    val ringR = discR + 10.5.dp.toPx()
+                    val minSide = min(size.width, size.height)
+                    val discR = max(32.dp.toPx(), min(minSide * 0.36f, discSizeDp.toPx() / 2f))
+                    val ringR = min(minSide * 0.44f, discR + 10.5.dp.toPx())
                     val topLeft = Offset(center.x - ringR, center.y - ringR)
                     val arcSize = Size(ringR * 2f, ringR * 2f)
-                    val baseAngle = if (isPlaying) haloRotDeg else 0f
-                    val energy = beatPulse.coerceIn(0f, 1f)
+                    val energy = discEnergy.coerceIn(0f, 1f)
+                    val arcSpan = 85f
+
+                    val outerColor = Color.White.copy(alpha = barAlpha * 0.28f)
+                    val midColor = Color.White.copy(alpha = min(1f, 0.45f + barAlpha * 0.50f))
+                    val coreColor = Color.White.copy(alpha = min(1f, 0.78f + barAlpha * 0.22f))
 
                     for (k in 0 until 3) {
-                        val startA = baseAngle + k * 120f
+                        val centerAngle = haloRotDeg + k * 120f
+                        val startA = centerAngle - arcSpan * 0.5f
                         drawArc(
-                            color = Color.White.copy(alpha = 0.16f + energy * 0.10f),
+                            color = outerColor,
                             startAngle = startA,
-                            sweepAngle = 85f,
+                            sweepAngle = arcSpan,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
                             style = Stroke(width = (15f + energy * 3.0f).dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawArc(
-                            color = Color.White.copy(alpha = 0.34f + energy * 0.16f),
+                            color = midColor,
                             startAngle = startA,
-                            sweepAngle = 85f,
+                            sweepAngle = arcSpan,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
                             style = Stroke(width = 8.5.dp.toPx(), cap = StrokeCap.Round),
                         )
                         drawArc(
-                            color = Color.White.copy(alpha = 0.96f),
+                            color = coreColor,
                             startAngle = startA,
-                            sweepAngle = 85f,
+                            sweepAngle = arcSpan,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
@@ -460,7 +598,7 @@ fun VisualizerStage(
                     modifier = Modifier
                         .size(discSizeDp)
                         .border(2.dp, Color(0xFFE2E8F0), CircleShape)
-                        .graphicsLayer { rotationZ = discAngle },
+                        .graphicsLayer { rotationZ = discCoverAngle },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         TrackCoverImage(
@@ -545,7 +683,7 @@ private fun AudioQualityBadgeOverlay(
     }
     val spec = track.qualityBadge()
 
-    androidx.compose.foundation.layout.Column(
+    Column(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier,

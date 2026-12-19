@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,17 +64,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,12 +82,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.tnhac.player.model.AppearanceSettings
@@ -101,6 +105,7 @@ import com.tnhac.player.player.VisualizerFrame
 import com.tnhac.player.ui.components.MarioSeekbar
 import com.tnhac.player.ui.components.TTPodDiceIcon
 import com.tnhac.player.ui.components.TnhacPlayButton
+import com.tnhac.player.ui.components.TnhacSleekSlider
 import com.tnhac.player.ui.components.TnhacStepButton
 import com.tnhac.player.ui.components.TrackCoverImage
 import com.tnhac.player.ui.components.VisualizerStage
@@ -154,6 +159,14 @@ fun PlayerScreen(
     var openLyricsEditorSeq by remember { mutableIntStateOf(0) }
 
     val cardShakeX = remember { Animatable(0f) }
+    val pullDownY = remember { Animatable(0f) }
+    var pullDownRaw by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 80.dp.toPx() }
+    val maxPullPx = with(density) { 120.dp.toPx() }
+    val allowCardSwipeDown = appearance.visualizerMode != VisualizerMode.LYRICS
+
     LaunchedEffect(state.diceShakeSeq) {
         if (state.diceShakeSeq > 0) {
             cardShakeX.animateTo(-10f, tween(55))
@@ -175,19 +188,91 @@ fun PlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationX = cardShakeX.value }
+                .graphicsLayer {
+                    translationX = cardShakeX.value
+                    translationY = pullDownY.value
+                }
+                .then(
+                    if (allowCardSwipeDown) {
+                        Modifier.pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = { pullDownRaw = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    val next = (pullDownRaw + dragAmount).coerceAtLeast(0f)
+                                    pullDownRaw = next
+                                    if (next > 0f) {
+                                        scope.launch {
+                                            pullDownY.snapTo((next * 0.55f).coerceAtMost(maxPullPx))
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val shouldJump = pullDownRaw >= dismissThresholdPx
+                                    pullDownRaw = 0f
+                                    if (shouldJump) {
+                                        onJumpToList()
+                                    }
+                                    scope.launch { pullDownY.animateTo(0f, tween(220)) }
+                                },
+                                onDragCancel = {
+                                    pullDownRaw = 0f
+                                    scope.launch { pullDownY.animateTo(0f, tween(200)) }
+                                },
+                            )
+                        }
+                    } else Modifier
+                )
                 .tnhacGlassPanel(
                     shape = RoundedCornerShape(glassCorner),
                     alpha = appearance.cardOpacity,
                     glass3d = appearance.glass3dEnabled,
                     cornerRadius = glassCorner,
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Column(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxSize(),
             ) {
+                // Subtle swipe-down handle pill (also clickable & draggable even in LYRICS mode)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .clickable { onJumpToList() }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = { pullDownRaw = 0f },
+                                onVerticalDrag = { _, dragAmount ->
+                                    val next = (pullDownRaw + dragAmount).coerceAtLeast(0f)
+                                    pullDownRaw = next
+                                    scope.launch {
+                                        pullDownY.snapTo((next * 0.55f).coerceAtMost(maxPullPx))
+                                    }
+                                },
+                                onDragEnd = {
+                                    val shouldJump = pullDownRaw >= dismissThresholdPx * 0.65f
+                                    pullDownRaw = 0f
+                                    if (shouldJump) onJumpToList()
+                                    scope.launch { pullDownY.animateTo(0f, tween(220)) }
+                                },
+                                onDragCancel = {
+                                    pullDownRaw = 0f
+                                    scope.launch { pullDownY.animateTo(0f, tween(200)) }
+                                },
+                            )
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF94A3B8).copy(alpha = 0.45f))
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -777,16 +862,12 @@ private fun PlayerControlsSection(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
-                                    Slider(
+                                    TnhacSleekSlider(
                                         value = if (sysAudio.isMuted) 0f else sysAudio.volumeFraction,
+                                        valueRange = 0f..1f,
                                         onValueChange = onSetSystemVolume,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = palette.accent,
-                                            activeTrackColor = palette.accent,
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(24.dp),
+                                        accentColor = palette.accent,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }

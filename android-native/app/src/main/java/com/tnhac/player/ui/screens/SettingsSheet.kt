@@ -64,8 +64,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -109,6 +107,7 @@ import com.tnhac.player.ui.components.KnittedPlayerWidgetPreview
 import com.tnhac.player.ui.components.PlayButtonStylePreview
 import com.tnhac.player.ui.components.PlaylistScrollbarMascot
 import com.tnhac.player.ui.components.SeekbarRunnerIcon
+import com.tnhac.player.ui.components.TnhacSleekSlider
 import com.tnhac.player.ui.components.TrackCoverImage
 import com.tnhac.player.ui.theme.LocalTnhacPalette
 import com.tnhac.player.ui.theme.VISUALIZER_COLOR_PRESETS
@@ -229,10 +228,11 @@ fun SettingsSheet(
                                 )
                                 Text(
                                     text = label,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                     color = if (sel) palette.accent else Color(0xFF64748B),
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -385,30 +385,45 @@ fun SettingsSheet(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column {
-                                Text("Ảnh cover mặc định", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                Text("Kéo để di chuyển • Chụm 2 ngón để thu phóng", fontSize = 11.sp, color = Color(0xFF64748B))
-                            }
-                            OutlinedButton(onClick = {
-                                onUpdateAppearance(
-                                    {
-                                        it.copy(
-                                            defaultCoverUri = "",
-                                            defaultCoverOpacity = 1f,
-                                            defaultCoverScale = 100f,
-                                            defaultCoverOffsetX = 0f,
-                                            defaultCoverOffsetY = 0f,
-                                        )
-                                    },
-                                    false,
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Ảnh cover mặc định",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }) {
-                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = "Kéo để di chuyển • Chụm 2 ngón để thu phóng",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                onClick = {
+                                    onUpdateAppearance(
+                                        {
+                                            it.copy(
+                                                defaultCoverUri = "",
+                                                defaultCoverOpacity = 1f,
+                                                defaultCoverScale = 100f,
+                                                defaultCoverOffsetX = 0f,
+                                                defaultCoverOffsetY = 0f,
+                                            )
+                                        },
+                                        false,
+                                    )
+                                },
+                            ) {
+                                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Mặc định", fontSize = 11.sp)
+                                Text("Mặc định", fontSize = 11.sp, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -519,15 +534,25 @@ fun SettingsSheet(
 
                         if (appearance.hapticsEnabled) {
                             Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Kiểu rung (5 chế độ)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                OutlinedButton(onClick = { onPreviewHaptic(appearance.hapticStrength) }) {
-                                    Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = "Kiểu rung (5 chế độ)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                    onClick = { onPreviewHaptic(appearance.hapticStrength) },
+                                ) {
+                                    Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Thử rung", fontSize = 11.5.sp)
+                                    Text("Thử rung", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                             FlowRow(
@@ -646,12 +671,26 @@ fun SettingsSheet(
                         HorizontalDivider()
 
                         Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Widget trình phát", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            Text("Bấm Cỡ trên widget để đổi kích thước", fontSize = 10.5.sp, color = Color(0xFF64748B))
+                            Text(
+                                text = "Widget trình phát",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Bấm Cỡ để đổi kích thước",
+                                fontSize = 10.5.sp,
+                                color = Color(0xFF64748B),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
 
                         Box(
@@ -728,15 +767,25 @@ fun SettingsSheet(
                         HorizontalDivider()
 
                         Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Sóng cột trên ảnh bìa", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            OutlinedButton(onClick = {
-                                onUpdateAppearance({ it.copy(barColorHex = 0xFF0EA5E9L, visualizerBarOpacity = 0.72f) }, false)
-                            }) {
-                                Text("Mặc định", fontSize = 11.sp)
+                            Text(
+                                text = "Sóng cột trên ảnh bìa",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                onClick = {
+                                    onUpdateAppearance({ it.copy(barColorHex = 0xFF0EA5E9L, visualizerBarOpacity = 0.72f) }, false)
+                                },
+                            ) {
+                                Text("Mặc định", fontSize = 11.sp, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -871,17 +920,26 @@ fun SettingsSheet(
                         }
 
                         Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Màu giao diện", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            Text(
+                                text = "Màu giao diện",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             if (appearance.uiThemeColor == UiThemeColor.AUTO) {
                                 Text(
                                     text = "Đang theo: ${palette.label}",
                                     fontSize = 11.sp,
                                     color = palette.accent,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -921,16 +979,26 @@ fun SettingsSheet(
                         HorizontalDivider()
 
                         Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Chữ chạy tiêu đề (.txt / Tự nhập)", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            OutlinedButton(onClick = {
-                                marqueeDraft = DEFAULT_MARQUEE_LINES.joinToString("\n")
-                                onUpdateAppearance({ it.copy(marqueeLines = DEFAULT_MARQUEE_LINES, marqueeFileName = "") }, false)
-                            }) {
-                                Text("Mặc định", fontSize = 11.sp)
+                            Text(
+                                text = "Chữ chạy tiêu đề (.txt / Tự nhập)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                onClick = {
+                                    marqueeDraft = DEFAULT_MARQUEE_LINES.joinToString("\n")
+                                    onUpdateAppearance({ it.copy(marqueeLines = DEFAULT_MARQUEE_LINES, marqueeFileName = "") }, false)
+                                },
+                            ) {
+                                Text("Mặc định", fontSize = 11.sp, maxLines = 1, softWrap = false)
                             }
                         }
                         Row(
@@ -999,17 +1067,20 @@ fun SettingsSheet(
                         HorizontalDivider()
 
                         Text("Thư viện Offline (${state.offlineTracks.size} bài)", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             OutlinedButton(onClick = onPickOfflineFolder) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Chọn thư mục quét", fontSize = 12.sp)
+                                Text("Chọn thư mục quét", fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                             if (state.offlineTracks.isNotEmpty()) {
                                 OutlinedButton(onClick = onClearOffline) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Xóa danh sách", fontSize = 12.sp, color = Color(0xFFDC2626))
+                                    Text("Xóa danh sách", fontSize = 12.sp, color = Color(0xFFDC2626), maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -1151,28 +1222,46 @@ private fun SettingSliderRow(
     onValueChange: (Float) -> Unit,
 ) {
     val palette = LocalTnhacPalette.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Color(0xFF334155), modifier = Modifier.width(106.dp))
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFF334155),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.accentSoftBg)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = displayText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    color = palette.accentStrong,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        TnhacSleekSlider(
+            value = value,
             valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
-            ),
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = displayText,
-            fontSize = 11.5.sp,
-            fontFamily = FontFamily.Monospace,
-            color = Color(0xFF64748B),
-            modifier = Modifier.width(42.dp),
+            onValueChange = onValueChange,
+            accentColor = palette.accent,
         )
     }
 }
