@@ -448,15 +448,27 @@ class PlayerController(context: Context) {
         var btName = ""
         runCatching {
             val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val btDev = outputs.firstOrNull { dev ->
+            val btDevices = outputs.filter { dev ->
                 dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && runCatching { am.isBluetoothScoOn }.getOrDefault(false)) ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
             }
-            if (btDev != null) {
+            if (btDevices.isNotEmpty()) {
                 isBt = true
-                btName = btDev.productName?.toString()?.trim().orEmpty()
+                val preferred = btDevices
+                    .sortedByDescending { dev ->
+                        val hasName = if (!dev.productName?.toString()?.trim().isNullOrEmpty()) 10 else 0
+                        val typeScore = when {
+                            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 4
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) -> 3
+                            else -> 1
+                        }
+                        hasName + typeScore
+                    }
+                    .first()
+                btName = preferred.productName?.toString()?.trim().orEmpty()
             }
         }
         return SystemAudioRouteState(

@@ -186,6 +186,54 @@ private val AMBER_PALETTE = TnhacUiPalette(
     tickerText = Color(0xFFB45309),
 )
 
+private val BLACK_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.BLACK,
+    label = "Đen",
+    accent = Color(0xFF18181B),
+    accentStrong = Color(0xFF09090B),
+    accentSoftBg = Color(0xFFF4F4F5),
+    accentBorder = Color(0xFF71717A),
+    heading = Color(0xFF09090B),
+    subtitle = Color(0xFF27272A),
+    muted = Color(0xFF52525B),
+    shellGradientTop = Color(0xFFF4F4F5),
+    shellGradientBottom = Color(0xFFE4E4E7),
+    activeRowBg = Color(0x99E4E4E7),
+    chipActiveBg = Color(0xF2F4F4F5),
+    chipActiveBorder = Color(0xFF27272A),
+    indicatorColor = Color(0xFF18181B),
+    seekbarTrack = Color(0xE6E4E4E7),
+    seekbarFillStart = Color(0xFF52525B),
+    seekbarFillEnd = Color(0xFF09090B),
+    karaokeHighlight = Color(0xFFE4E4E7),
+    folderSelectedBorder = Color(0xFF18181B),
+    tickerText = Color(0xFF18181B),
+)
+
+private val WHITE_PALETTE = TnhacUiPalette(
+    colorId = UiThemeColor.WHITE,
+    label = "Trắng",
+    accent = Color(0xFF475569),
+    accentStrong = Color(0xFF334155),
+    accentSoftBg = Color(0xFFFFFFFF),
+    accentBorder = Color(0xFFCBD5E1),
+    heading = Color(0xFF0F172A),
+    subtitle = Color(0xFF334155),
+    muted = Color(0xFF64748B),
+    shellGradientTop = Color(0xFFFFFFFF),
+    shellGradientBottom = Color(0xFFF8FAFC),
+    activeRowBg = Color(0xB3FFFFFF),
+    chipActiveBg = Color(0xFFFFFFFF),
+    chipActiveBorder = Color(0xFF94A3B8),
+    indicatorColor = Color(0xFF64748B),
+    seekbarTrack = Color(0xCCF1F5F9),
+    seekbarFillStart = Color(0xFFCBD5E1),
+    seekbarFillEnd = Color(0xFF64748B),
+    karaokeHighlight = Color(0xFFFFFFFF),
+    folderSelectedBorder = Color(0xFF94A3B8),
+    tickerText = Color(0xFF334155),
+)
+
 fun resolveUiPalette(appearance: AppearanceSettings): TnhacUiPalette {
     val resolvedColor = when (appearance.uiThemeColor) {
         UiThemeColor.AUTO -> if (appearance.playButtonStyle == PlayButtonStyle.CAT_PAW) UiThemeColor.PINK else UiThemeColor.SKY
@@ -197,6 +245,8 @@ fun resolveUiPalette(appearance: AppearanceSettings): TnhacUiPalette {
         UiThemeColor.VIOLET -> VIOLET_PALETTE
         UiThemeColor.EMERALD -> EMERALD_PALETTE
         UiThemeColor.AMBER -> AMBER_PALETTE
+        UiThemeColor.BLACK -> BLACK_PALETTE
+        UiThemeColor.WHITE -> WHITE_PALETTE
     }
 }
 
@@ -208,6 +258,8 @@ fun paletteForColor(color: UiThemeColor, fallbackStyle: PlayButtonStyle = PlayBu
         UiThemeColor.VIOLET -> VIOLET_PALETTE
         UiThemeColor.EMERALD -> EMERALD_PALETTE
         UiThemeColor.AMBER -> AMBER_PALETTE
+        UiThemeColor.BLACK -> BLACK_PALETTE
+        UiThemeColor.WHITE -> WHITE_PALETTE
     }
 
 val LocalTnhacPalette = staticCompositionLocalOf { PINK_PALETTE }

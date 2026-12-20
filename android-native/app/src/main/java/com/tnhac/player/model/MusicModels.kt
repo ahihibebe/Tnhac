@@ -113,7 +113,9 @@ enum class UiThemeColor(val id: String, val label: String, val swatchHex: Long) 
     SKY("sky", "Xanh dương", 0xFF0284C7L),
     VIOLET("violet", "Tím pastel", 0xFF7C3AEDL),
     EMERALD("emerald", "Xanh ngọc", 0xFF059669L),
-    AMBER("amber", "Hổ phách", 0xFFD97706L);
+    AMBER("amber", "Hổ phách", 0xFFD97706L),
+    BLACK("black", "Đen", 0xFF18181BL),
+    WHITE("white", "Trắng", 0xFFFFFFFFL);
 
     companion object {
         fun fromId(id: String?): UiThemeColor =

@@ -1064,6 +1064,7 @@ fun SettingsSheet(
                                             .size(11.dp)
                                             .clip(CircleShape)
                                             .background(Color(themeOpt.swatchHex))
+                                            .border(0.75.dp, Color(0xFF94A3B8).copy(alpha = 0.55f), CircleShape)
                                     )
                                     Text(
                                         text = themeOpt.label,

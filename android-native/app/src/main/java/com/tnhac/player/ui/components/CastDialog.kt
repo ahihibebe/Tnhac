@@ -221,15 +221,24 @@ fun CastModalDialog(
                                 horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 38.dp)
                                     .clip(RoundedCornerShape(11.dp))
-                                    .background(Color.White.copy(alpha = 0.85f))
-                                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(11.dp))
+                                    .background(Color.White.copy(alpha = 0.88f))
+                                    .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
                                     .clickable(onClick = onOpenSystemOutput)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             ) {
                                 Icon(Icons.Rounded.Cast, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Hộp thoại Cast", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.heading)
+                                Text(
+                                    text = "Hộp thoại Cast",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.heading,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
 
                             Row(
@@ -237,6 +246,7 @@ fun CastModalDialog(
                                 horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 38.dp)
                                     .clip(RoundedCornerShape(11.dp))
                                     .background(palette.accent)
                                     .clickable(enabled = !castState.isScanning, onClick = onScanCast)
@@ -253,6 +263,9 @@ fun CastModalDialog(
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -265,7 +278,7 @@ fun CastModalDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                                .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                                 .clickable { onToggleCastAutoNext(!castState.castAutoNext) }
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                         ) {
@@ -291,17 +304,17 @@ fun CastModalDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFE0F2FE).copy(alpha = 0.85f))
-                                    .border(1.dp, Color(0xFF7DD3FC), RoundedCornerShape(12.dp))
+                                    .background(palette.accentSoftBg.copy(alpha = 0.88f))
+                                    .border(1.dp, palette.accentBorder, RoundedCornerShape(12.dp))
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                     Text(
                                         text = "Bluetooth: ${systemAudio.deviceName.ifBlank { "Đã kết nối" }}",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0369A1),
+                                        color = palette.heading,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -311,14 +324,14 @@ fun CastModalDialog(
                                         fontSize = 11.sp,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF0369A1),
+                                        color = palette.accentStrong,
                                     )
                                 }
                                 TnhacSleekSlider(
                                     value = if (systemAudio.isMuted) 0f else systemAudio.volumeFraction,
                                     valueRange = 0f..1f,
                                     onValueChange = onSetSystemVolume,
-                                    accentColor = Color(0xFF0284C7),
+                                    accentColor = palette.accent,
                                 )
                             }
                         }
@@ -383,7 +396,7 @@ fun CastModalDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color.White.copy(alpha = 0.85f))
-                                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp)),
+                                    .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
                             ) {
                                 castState.devices.forEachIndexed { idx, dev ->
                                     val isCastingHere = castState.activeDevice?.id == dev.id || dev.isConnected
@@ -412,7 +425,7 @@ fun CastModalDialog(
                                                 .then(
                                                     if (isCastingHere) Modifier.border(1.dp, Color(0xFFA7F3D0), RoundedCornerShape(9.dp)) else Modifier
                                                 )
-                                                .clickable(enabled = currentTrack != null && !castState.isSending) {
+                                                .clickable(enabled = !castState.isSending) {
                                                     onCastDevice(dev)
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -473,6 +486,7 @@ fun CastModalDialog(
                                             color = palette.muted,
                                         )
                                     }
+                                    Spacer(Modifier.width(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         CastMiniIconButton(Icons.Rounded.SkipPrevious, "Bài trước", onClick = onPrevTrack)
                                         CastMiniIconButton(Icons.Rounded.PlayArrow, "Tiếp tục", onClick = { onControlCast("resume", null) })
@@ -510,7 +524,7 @@ fun CastModalDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color.White.copy(alpha = 0.65f))
-                                    .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                                    .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                                     .padding(horizontal = 11.dp, vertical = 8.dp),
                             ) {
                                 Icon(Icons.Rounded.Speaker, contentDescription = null, tint = palette.muted, modifier = Modifier.size(16.dp))
@@ -536,7 +550,7 @@ fun CastModalDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White.copy(alpha = 0.72f))
-                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                                .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                                 .padding(11.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -589,7 +603,7 @@ fun CastModalDialog(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(Color.White.copy(alpha = 0.85f))
-                                        .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp)),
+                                        .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
                                 ) {
                                     castState.discoveredRooms.forEachIndexed { i, room ->
                                         Row(
@@ -652,32 +666,50 @@ fun CastModalDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 38.dp)
                                         .clip(RoundedCornerShape(11.dp))
-                                        .background(Color(0xFF0F172A))
+                                        .background(palette.accentStrong)
                                         .clickable(enabled = !castState.syncConnecting) {
                                             onJoinOrCreateRoom(roomInput, "guest")
                                         }
-                                        .padding(vertical = 9.dp),
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
                                 ) {
                                     Icon(Icons.Rounded.Group, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text(if (castState.syncConnecting) "Đang nối..." else "Tham gia", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text(
+                                        text = if (castState.syncConnecting) "Đang nối..." else "Tham gia",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 Row(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 38.dp)
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(palette.accent)
                                         .clickable(enabled = !castState.syncConnecting) {
                                             onJoinOrCreateRoom(roomInput, "host")
                                         }
-                                        .padding(vertical = 9.dp),
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
                                 ) {
                                     Icon(Icons.Rounded.Radio, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text("Tạo phòng mới", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text(
+                                        text = "Tạo phòng mới",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         } else {
@@ -814,18 +846,19 @@ private fun CastModeTab(
 private fun CastMiniIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
-    tint: Color = Color(0xFF334155),
+    tint: Color? = null,
     onClick: () -> Unit,
 ) {
+    val palette = LocalTnhacPalette.current
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(28.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(Color.White)
-            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(8.dp))
+            .background(Color.White.copy(alpha = 0.92f))
+            .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(15.dp))
+        Icon(icon, contentDescription = contentDescription, tint = tint ?: palette.heading, modifier = Modifier.size(15.dp))
     }
 }

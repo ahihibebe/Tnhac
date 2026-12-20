@@ -69,6 +69,8 @@ internal object WidgetGlassRenderer {
             "violet" -> "violet"
             "emerald" -> "emerald"
             "amber" -> "amber"
+            "black" -> "black"
+            "white" -> "white"
             else -> if (isCatPaw) "pink" else "sky"
         }
         return when (resolved) {
@@ -111,6 +113,26 @@ internal object WidgetGlassRenderer {
                 fillStart = 0xFFFBBF24.toInt(),
                 fillEnd = 0xFFF97316.toInt(),
                 softTint = 0xFFFFFBEB.toInt(),
+            )
+            "black" -> ThemeColors(
+                accent = 0xFF18181B.toInt(),
+                accentStrong = 0xFF09090B.toInt(),
+                accentBorder = 0xFF71717A.toInt(),
+                heading = 0xFF09090B.toInt(),
+                muted = 0xD93F3F46.toInt(),
+                fillStart = 0xFF52525B.toInt(),
+                fillEnd = 0xFF09090B.toInt(),
+                softTint = 0xFFF4F4F5.toInt(),
+            )
+            "white" -> ThemeColors(
+                accent = 0xFF475569.toInt(),
+                accentStrong = 0xFF334155.toInt(),
+                accentBorder = 0xFFCBD5E1.toInt(),
+                heading = 0xFF0F172A.toInt(),
+                muted = 0xD9475569.toInt(),
+                fillStart = 0xFFCBD5E1.toInt(),
+                fillEnd = 0xFF64748B.toInt(),
+                softTint = 0xFFFFFFFF.toInt(),
             )
             else -> ThemeColors( // pink
                 accent = 0xFFDB2777.toInt(),

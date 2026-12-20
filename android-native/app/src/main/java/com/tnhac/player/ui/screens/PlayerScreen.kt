@@ -143,6 +143,7 @@ fun PlayerScreen(
     onCancelSleep: () -> Unit,
     onSetSystemVolume: (Float) -> Unit,
     onToggleMute: () -> Unit,
+    onRefreshSystemAudio: () -> Unit = {},
     onCloseApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -625,7 +626,11 @@ fun PlayerScreen(
                                 track = track,
                                 isFavorite = isFavorite,
                                 volumePopupOpen = volumePopupOpen,
-                                onToggleVolumePopup = { volumePopupOpen = !volumePopupOpen },
+                                onToggleVolumePopup = {
+                                    val opening = !volumePopupOpen
+                                    if (opening) onRefreshSystemAudio()
+                                    volumePopupOpen = opening
+                                },
                                 onDismissVolumePopup = { volumePopupOpen = false },
                                 onSetSystemVolume = onSetSystemVolume,
                                 onToggleMute = onToggleMute,
@@ -685,7 +690,11 @@ fun PlayerScreen(
                         track = track,
                         isFavorite = isFavorite,
                         volumePopupOpen = volumePopupOpen,
-                        onToggleVolumePopup = { volumePopupOpen = !volumePopupOpen },
+                        onToggleVolumePopup = {
+                            val opening = !volumePopupOpen
+                            if (opening) onRefreshSystemAudio()
+                            volumePopupOpen = opening
+                        },
                         onDismissVolumePopup = { volumePopupOpen = false },
                         onSetSystemVolume = onSetSystemVolume,
                         onToggleMute = onToggleMute,
@@ -816,15 +825,16 @@ private fun PlayerControlsSection(
                             else -> Icons.Rounded.VolumeUp
                         },
                         contentDescription = "Âm lượng",
-                        tint = if (sysAudio.isBluetooth && !sysAudio.isMuted) Color(0xFF0284C7) else palette.accent,
+                        tint = palette.accent,
                         modifier = Modifier.size(17.dp),
                     )
                 }
 
                 if (volumePopupOpen) {
                     val volDensity = LocalDensity.current
-                    val popupYOffsetPx = with(volDensity) { (-68).dp.roundToPx() }
+                    val popupYOffsetPx = with(volDensity) { (if (sysAudio.isBluetooth) -68 else -46).dp.roundToPx() }
                     val popupXOffsetPx = with(volDensity) { (-4).dp.roundToPx() }
+                    val volumePercentText = "${(if (sysAudio.isMuted) 0 else (sysAudio.volumeFraction * 100).toInt())}%"
                     Popup(
                         alignment = Alignment.TopStart,
                         offset = IntOffset(popupXOffsetPx, popupYOffsetPx),
@@ -833,7 +843,7 @@ private fun PlayerControlsSection(
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(176.dp)
+                                .width(if (sysAudio.isBluetooth) 210.dp else 184.dp)
                                 .tnhacGlassPanel(
                                     shape = RoundedCornerShape(13.dp),
                                     alpha = appearance.cardOpacity.coerceAtLeast(0.88f),
@@ -844,53 +854,51 @@ private fun PlayerControlsSection(
                                 .padding(horizontal = 9.dp, vertical = 7.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
+                                if (sysAudio.isBluetooth) {
                                     Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        if (sysAudio.isBluetooth) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Bluetooth,
                                                 contentDescription = null,
-                                                tint = Color(0xFF0284C7),
-                                                modifier = Modifier.size(11.dp),
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = sysAudio.deviceName.ifBlank { "Thiết bị Bluetooth" },
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.heading,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Clip,
+                                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                                             )
                                         }
-                                        Text(
-                                            text = if (sysAudio.isBluetooth) {
-                                                sysAudio.deviceName.ifBlank { "Bluetooth" }
-                                            } else {
-                                                "Âm lượng"
-                                            },
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (sysAudio.isBluetooth) Color(0xFF0284C7) else palette.heading,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(palette.accentSoftBg)
-                                            .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                    ) {
-                                        Text(
-                                            text = "${(if (sysAudio.isMuted) 0 else (sysAudio.volumeFraction * 100).toInt())}%",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = palette.accentStrong,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(palette.accentSoftBg)
+                                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                        ) {
+                                            Text(
+                                                text = volumePercentText,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = palette.accentStrong,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                                 Row(
@@ -918,7 +926,7 @@ private fun PlayerControlsSection(
                                                 else -> Icons.Rounded.VolumeUp
                                             },
                                             contentDescription = "Tắt/bật tiếng",
-                                            tint = if (sysAudio.isBluetooth && !sysAudio.isMuted) Color(0xFF0284C7) else palette.accent,
+                                            tint = palette.accent,
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
@@ -931,9 +939,27 @@ private fun PlayerControlsSection(
                                             isDraggingVolume = false
                                             autoHideSeq += 1
                                         },
-                                        accentColor = if (sysAudio.isBluetooth) Color(0xFF0284C7) else palette.accent,
+                                        accentColor = palette.accent,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (!sysAudio.isBluetooth) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(palette.accentSoftBg)
+                                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                        ) {
+                                            Text(
+                                                text = volumePercentText,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = palette.accentStrong,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

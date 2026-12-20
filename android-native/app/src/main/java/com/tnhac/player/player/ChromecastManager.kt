@@ -188,68 +188,98 @@ class ChromecastManager(
             _state.update { it.copy(error = "Thiết bị không hỗ trợ quét NSD Chromecast.") }
             return
         }
+        val hadPreviousScan = castDiscoveryListener != null
         stopCastScan()
         acquireMulticastLock()
         _state.update { it.copy(isScanning = true, error = "", message = "") }
 
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) = Unit
+        castScanStopJob = scope.launch {
+            if (hadPreviousScan) {
+                delay(180L)
+            }
+            lateinit var listener: NsdManager.DiscoveryListener
+            listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(serviceType: String) = Unit
 
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.contains("_googlecast")) return
-                runCatching {
-                    nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (castDiscoveryListener !== listener) return
+                    if (!serviceInfo.serviceType.contains("_googlecast")) return
+                    runCatching {
+                        nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
 
-                        override fun onServiceResolved(resolved: NsdServiceInfo) {
-                            val hostIp = resolved.host?.hostAddress?.takeIf { it.isNotBlank() } ?: return
-                            val attrs = resolved.attributes
-                            val friendly = attrs["fn"]?.let { String(it, StandardCharsets.UTF_8) }?.trim()
-                                .orEmpty().ifBlank { resolved.serviceName }
-                            val model = attrs["md"]?.let { String(it, StandardCharsets.UTF_8) }?.trim().orEmpty()
-                            val id = attrs["id"]?.let { String(it, StandardCharsets.UTF_8) }?.trim()
-                                .orEmpty().ifBlank { "$hostIp:${resolved.port}" }
-                            val activeId = _state.value.activeDevice?.id
-                            val dev = CastDeviceUi(
-                                id = id,
-                                name = friendly,
-                                modelName = model,
-                                ip = hostIp,
-                                port = if (resolved.port > 0) resolved.port else 8009,
-                                isConnected = activeId == id,
-                            )
-                            discoveredMap[id] = dev
-                            _state.update { s ->
-                                s.copy(
-                                    devices = discoveredMap.values.sortedBy { it.name.lowercase() },
-                                    error = "",
+                            override fun onServiceResolved(resolved: NsdServiceInfo) {
+                                val hostIp = resolved.host?.hostAddress?.takeIf { it.isNotBlank() } ?: return
+                                val attrs = resolved.attributes
+                                val friendly = attrs["fn"]?.let { String(it, StandardCharsets.UTF_8) }?.trim()
+                                    .orEmpty().ifBlank { resolved.serviceName }
+                                val model = attrs["md"]?.let { String(it, StandardCharsets.UTF_8) }?.trim().orEmpty()
+                                val id = attrs["id"]?.let { String(it, StandardCharsets.UTF_8) }?.trim()
+                                    .orEmpty().ifBlank { "$hostIp:${resolved.port}" }
+                                val activeId = _state.value.activeDevice?.id
+                                val dev = CastDeviceUi(
+                                    id = id,
+                                    name = friendly,
+                                    modelName = model,
+                                    ip = hostIp,
+                                    port = if (resolved.port > 0) resolved.port else 8009,
+                                    isConnected = activeId == id,
                                 )
+                                discoveredMap[id] = dev
+                                _state.update { s ->
+                                    s.copy(
+                                        devices = discoveredMap.values.sortedBy { it.name.lowercase() },
+                                        error = "",
+                                    )
+                                }
                             }
+                        })
+                    }
+                }
+
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
+
+                override fun onDiscoveryStopped(serviceType: String) {
+                    if (castDiscoveryListener === listener) {
+                        castDiscoveryListener = null
+                        _state.update { it.copy(isScanning = false) }
+                    }
+                }
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    if (castDiscoveryListener === listener) {
+                        castDiscoveryListener = null
+                        if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) {
+                            _state.update { it.copy(isScanning = false) }
+                        } else {
+                            _state.update { it.copy(isScanning = false, error = "Không thể quét Wi-Fi (mã $errorCode).") }
                         }
-                    })
+                    }
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    if (castDiscoveryListener === listener) {
+                        castDiscoveryListener = null
+                        _state.update { it.copy(isScanning = false) }
+                    }
                 }
             }
 
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
-            override fun onDiscoveryStopped(serviceType: String) = Unit
+            castDiscoveryListener = listener
+            val started = runCatching {
+                nsd.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            }.onFailure { err ->
+                if (castDiscoveryListener === listener) {
+                    castDiscoveryListener = null
+                }
+                _state.update { it.copy(isScanning = false, error = "Không khởi tạo được quét Chromecast: ${err.message ?: ""}") }
+            }.isSuccess
 
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                _state.update { it.copy(isScanning = false, error = "Không thể quét Wi-Fi (mã $errorCode).") }
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-        }
-
-        castDiscoveryListener = listener
-        runCatching {
-            nsd.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
-        }.onFailure { err ->
-            _state.update { it.copy(isScanning = false, error = "Không khởi tạo được quét Chromecast: ${err.message ?: ""}") }
-        }
-
-        castScanStopJob = scope.launch {
+            if (!started) return@launch
             delay(8_000L)
-            stopCastScan()
+            if (castDiscoveryListener === listener) {
+                stopCastScan()
+            }
         }
     }
 

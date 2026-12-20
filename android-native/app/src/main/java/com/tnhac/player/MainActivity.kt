@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -419,15 +420,12 @@ private fun TnhacNativeRoot(
         }
     }
 
-    val marqueeText = remember(appearance.marqueeLines, uiState.systemAudio.isBluetooth, uiState.systemAudio.deviceName) {
-        val lines = appearance.marqueeLines.ifEmpty { DEFAULT_MARQUEE_LINES }.joinToString("   •   ")
-        if (uiState.systemAudio.isBluetooth) {
-            val btLabel = uiState.systemAudio.deviceName.ifBlank { "Bluetooth" }
-            "Bluetooth · $btLabel   •   $lines"
-        } else {
-            lines
-        }
+    val marqueeLinesText = remember(appearance.marqueeLines) {
+        appearance.marqueeLines.ifEmpty { DEFAULT_MARQUEE_LINES }.joinToString("   •   ")
     }
+    val btDeviceName = uiState.systemAudio.deviceName.ifBlank { "thiết bị Bluetooth" }
+    val castActiveDeviceName = castState.activeDevice?.name?.trim().orEmpty()
+    val syncRoomCode = castState.syncRoomCode.trim()
 
     CompositionLocalProvider(LocalTapEffects provides tapEffects) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -527,27 +525,96 @@ private fun TnhacNativeRoot(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dp),
                         ) {
+                            var hasStatusSegment = false
                             if (uiState.systemAudio.isBluetooth) {
+                                hasStatusSegment = true
+                                Text(
+                                    text = "Đã kết nối ",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tickerText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                                 Icon(
                                     imageVector = Icons.Rounded.Bluetooth,
-                                    contentDescription = null,
-                                    tint = Color(0xFF0284C7),
+                                    contentDescription = "Bluetooth",
+                                    tint = palette.accent,
                                     modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = " $btDeviceName",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tickerText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (castActiveDeviceName.isNotEmpty()) {
+                                if (hasStatusSegment) {
+                                    Text(
+                                        text = "   •   ",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.tickerText,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                hasStatusSegment = true
+                                Text(
+                                    text = "Đang phát trên $castActiveDeviceName",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tickerText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (castState.syncConnected && syncRoomCode.isNotEmpty()) {
+                                if (hasStatusSegment) {
+                                    Text(
+                                        text = "   •   ",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.tickerText,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                hasStatusSegment = true
+                                Text(
+                                    text = "Hiện đang nghe chung cùng Wifi ở phòng $syncRoomCode",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tickerText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (hasStatusSegment) {
+                                Text(
+                                    text = "   •   ",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.tickerText,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                             Text(
-                                text = marqueeText,
+                                text = marqueeLinesText,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.tickerText,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Clip,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dp),
                             )
                         }
 
@@ -567,7 +634,7 @@ private fun TnhacNativeRoot(
                             Icon(
                                 imageVector = if (uiState.systemAudio.isBluetooth) Icons.Rounded.Bluetooth else Icons.Rounded.Cast,
                                 contentDescription = "Phát qua thiết bị ngoài",
-                                tint = if (uiState.systemAudio.isBluetooth) Color(0xFF0284C7) else palette.accent,
+                                tint = palette.accent,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -902,6 +969,7 @@ private fun TnhacNativeRoot(
                         onCancelSleep = controller::cancelSleepTimer,
                         onSetSystemVolume = controller::setSystemVolumeFraction,
                         onToggleMute = controller::toggleMuteSystemVolume,
+                        onRefreshSystemAudio = controller::refreshSystemAudio,
                         onCloseApp = onCloseApp,
                     )
 
@@ -987,14 +1055,35 @@ private fun TnhacNativeRoot(
             onOpenSystemOutput = {
                 val candidates = buildList {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        add(Intent("com.android.settings.panel.action.MEDIA_OUTPUT"))
+                        add(
+                            Intent("com.android.settings.panel.action.MEDIA_OUTPUT")
+                                .putExtra("com.android.settings.panel.extra.PACKAGE_NAME", context.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                        add(
+                            Intent("android.settings.panel.action.MEDIA_OUTPUT")
+                                .putExtra("com.android.settings.panel.extra.PACKAGE_NAME", context.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
                     }
-                    add(Intent(Settings.ACTION_CAST_SETTINGS))
-                    add(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    add(Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    add(Intent("android.settings.WIFI_DISPLAY_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    add(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    add(Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
+                var opened = false
                 for (intent in candidates) {
-                    val ok = runCatching { context.startActivity(intent) }.isSuccess
-                    if (ok) break
+                    if (runCatching { context.startActivity(intent) }.isSuccess) {
+                        opened = true
+                        break
+                    }
+                }
+                if (!opened) {
+                    Toast.makeText(
+                        context,
+                        "Không mở được hộp thoại Cast hệ thống.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
             },
             onChangeDeviceName = controller.chromecastManager::setDeviceName,
