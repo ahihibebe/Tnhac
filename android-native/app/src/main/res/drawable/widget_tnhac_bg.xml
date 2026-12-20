@@ -1,38 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Subtle outer bottom shadow -->
-    <item android:top="3dp" android:left="1dp" android:right="1dp">
+    <item android:top="4dp" android:left="2dp" android:right="2dp">
         <shape android:shape="rectangle">
-            <solid android:color="#1A0F172A" />
-            <corners android:radius="24dp" />
+            <solid android:color="#260F172A" />
+            <corners android:radius="22dp" />
         </shape>
     </item>
-    <!-- 3D frosted glass shell -->
+    <!-- Luminous transparent 3D glass shell -->
     <item android:bottom="3dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:startColor="#99FFFFFF"
-                android:centerColor="#59FFFFFF"
-                android:endColor="#66E2E8F0" />
-            <corners android:radius="24dp" />
+                android:startColor="#48FFFFFF"
+                android:centerColor="#22FFFFFF"
+                android:endColor="#38E2E8F0" />
+            <corners android:radius="22dp" />
             <stroke
-                android:width="1.5dp"
-                android:color="#E6FFFFFF" />
+                android:width="1.6dp"
+                android:color="#EBFFFFFF" />
         </shape>
     </item>
-    <!-- Inner frosted highlight plate -->
-    <item android:top="5dp" android:bottom="8dp" android:left="5dp" android:right="5dp">
+    <!-- Inner subtle refraction border -->
+    <item android:top="4dp" android:bottom="7dp" android:left="4dp" android:right="4dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:startColor="#55FFFFFF"
-                android:centerColor="#1AFFFFFF"
-                android:endColor="#38F1F5F9" />
-            <corners android:radius="19dp" />
+                android:startColor="#26FFFFFF"
+                android:centerColor="#08FFFFFF"
+                android:endColor="#1EF1F5F9" />
+            <corners android:radius="18dp" />
             <stroke
-                android:width="1dp"
-                android:color="#B3FFFFFF" />
+                android:width="0.9dp"
+                android:color="#A6FFFFFF" />
         </shape>
     </item>
 </layer-list>

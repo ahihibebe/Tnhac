@@ -4,7 +4,7 @@
     android:initialLayout="@layout/widget_tnhac_lyrics"
     android:minWidth="250dp"
     android:minHeight="110dp"
-    android:minResizeWidth="180dp"
+    android:minResizeWidth="110dp"
     android:minResizeHeight="72dp"
     android:previewImage="@drawable/widget_preview_lyrics"
     android:resizeMode="horizontal|vertical"

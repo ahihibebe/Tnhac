@@ -4,7 +4,7 @@
     android:initialLayout="@layout/widget_tnhac_player"
     android:minWidth="250dp"
     android:minHeight="110dp"
-    android:minResizeWidth="180dp"
+    android:minResizeWidth="110dp"
     android:minResizeHeight="60dp"
     android:previewImage="@drawable/widget_preview_player"
     android:resizeMode="horizontal|vertical"

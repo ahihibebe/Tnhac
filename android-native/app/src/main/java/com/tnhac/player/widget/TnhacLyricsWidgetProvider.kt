@@ -172,16 +172,20 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val (wDp, hDp) = WidgetGlassRenderer.resolveWidgetSizeDp(context, options, 264, 136)
 
-            val isCompact = hDp < 106
-            val isLarge = !isCompact && hDp >= 168
+            val aspect = wDp.toFloat() / hDp.coerceAtLeast(1).toFloat()
+            val isSquare = wDp >= 108 && hDp >= 108 && aspect in 0.72f..1.35f
+            val isCompact = !isSquare && hDp < 106
+            val isLarge = !isSquare && !isCompact && hDp >= 168
 
             val layoutId = when {
+                isSquare -> R.layout.widget_tnhac_lyrics_square
                 isCompact -> R.layout.widget_tnhac_lyrics_compact
                 isLarge -> R.layout.widget_tnhac_lyrics_large
                 else -> R.layout.widget_tnhac_lyrics
             }
 
             val scale = when {
+                isSquare -> (min(wDp, hDp) / 164f).coerceIn(0.76f, 1.58f)
                 isCompact -> min(wDp / 260f, hDp / 82f).coerceIn(0.76f, 1.18f)
                 isLarge -> min(wDp / 276f, hDp / 192f).coerceIn(0.92f, 1.52f)
                 else -> min(wDp / 264f, hDp / 138f).coerceIn(0.84f, 1.28f)
@@ -195,7 +199,7 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             val glassBmp = WidgetGlassRenderer.renderGlass3dCard(
                 widthDp = wDp,
                 heightDp = hDp,
-                outerRadiusDp = (if (isCompact) 20f else 24f) * min(scale, 1.2f),
+                outerRadiusDp = (if (isCompact) 20f else 24f) * min(scale, 1.18f),
                 glassOpacity = state.glassOpacity,
                 glass3dEnabled = state.glass3dEnabled,
                 density = density,
@@ -203,14 +207,15 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             )
             views.setImageViewBitmap(R.id.lyrics_widget_bg, glassBmp)
 
-            // Header knitted / cover icon & track info scaled proportionally
+            // Header knitted / cover icon & track info scaled proportionally (Binder-safe!)
             val iconDp = when {
+                isSquare -> (24f * scale).coerceIn(20f, 38f)
                 isCompact -> (32f * scale).coerceIn(26f, 44f)
                 isLarge -> (28f * scale).coerceIn(24f, 40f)
                 else -> (22f * scale).coerceIn(19f, 32f)
             }
             WidgetGlassRenderer.setViewSquareDp(views, R.id.lyrics_widget_icon, iconDp)
-            val iconPx = (iconDp * density).toInt().coerceIn(64, 144)
+            val iconPx = (iconDp * 1.6f).toInt().coerceIn(48, 84)
             val coverBmp = WidgetGlassRenderer.loadRoundedCoverBitmap(context, state.coverUri, iconPx, 0.28f)
             if (coverBmp != null) {
                 views.setImageViewBitmap(R.id.lyrics_widget_icon, coverBmp)
@@ -224,17 +229,18 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.lyrics_widget_title,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 12f else if (isCompact) 10f else 11f) * scale).coerceIn(9f, 16f),
+                ((if (isLarge) 12f else if (isSquare) 10.5f else if (isCompact) 10f else 11f) * scale).coerceIn(9f, 16f),
             )
 
-            // Active theme-colored glossy Play/Pause button scaled proportionally
+            // Active theme-colored glossy Play/Pause button scaled proportionally (Binder-safe <= 96px!)
             val playDp = when {
+                isSquare -> (28f * scale).coerceIn(24f, 44f)
                 isCompact -> (34f * scale).coerceIn(28f, 44f)
                 isLarge -> (36f * scale).coerceIn(32f, 50f)
                 else -> (32f * scale).coerceIn(28f, 42f)
             }
             val playBmp = WidgetGlassRenderer.renderPlayButton(
-                sizePx = (playDp * density).toInt().coerceIn(88, 160),
+                sizePx = (playDp * 1.85f).toInt().coerceIn(64, 96),
                 theme = theme,
                 isPlaying = state.isPlaying,
                 isCatPaw = isCatPaw,
@@ -242,11 +248,11 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             views.setImageViewBitmap(R.id.lyrics_btn_play, playBmp)
             WidgetGlassRenderer.setViewSquareDp(views, R.id.lyrics_btn_play, playDp)
 
-            if (!isCompact) {
+            if (!isCompact && !isSquare) {
                 val stepDp = (playDp * 0.82f).coerceIn(22f, 40f)
                 val showSteps = wDp >= 215
                 if (showSteps) {
-                    val stepPx = (stepDp * density).toInt().coerceIn(68, 128)
+                    val stepPx = (stepDp * 1.8f).toInt().coerceIn(52, 76)
                     val prevBmp = WidgetGlassRenderer.renderStepButton(stepPx, theme, isNext = false, isCatPaw = isCatPaw)
                     val nextBmp = WidgetGlassRenderer.renderStepButton(stepPx, theme, isNext = true, isCatPaw = isCatPaw)
                     views.setImageViewBitmap(R.id.lyrics_btn_prev, prevBmp)
@@ -269,7 +275,7 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.lyrics_line_active,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 15f else if (isCompact) 12.5f else 13.5f) * scale).coerceIn(11.5f, 21f),
+                ((if (isLarge) 15f else if (isSquare) 12.8f else if (isCompact) 12.5f else 13.5f) * scale).coerceIn(11f, 21f),
             )
 
             if (!isCompact) {
@@ -278,7 +284,7 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
                 views.setTextViewTextSize(
                     R.id.lyrics_line_prev,
                     TypedValue.COMPLEX_UNIT_SP,
-                    ((if (isLarge) 11.5f else 11f) * scale).coerceIn(9.5f, 16f),
+                    ((if (isLarge) 11.5f else if (isSquare) 10.5f else 11f) * scale).coerceIn(9f, 16f),
                 )
                 views.setViewVisibility(R.id.lyrics_line_prev, if (state.prevLine.isNotBlank()) View.VISIBLE else View.INVISIBLE)
             }
@@ -288,7 +294,7 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.lyrics_line_next1,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 12f else if (isCompact) 10.5f else 11f) * scale).coerceIn(9.5f, 16.5f),
+                ((if (isLarge) 12f else if (isSquare) 10.5f else if (isCompact) 10.5f else 11f) * scale).coerceIn(9f, 16.5f),
             )
             views.setViewVisibility(R.id.lyrics_line_next1, if (state.nextLine1.isNotBlank()) View.VISIBLE else View.GONE)
 

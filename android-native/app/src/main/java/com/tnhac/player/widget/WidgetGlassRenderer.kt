@@ -149,7 +149,7 @@ internal object WidgetGlassRenderer {
         } else {
             if (minH > 0) minH else defaultH
         }
-        return w.coerceIn(140, 620) to h.coerceIn(56, 480)
+        return w.coerceIn(104, 620) to h.coerceIn(56, 520)
     }
 
     /** Safely resizes a RemoteViews child view in dp on API 31+ (gracefully no-op on API 26–30). */
@@ -187,43 +187,56 @@ internal object WidgetGlassRenderer {
         density: Float,
         accentColor: Int,
     ): Bitmap {
-        val safeDensity = density.coerceIn(1.25f, 2.75f)
-        val rawW = (widthDp.coerceIn(150, 560) * safeDensity).roundToInt()
-        val rawH = (heightDp.coerceIn(56, 440) * safeDensity).roundToInt()
-        // Keep Bitmap crisp while staying well below Android RemoteViews Binder IPC limit
-        val scaleDown = min(1f, min(880f / rawW.toFloat(), 660f / rawH.toFloat()))
-        val w = max(140, (rawW * scaleDown).roundToInt())
-        val h = max(56, (rawH * scaleDown).roundToInt())
+        val safeDensity = density.coerceIn(1.2f, 2.2f)
+        val clampedWDp = widthDp.coerceIn(104, 580)
+        val clampedHDp = heightDp.coerceIn(56, 500)
+        val rawW = (clampedWDp * safeDensity).roundToInt()
+        val rawH = (clampedHDp * safeDensity).roundToInt()
+        // CRITICAL: Keep total ARGB_8888 pixels <= ~82,000 (~328 KB) so RemoteViews
+        // NEVER exceed Android's 1 MB Binder IPC limit (which silently drops updates!).
+        val maxDimScale = min(400f / rawW.toFloat(), 320f / rawH.toFloat())
+        val areaScale = kotlin.math.sqrt(80_000f / max(1f, rawW.toFloat() * rawH.toFloat()))
+        val scaleDown = min(1f, min(maxDimScale, areaScale))
+        val w = max(112, (rawW * scaleDown).roundToInt())
+        val h = max(60, (rawH * scaleDown).roundToInt())
         val px = safeDensity * scaleDown
 
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        val padBottom = if (glass3dEnabled) 5.5f * px else 1.5f * px
-        val padSide = if (glass3dEnabled) 3.0f * px else 1.5f * px
-        val padTop = if (glass3dEnabled) 2.0f * px else 1.5f * px
+        val padBottom = if (glass3dEnabled) 4.8f * px else 1.2f * px
+        val padSide = if (glass3dEnabled) 2.6f * px else 1.2f * px
+        val padTop = if (glass3dEnabled) 1.6f * px else 1.2f * px
         val outerRect = RectF(padSide, padTop, w - padSide, h - padBottom)
-        val outerR = (outerRadiusDp * px).coerceAtMost(min(outerRect.width(), outerRect.height()) * 0.42f)
+        val outerR = (outerRadiusDp * px).coerceAtMost(min(outerRect.width(), outerRect.height()) * 0.36f)
 
-        // True linear transparency mapped cleanly from 6% (crystal clear!) -> 75% (milky frosted!)
+        // True linear transparency mapped cleanly from 6% (crystal clear!) -> 75% (frosted milk glass!)
         val g = glassOpacity.coerceIn(0.06f, 0.90f)
 
         if (glass3dEnabled) {
-            // Layered soft floating elevation drop shadow
+            // Outer-only floating elevation drop shadow (punches out interior via DST_OUT
+            // so translucent white glass stays luminous crystal instead of turning smoky grey!)
+            val layerSave = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
             for (layer in 0 until 4) {
-                val expand = (layer + 1) * 1.1f * px
+                val expand = (layer + 1) * 0.95f * px
                 val shRect = RectF(
-                    outerRect.left - expand * 0.2f,
-                    outerRect.top + (1.8f + layer * 1.1f) * px,
-                    outerRect.right + expand * 0.2f,
-                    outerRect.bottom + expand * 0.95f,
+                    outerRect.left - expand * 0.25f,
+                    outerRect.top + (1.5f + layer * 0.9f) * px,
+                    outerRect.right + expand * 0.25f,
+                    outerRect.bottom + expand * 0.85f,
                 )
+                paint.xfermode = null
                 paint.style = Paint.Style.FILL
                 paint.shader = null
-                paint.color = withAlpha(0xFF0F172A.toInt(), 0.085f - layer * 0.018f)
-                canvas.drawRoundRect(shRect, outerR + expand * 0.35f, outerR + expand * 0.35f, paint)
+                paint.color = withAlpha(0xFF0F172A.toInt(), 0.12f - layer * 0.024f)
+                canvas.drawRoundRect(shRect, outerR + expand * 0.3f, outerR + expand * 0.3f, paint)
             }
+            paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            paint.color = Color.BLACK
+            canvas.drawRoundRect(outerRect, outerR, outerR, paint)
+            paint.xfermode = null
+            canvas.restoreToCount(layerSave)
         }
 
         // Main translucent glass body (respects g faithfully!)
@@ -377,7 +390,7 @@ internal object WidgetGlassRenderer {
         isPlaying: Boolean,
         isCatPaw: Boolean,
     ): Bitmap {
-        val s = sizePx.coerceIn(72, 168)
+        val s = sizePx.coerceIn(64, 100)
         val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -458,7 +471,7 @@ internal object WidgetGlassRenderer {
         isNext: Boolean,
         isCatPaw: Boolean,
     ): Bitmap {
-        val s = sizePx.coerceIn(60, 144)
+        val s = sizePx.coerceIn(52, 80)
         val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -517,8 +530,8 @@ internal object WidgetGlassRenderer {
         fraction: Float,
         theme: ThemeColors,
     ): Bitmap {
-        val w = widthPx.coerceIn(120, 720)
-        val h = heightPx.coerceIn(8, 18)
+        val w = widthPx.coerceIn(100, 280)
+        val h = heightPx.coerceIn(6, 12)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)

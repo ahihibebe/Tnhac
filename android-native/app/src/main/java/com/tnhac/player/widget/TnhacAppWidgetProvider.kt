@@ -195,16 +195,20 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val (wDp, hDp) = WidgetGlassRenderer.resolveWidgetSizeDp(context, options, 264, 132)
 
-            val isCompact = hDp < 104 || wDp < 200
-            val isLarge = !isCompact && hDp >= 166
+            val aspect = wDp.toFloat() / hDp.coerceAtLeast(1).toFloat()
+            val isSquare = wDp >= 108 && hDp >= 108 && aspect in 0.72f..1.35f
+            val isCompact = !isSquare && (hDp < 104 || wDp < 195)
+            val isLarge = !isSquare && !isCompact && hDp >= 166
 
             val layoutId = when {
+                isSquare -> R.layout.widget_tnhac_player_square
                 isCompact -> R.layout.widget_tnhac_player_compact
                 isLarge -> R.layout.widget_tnhac_player_large
                 else -> R.layout.widget_tnhac_player
             }
 
             val scale = when {
+                isSquare -> (min(wDp, hDp) / 164f).coerceIn(0.74f, 1.55f)
                 isCompact -> min(wDp / 260f, hDp / 76f).coerceIn(0.76f, 1.18f)
                 isLarge -> min(wDp / 280f, hDp / 196f).coerceIn(0.92f, 1.48f)
                 else -> min(wDp / 264f, hDp / 138f).coerceIn(0.84f, 1.24f)
@@ -215,11 +219,11 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             val isCatPaw = state.playStyleId == "cat-paw"
             val density = context.resources.displayMetrics.density
 
-            // Real 3D crystal-glass card bitmap sized cleanly to exact widget dimensions
+            // Real 3D crystal-glass card bitmap sized cleanly to exact widget dimensions (Binder-safe!)
             val glassBmp = WidgetGlassRenderer.renderGlass3dCard(
                 widthDp = wDp,
                 heightDp = hDp,
-                outerRadiusDp = (if (isCompact) 20f else 24f) * min(scale, 1.2f),
+                outerRadiusDp = (if (isCompact) 20f else if (isSquare) 24f else 24f) * min(scale, 1.18f),
                 glassOpacity = state.glassOpacity,
                 glass3dEnabled = state.glass3dEnabled,
                 density = density,
@@ -227,27 +231,28 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             )
             views.setImageViewBitmap(R.id.widget_card_bg, glassBmp)
 
-            // Theme-matched 3D Play / Pause / Prev / Next buttons
+            // Theme-matched 3D Play / Pause / Prev / Next buttons (Binder-safe <= 96px!)
             val playDp = when {
+                isSquare -> (34f * scale).coerceIn(26f, 52f)
                 isCompact -> (34f * scale).coerceIn(28f, 44f)
                 isLarge -> (44f * scale).coerceIn(38f, 60f)
                 else -> (38f * scale).coerceIn(32f, 48f)
             }
-            val stepDp = (playDp * 0.82f).coerceIn(24f, 48f)
+            val stepDp = (playDp * 0.80f).coerceIn(22f, 44f)
             val playBmp = WidgetGlassRenderer.renderPlayButton(
-                sizePx = (playDp * density).toInt().coerceIn(88, 168),
+                sizePx = (playDp * 1.85f).toInt().coerceIn(68, 96),
                 theme = theme,
                 isPlaying = state.isPlaying,
                 isCatPaw = isCatPaw,
             )
             val prevBmp = WidgetGlassRenderer.renderStepButton(
-                sizePx = (stepDp * density).toInt().coerceIn(72, 144),
+                sizePx = (stepDp * 1.85f).toInt().coerceIn(56, 76),
                 theme = theme,
                 isNext = false,
                 isCatPaw = isCatPaw,
             )
             val nextBmp = WidgetGlassRenderer.renderStepButton(
-                sizePx = (stepDp * density).toInt().coerceIn(72, 144),
+                sizePx = (stepDp * 1.85f).toInt().coerceIn(56, 76),
                 theme = theme,
                 isNext = true,
                 isCatPaw = isCatPaw,
@@ -260,14 +265,32 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_btn_next, stepDp)
 
             // Hide prev/next only if compact widget is squeezed ultra-narrow
-            val stepVisibility = if (isCompact && wDp < 185) View.GONE else View.VISIBLE
+            val stepVisibility = if ((isCompact && wDp < 185) || (isSquare && wDp < 130)) View.GONE else View.VISIBLE
             views.setViewVisibility(R.id.widget_btn_prev, stepVisibility)
             views.setViewVisibility(R.id.widget_btn_next, stepVisibility)
 
-            // Header knitted yarn icon & label (medium & large layouts)
+            // Progress bar (medium, large, and square layouts)
             if (!isCompact) {
+                val frac = if (state.durationMs > 0L) {
+                    (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val progHeightDp = (if (isSquare) 3.6f * scale else 4.2f * scale).coerceIn(3.2f, 6.5f)
+                val progBmp = WidgetGlassRenderer.renderProgressBar(
+                    widthPx = (wDp * 0.9f).toInt().coerceIn(120, 260),
+                    heightPx = (progHeightDp * 1.8f).toInt().coerceIn(6, 12),
+                    fraction = frac,
+                    theme = theme,
+                )
+                views.setImageViewBitmap(R.id.widget_progress_img, progBmp)
+                WidgetGlassRenderer.setViewHeightDp(views, R.id.widget_progress_img, progHeightDp)
+            }
+
+            // Header knitted yarn icon & time label (medium & large layouts only)
+            if (!isCompact && !isSquare) {
                 val hdrIconDp = ((if (isLarge) 20f else 18f) * scale).coerceIn(15f, 28f)
-                WidgetGlassRenderer.loadCircularDrawableBitmap(context, R.drawable.widget_knitted_default_icon, 64)?.let {
+                WidgetGlassRenderer.loadCircularDrawableBitmap(context, R.drawable.widget_knitted_default_icon, 48)?.let {
                     views.setImageViewBitmap(R.id.widget_header_icon, it)
                 }
                 WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_header_icon, hdrIconDp)
@@ -277,21 +300,6 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
                     TypedValue.COMPLEX_UNIT_SP,
                     ((if (isLarge) 11.5f else 10.5f) * scale).coerceIn(9.5f, 15f),
                 )
-
-                val frac = if (state.durationMs > 0L) {
-                    (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                val progHeightDp = (4.2f * scale).coerceIn(3.5f, 7f)
-                val progBmp = WidgetGlassRenderer.renderProgressBar(
-                    widthPx = (wDp * 1.6f).toInt().coerceIn(220, 680),
-                    heightPx = (progHeightDp * density).toInt().coerceIn(8, 18),
-                    fraction = frac,
-                    theme = theme,
-                )
-                views.setImageViewBitmap(R.id.widget_progress_img, progBmp)
-                WidgetGlassRenderer.setViewHeightDp(views, R.id.widget_progress_img, progHeightDp)
 
                 views.setTextViewText(
                     R.id.widget_time,
@@ -326,23 +334,24 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.widget_title,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 14.5f else if (isCompact) 12.5f else 13f) * scale).coerceIn(11f, 20f),
+                ((if (isLarge) 14.5f else if (isSquare) 12.2f else if (isCompact) 12.5f else 13f) * scale).coerceIn(10.5f, 20f),
             )
             views.setTextViewText(R.id.widget_artist, state.artist)
             views.setTextColor(R.id.widget_artist, theme.muted)
             views.setTextViewTextSize(
                 R.id.widget_artist,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 11.5f else 10.5f) * scale).coerceIn(9.5f, 15.5f),
+                ((if (isLarge) 11.5f else if (isSquare) 10f else 10.5f) * scale).coerceIn(9f, 15.5f),
             )
 
             val coverDp = when {
+                isSquare -> (56f * scale).coerceIn(42f, 108f)
                 isCompact -> (40f * scale).coerceIn(32f, 52f)
                 isLarge -> (60f * scale).coerceIn(50f, 92f)
                 else -> (46f * scale).coerceIn(38f, 62f)
             }
             WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_cover, coverDp)
-            val coverSizePx = (coverDp * density).toInt().coerceIn(96, 240)
+            val coverSizePx = (coverDp * 1.55f).toInt().coerceIn(72, 116)
             val roundedCover = WidgetGlassRenderer.loadRoundedCoverBitmap(context, state.coverUri, coverSizePx)
             if (roundedCover != null) {
                 views.setImageViewBitmap(R.id.widget_cover, roundedCover)
