@@ -116,6 +116,7 @@ class PlayerController(context: Context) {
     private var progressJob: Job? = null
     private var sleepClockJob: Job? = null
     private var enrichSpecJob: Job? = null
+    private var widgetPushJob: Job? = null
     private var queuedTracks: List<Track> = emptyList()
     private var unmutedVolumeFraction: Float = 0.7f
     private var lastShakeAtMs: Long = 0L
@@ -611,18 +612,25 @@ class PlayerController(context: Context) {
             next.visualizerMode == VisualizerMode.WAVE ||
             next.visualizerMode == VisualizerMode.DISC
         AudioFxEngine.setVisualizerActive(appContext, wantsVis, true)
-        val widgetChanged = kotlin.math.abs(next.widgetGlassOpacity - prev.widgetGlassOpacity) > 0.005f ||
-            next.glass3dEnabled != prev.glass3dEnabled ||
+        val opacityChanged = kotlin.math.abs(next.widgetGlassOpacity - prev.widgetGlassOpacity) > 0.002f
+        val styleChanged = next.glass3dEnabled != prev.glass3dEnabled ||
             next.uiThemeColor != prev.uiThemeColor ||
             next.playButtonStyle != prev.playButtonStyle
-        if (widgetChanged) {
-            TnhacAppWidgetProvider.updateAllWidgets(
+        if (opacityChanged || styleChanged) {
+            TnhacAppWidgetProvider.persistAppearance(
                 context = appContext,
                 glassOpacity = next.widgetGlassOpacity,
                 glass3dEnabled = next.glass3dEnabled,
                 themeColorId = next.uiThemeColor.id,
                 playStyleId = next.playButtonStyle.id,
             )
+            widgetPushJob?.cancel()
+            val debounceMs = if (opacityChanged && !styleChanged) 90L else 16L
+            widgetPushJob = scope.launch(Dispatchers.Default) {
+                delay(debounceMs)
+                TnhacAppWidgetProvider.refreshExistingWidgets(appContext)
+                TnhacLyricsWidgetProvider.refreshExistingWidgets(appContext)
+            }
         }
         if (forceHaptic) {
             HapticFeedbackHelper.trigger(appContext, next.hapticsEnabled, next.hapticStrength, HapticEvent.DICE, force = true)

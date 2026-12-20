@@ -8,12 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.Toast
 import com.tnhac.player.MainActivity
 import com.tnhac.player.R
 import com.tnhac.player.player.TnhacPlaybackService
+import kotlin.math.min
 
 class TnhacAppWidgetProvider : AppWidgetProvider() {
 
@@ -86,6 +88,22 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             val playStyleId: String,
         )
 
+        fun persistAppearance(
+            context: Context,
+            glassOpacity: Float,
+            glass3dEnabled: Boolean,
+            themeColorId: String,
+            playStyleId: String,
+        ) {
+            val prefs = context.applicationContext.getSharedPreferences(WidgetGlassRenderer.PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putFloat(WidgetGlassRenderer.KEY_GLASS_OPACITY, glassOpacity.coerceIn(0.06f, 0.90f))
+                .putBoolean(WidgetGlassRenderer.KEY_GLASS_3D, glass3dEnabled)
+                .putString(WidgetGlassRenderer.KEY_THEME_COLOR, themeColorId)
+                .putString(WidgetGlassRenderer.KEY_PLAY_STYLE, playStyleId)
+                .apply()
+        }
+
         fun updateAllWidgets(
             context: Context,
             title: String? = null,
@@ -118,15 +136,7 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             if (playStyleId != null) editor.putString(WidgetGlassRenderer.KEY_PLAY_STYLE, playStyleId)
             editor.apply()
 
-            val manager = AppWidgetManager.getInstance(appContext)
-            val ids = manager.getAppWidgetIds(ComponentName(appContext, TnhacAppWidgetProvider::class.java))
-            if (ids.isNotEmpty()) {
-                val state = readCachedState(appContext)
-                for (id in ids) {
-                    val opts = manager.getAppWidgetOptions(id)
-                    manager.updateAppWidget(id, buildRemoteViews(appContext, state, opts))
-                }
-            }
+            refreshExistingWidgets(appContext)
             if (alsoRefreshLyricsWidget) {
                 TnhacLyricsWidgetProvider.refreshExistingWidgets(appContext)
             }
@@ -183,13 +193,10 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             state: WidgetState,
             options: Bundle?,
         ): RemoteViews {
-            val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 264) ?: 264
-            val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 132) ?: 132
-            val wDp = if (minW > 0) minW else 264
-            val hDp = if (minH > 0) minH else 132
+            val (wDp, hDp) = WidgetGlassRenderer.resolveWidgetSizeDp(context, options, 264, 132)
 
-            val isCompact = hDp < 102 || wDp < 205
-            val isLarge = !isCompact && hDp >= 164
+            val isCompact = hDp < 104 || wDp < 200
+            val isLarge = !isCompact && hDp >= 166
 
             val layoutId = when {
                 isCompact -> R.layout.widget_tnhac_player_compact
@@ -197,16 +204,22 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
                 else -> R.layout.widget_tnhac_player
             }
 
+            val scale = when {
+                isCompact -> min(wDp / 260f, hDp / 76f).coerceIn(0.76f, 1.18f)
+                isLarge -> min(wDp / 280f, hDp / 196f).coerceIn(0.92f, 1.48f)
+                else -> min(wDp / 264f, hDp / 138f).coerceIn(0.84f, 1.24f)
+            }
+
             val views = RemoteViews(context.packageName, layoutId)
             val theme = WidgetGlassRenderer.resolveTheme(state.themeColorId, state.playStyleId)
             val isCatPaw = state.playStyleId == "cat-paw"
             val density = context.resources.displayMetrics.density
 
-            // Real 3D frosted glass card bitmap sized cleanly to widget dimensions
+            // Real 3D crystal-glass card bitmap sized cleanly to exact widget dimensions
             val glassBmp = WidgetGlassRenderer.renderGlass3dCard(
                 widthDp = wDp,
-                heightDp = if (isCompact) hDp.coerceIn(64, 96) else if (isLarge) hDp.coerceIn(164, 300) else hDp.coerceIn(124, 176),
-                outerRadiusDp = if (isCompact) 20f else 24f,
+                heightDp = hDp,
+                outerRadiusDp = (if (isCompact) 20f else 24f) * min(scale, 1.2f),
                 glassOpacity = state.glassOpacity,
                 glass3dEnabled = state.glass3dEnabled,
                 density = density,
@@ -215,20 +228,26 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             views.setImageViewBitmap(R.id.widget_card_bg, glassBmp)
 
             // Theme-matched 3D Play / Pause / Prev / Next buttons
+            val playDp = when {
+                isCompact -> (34f * scale).coerceIn(28f, 44f)
+                isLarge -> (44f * scale).coerceIn(38f, 60f)
+                else -> (38f * scale).coerceIn(32f, 48f)
+            }
+            val stepDp = (playDp * 0.82f).coerceIn(24f, 48f)
             val playBmp = WidgetGlassRenderer.renderPlayButton(
-                sizePx = if (isCompact) 112 else 128,
+                sizePx = (playDp * density).toInt().coerceIn(88, 168),
                 theme = theme,
                 isPlaying = state.isPlaying,
                 isCatPaw = isCatPaw,
             )
             val prevBmp = WidgetGlassRenderer.renderStepButton(
-                sizePx = if (isCompact) 92 else 104,
+                sizePx = (stepDp * density).toInt().coerceIn(72, 144),
                 theme = theme,
                 isNext = false,
                 isCatPaw = isCatPaw,
             )
             val nextBmp = WidgetGlassRenderer.renderStepButton(
-                sizePx = if (isCompact) 92 else 104,
+                sizePx = (stepDp * density).toInt().coerceIn(72, 144),
                 theme = theme,
                 isNext = true,
                 isCatPaw = isCatPaw,
@@ -236,31 +255,54 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             views.setImageViewBitmap(R.id.widget_btn_play, playBmp)
             views.setImageViewBitmap(R.id.widget_btn_prev, prevBmp)
             views.setImageViewBitmap(R.id.widget_btn_next, nextBmp)
+            WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_btn_play, playDp)
+            WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_btn_prev, stepDp)
+            WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_btn_next, stepDp)
+
+            // Hide prev/next only if compact widget is squeezed ultra-narrow
+            val stepVisibility = if (isCompact && wDp < 185) View.GONE else View.VISIBLE
+            views.setViewVisibility(R.id.widget_btn_prev, stepVisibility)
+            views.setViewVisibility(R.id.widget_btn_next, stepVisibility)
 
             // Header knitted yarn icon & label (medium & large layouts)
             if (!isCompact) {
+                val hdrIconDp = ((if (isLarge) 20f else 18f) * scale).coerceIn(15f, 28f)
                 WidgetGlassRenderer.loadCircularDrawableBitmap(context, R.drawable.widget_knitted_default_icon, 64)?.let {
                     views.setImageViewBitmap(R.id.widget_header_icon, it)
                 }
+                WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_header_icon, hdrIconDp)
                 views.setTextColor(R.id.widget_header_title, theme.heading)
+                views.setTextViewTextSize(
+                    R.id.widget_header_title,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    ((if (isLarge) 11.5f else 10.5f) * scale).coerceIn(9.5f, 15f),
+                )
 
                 val frac = if (state.durationMs > 0L) {
                     (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
                 } else {
                     0f
                 }
+                val progHeightDp = (4.2f * scale).coerceIn(3.5f, 7f)
                 val progBmp = WidgetGlassRenderer.renderProgressBar(
-                    widthPx = 420,
-                    heightPx = 10,
+                    widthPx = (wDp * 1.6f).toInt().coerceIn(220, 680),
+                    heightPx = (progHeightDp * density).toInt().coerceIn(8, 18),
                     fraction = frac,
                     theme = theme,
                 )
                 views.setImageViewBitmap(R.id.widget_progress_img, progBmp)
+                WidgetGlassRenderer.setViewHeightDp(views, R.id.widget_progress_img, progHeightDp)
+
                 views.setTextViewText(
                     R.id.widget_time,
                     "${WidgetGlassRenderer.formatDuration(state.positionMs)} / ${WidgetGlassRenderer.formatDuration(state.durationMs)}",
                 )
                 views.setTextColor(R.id.widget_time, theme.muted)
+                views.setTextViewTextSize(
+                    R.id.widget_time,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    (9.5f * scale).coerceIn(8.5f, 13f),
+                )
             }
 
             if (isLarge) {
@@ -268,19 +310,40 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
                     views.setViewVisibility(R.id.widget_large_lyric, View.VISIBLE)
                     views.setTextViewText(R.id.widget_large_lyric, state.activeLyric)
                     views.setTextColor(R.id.widget_large_lyric, theme.accent)
+                    views.setTextViewTextSize(
+                        R.id.widget_large_lyric,
+                        TypedValue.COMPLEX_UNIT_SP,
+                        (11.5f * scale).coerceIn(10.5f, 16f),
+                    )
                 } else {
                     views.setViewVisibility(R.id.widget_large_lyric, View.GONE)
                 }
             }
 
-            // Track text & cover artwork
+            // Track text & cover artwork scaled proportionally
             views.setTextViewText(R.id.widget_title, state.title)
             views.setTextColor(R.id.widget_title, theme.heading)
+            views.setTextViewTextSize(
+                R.id.widget_title,
+                TypedValue.COMPLEX_UNIT_SP,
+                ((if (isLarge) 14.5f else if (isCompact) 12.5f else 13f) * scale).coerceIn(11f, 20f),
+            )
             views.setTextViewText(R.id.widget_artist, state.artist)
             views.setTextColor(R.id.widget_artist, theme.muted)
+            views.setTextViewTextSize(
+                R.id.widget_artist,
+                TypedValue.COMPLEX_UNIT_SP,
+                ((if (isLarge) 11.5f else 10.5f) * scale).coerceIn(9.5f, 15.5f),
+            )
 
-            val coverSize = if (isLarge) 180 else 144
-            val roundedCover = WidgetGlassRenderer.loadRoundedCoverBitmap(context, state.coverUri, coverSize)
+            val coverDp = when {
+                isCompact -> (40f * scale).coerceIn(32f, 52f)
+                isLarge -> (60f * scale).coerceIn(50f, 92f)
+                else -> (46f * scale).coerceIn(38f, 62f)
+            }
+            WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_cover, coverDp)
+            val coverSizePx = (coverDp * density).toInt().coerceIn(96, 240)
+            val roundedCover = WidgetGlassRenderer.loadRoundedCoverBitmap(context, state.coverUri, coverSizePx)
             if (roundedCover != null) {
                 views.setImageViewBitmap(R.id.widget_cover, roundedCover)
             } else {

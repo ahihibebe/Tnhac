@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#FFBAE6FD"
+                android:centerColor="#FFDDD6FE"
+                android:endColor="#FFFBCFE8" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- Soft sky radial glow (stays inside 24dp rounded corners) -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.16"
+                android:centerY="0.18"
+                android:gradientRadius="160dp"
+                android:startColor="#8038BDF8"
+                android:endColor="#0038BDF8" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- Soft pink radial glow (stays inside 24dp rounded corners) -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.86"
+                android:centerY="0.84"
+                android:gradientRadius="155dp"
+                android:startColor="#73F472B6"
+                android:endColor="#00F472B6" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+    <!-- Subtle inner border for sharp edge separation in both light & dark launcher pickers -->
+    <item>
+        <shape android:shape="rectangle">
+            <stroke android:width="1dp" android:color="#66FFFFFF" />
+            <corners android:radius="24dp" />
+        </shape>
+    </item>
+</layer-list>

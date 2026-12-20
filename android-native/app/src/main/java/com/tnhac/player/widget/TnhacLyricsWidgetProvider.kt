@@ -8,12 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.Toast
 import com.tnhac.player.MainActivity
 import com.tnhac.player.R
 import com.tnhac.player.player.TnhacPlaybackService
+import kotlin.math.min
 
 /**
  * Resizable 3D Frosted Glass Lyrics Home-Screen Widget.
@@ -168,18 +170,21 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             state: LyricsWidgetState,
             options: Bundle?,
         ): RemoteViews {
-            val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 264) ?: 264
-            val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 128) ?: 128
-            val wDp = if (minW > 0) minW else 264
-            val hDp = if (minH > 0) minH else 128
+            val (wDp, hDp) = WidgetGlassRenderer.resolveWidgetSizeDp(context, options, 264, 136)
 
-            val isCompact = hDp < 104
+            val isCompact = hDp < 106
             val isLarge = !isCompact && hDp >= 168
 
             val layoutId = when {
                 isCompact -> R.layout.widget_tnhac_lyrics_compact
                 isLarge -> R.layout.widget_tnhac_lyrics_large
                 else -> R.layout.widget_tnhac_lyrics
+            }
+
+            val scale = when {
+                isCompact -> min(wDp / 260f, hDp / 82f).coerceIn(0.76f, 1.18f)
+                isLarge -> min(wDp / 276f, hDp / 192f).coerceIn(0.92f, 1.52f)
+                else -> min(wDp / 264f, hDp / 138f).coerceIn(0.84f, 1.28f)
             }
 
             val views = RemoteViews(context.packageName, layoutId)
@@ -189,8 +194,8 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
 
             val glassBmp = WidgetGlassRenderer.renderGlass3dCard(
                 widthDp = wDp,
-                heightDp = if (isCompact) hDp.coerceIn(72, 102) else if (isLarge) hDp.coerceIn(168, 340) else hDp.coerceIn(112, 174),
-                outerRadiusDp = if (isCompact) 20f else 24f,
+                heightDp = hDp,
+                outerRadiusDp = (if (isCompact) 20f else 24f) * min(scale, 1.2f),
                 glassOpacity = state.glassOpacity,
                 glass3dEnabled = state.glass3dEnabled,
                 density = density,
@@ -198,57 +203,112 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             )
             views.setImageViewBitmap(R.id.lyrics_widget_bg, glassBmp)
 
-            // Header knitted / cover icon & track info
-            val coverBmp = WidgetGlassRenderer.loadRoundedCoverBitmap(context, state.coverUri, 72, 0.28f)
+            // Header knitted / cover icon & track info scaled proportionally
+            val iconDp = when {
+                isCompact -> (32f * scale).coerceIn(26f, 44f)
+                isLarge -> (28f * scale).coerceIn(24f, 40f)
+                else -> (22f * scale).coerceIn(19f, 32f)
+            }
+            WidgetGlassRenderer.setViewSquareDp(views, R.id.lyrics_widget_icon, iconDp)
+            val iconPx = (iconDp * density).toInt().coerceIn(64, 144)
+            val coverBmp = WidgetGlassRenderer.loadRoundedCoverBitmap(context, state.coverUri, iconPx, 0.28f)
             if (coverBmp != null) {
                 views.setImageViewBitmap(R.id.lyrics_widget_icon, coverBmp)
             } else {
-                WidgetGlassRenderer.loadCircularDrawableBitmap(context, R.drawable.widget_knitted_default_icon, 64)?.let {
+                WidgetGlassRenderer.loadCircularDrawableBitmap(context, R.drawable.widget_knitted_default_icon, iconPx)?.let {
                     views.setImageViewBitmap(R.id.lyrics_widget_icon, it)
                 }
             }
             views.setTextViewText(R.id.lyrics_widget_title, state.title)
             views.setTextColor(R.id.lyrics_widget_title, theme.heading)
+            views.setTextViewTextSize(
+                R.id.lyrics_widget_title,
+                TypedValue.COMPLEX_UNIT_SP,
+                ((if (isLarge) 12f else if (isCompact) 10f else 11f) * scale).coerceIn(9f, 16f),
+            )
 
-            // Active theme-colored glossy Play/Pause button
+            // Active theme-colored glossy Play/Pause button scaled proportionally
+            val playDp = when {
+                isCompact -> (34f * scale).coerceIn(28f, 44f)
+                isLarge -> (36f * scale).coerceIn(32f, 50f)
+                else -> (32f * scale).coerceIn(28f, 42f)
+            }
             val playBmp = WidgetGlassRenderer.renderPlayButton(
-                sizePx = if (isCompact) 96 else 108,
+                sizePx = (playDp * density).toInt().coerceIn(88, 160),
                 theme = theme,
                 isPlaying = state.isPlaying,
                 isCatPaw = isCatPaw,
             )
             views.setImageViewBitmap(R.id.lyrics_btn_play, playBmp)
+            WidgetGlassRenderer.setViewSquareDp(views, R.id.lyrics_btn_play, playDp)
 
             if (!isCompact) {
-                val prevBmp = WidgetGlassRenderer.renderStepButton(88, theme, isNext = false, isCatPaw = isCatPaw)
-                val nextBmp = WidgetGlassRenderer.renderStepButton(88, theme, isNext = true, isCatPaw = isCatPaw)
-                views.setImageViewBitmap(R.id.lyrics_btn_prev, prevBmp)
-                views.setImageViewBitmap(R.id.lyrics_btn_next, nextBmp)
-                views.setOnClickPendingIntent(R.id.lyrics_btn_prev, buildBroadcastIntent(context, ACTION_LYRICS_PREV, 201))
-                views.setOnClickPendingIntent(R.id.lyrics_btn_next, buildBroadcastIntent(context, ACTION_LYRICS_NEXT, 203))
+                val stepDp = (playDp * 0.82f).coerceIn(22f, 40f)
+                val showSteps = wDp >= 215
+                if (showSteps) {
+                    val stepPx = (stepDp * density).toInt().coerceIn(68, 128)
+                    val prevBmp = WidgetGlassRenderer.renderStepButton(stepPx, theme, isNext = false, isCatPaw = isCatPaw)
+                    val nextBmp = WidgetGlassRenderer.renderStepButton(stepPx, theme, isNext = true, isCatPaw = isCatPaw)
+                    views.setImageViewBitmap(R.id.lyrics_btn_prev, prevBmp)
+                    views.setImageViewBitmap(R.id.lyrics_btn_next, nextBmp)
+                    WidgetGlassRenderer.setViewSquareDp(views, R.id.lyrics_btn_prev, stepDp)
+                    WidgetGlassRenderer.setViewSquareDp(views, R.id.lyrics_btn_next, stepDp)
+                    views.setViewVisibility(R.id.lyrics_btn_prev, View.VISIBLE)
+                    views.setViewVisibility(R.id.lyrics_btn_next, View.VISIBLE)
+                    views.setOnClickPendingIntent(R.id.lyrics_btn_prev, buildBroadcastIntent(context, ACTION_LYRICS_PREV, 201))
+                    views.setOnClickPendingIntent(R.id.lyrics_btn_next, buildBroadcastIntent(context, ACTION_LYRICS_NEXT, 203))
+                } else {
+                    views.setViewVisibility(R.id.lyrics_btn_prev, View.GONE)
+                    views.setViewVisibility(R.id.lyrics_btn_next, View.GONE)
+                }
             }
 
-            // Active lyric line highlighted in active theme accent color
+            // Active lyric line highlighted in active theme accent color & scaled
             views.setTextViewText(R.id.lyrics_line_active, state.activeLine)
             views.setTextColor(R.id.lyrics_line_active, theme.accent)
+            views.setTextViewTextSize(
+                R.id.lyrics_line_active,
+                TypedValue.COMPLEX_UNIT_SP,
+                ((if (isLarge) 15f else if (isCompact) 12.5f else 13.5f) * scale).coerceIn(11.5f, 21f),
+            )
 
             if (!isCompact) {
                 views.setTextViewText(R.id.lyrics_line_prev, state.prevLine)
                 views.setTextColor(R.id.lyrics_line_prev, theme.muted)
+                views.setTextViewTextSize(
+                    R.id.lyrics_line_prev,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    ((if (isLarge) 11.5f else 11f) * scale).coerceIn(9.5f, 16f),
+                )
                 views.setViewVisibility(R.id.lyrics_line_prev, if (state.prevLine.isNotBlank()) View.VISIBLE else View.INVISIBLE)
             }
 
             views.setTextViewText(R.id.lyrics_line_next1, state.nextLine1)
             views.setTextColor(R.id.lyrics_line_next1, theme.muted)
+            views.setTextViewTextSize(
+                R.id.lyrics_line_next1,
+                TypedValue.COMPLEX_UNIT_SP,
+                ((if (isLarge) 12f else if (isCompact) 10.5f else 11f) * scale).coerceIn(9.5f, 16.5f),
+            )
             views.setViewVisibility(R.id.lyrics_line_next1, if (state.nextLine1.isNotBlank()) View.VISIBLE else View.GONE)
 
             if (isLarge) {
                 views.setTextViewText(R.id.lyrics_line_next2, state.nextLine2)
                 views.setTextColor(R.id.lyrics_line_next2, theme.muted)
+                views.setTextViewTextSize(
+                    R.id.lyrics_line_next2,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    (11.5f * scale).coerceIn(10f, 16f),
+                )
                 views.setViewVisibility(R.id.lyrics_line_next2, if (state.nextLine2.isNotBlank()) View.VISIBLE else View.GONE)
 
                 views.setTextViewText(R.id.lyrics_line_next3, state.nextLine3)
                 views.setTextColor(R.id.lyrics_line_next3, theme.muted)
+                views.setTextViewTextSize(
+                    R.id.lyrics_line_next3,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    (11f * scale).coerceIn(9.5f, 15f),
+                )
                 views.setViewVisibility(R.id.lyrics_line_next3, if (state.nextLine3.isNotBlank()) View.VISIBLE else View.GONE)
             }
 

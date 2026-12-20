@@ -1,6 +1,8 @@
 package com.tnhac.player.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,17 +12,21 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.TypedValue
+import android.widget.RemoteViews
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Shared 3D frosted-glass Bitmap renderer and theme palette resolver for all TNhac home-screen widgets.
- * Renders crisp asymmetric bevel borders, diagonal glass sheen, soft shadow depth, themed glossy
- * Play/Pause/Prev/Next buttons, and smooth progress bars across every Android launcher (API 26–36).
+ * Shared 3D crystal-glass Bitmap renderer, responsive sizing resolver, and theme palette
+ * for all TNhac home-screen widgets.
  */
 internal object WidgetGlassRenderer {
 
@@ -69,7 +75,7 @@ internal object WidgetGlassRenderer {
                 accentStrong = 0xFF0369A1.toInt(),
                 accentBorder = 0xFF7DD3FC.toInt(),
                 heading = 0xFF0F172A.toInt(),
-                muted = 0xCC475569.toInt(),
+                muted = 0xD9334155.toInt(),
                 fillStart = 0xFF38BDF8.toInt(),
                 fillEnd = 0xFF0284C7.toInt(),
                 softTint = 0xFFF0F9FF.toInt(),
@@ -79,7 +85,7 @@ internal object WidgetGlassRenderer {
                 accentStrong = 0xFF6D28D9.toInt(),
                 accentBorder = 0xFFC4B5FD.toInt(),
                 heading = 0xFF4C1D95.toInt(),
-                muted = 0xCC5B21B6.toInt(),
+                muted = 0xD95B21B6.toInt(),
                 fillStart = 0xFFA78BFA.toInt(),
                 fillEnd = 0xFF9333EA.toInt(),
                 softTint = 0xFFF5F3FF.toInt(),
@@ -89,7 +95,7 @@ internal object WidgetGlassRenderer {
                 accentStrong = 0xFF047857.toInt(),
                 accentBorder = 0xFF6EE7B7.toInt(),
                 heading = 0xFF064E3B.toInt(),
-                muted = 0xCC065F46.toInt(),
+                muted = 0xD9065F46.toInt(),
                 fillStart = 0xFF34D399.toInt(),
                 fillEnd = 0xFF0D9488.toInt(),
                 softTint = 0xFFECFDF5.toInt(),
@@ -99,7 +105,7 @@ internal object WidgetGlassRenderer {
                 accentStrong = 0xFFB45309.toInt(),
                 accentBorder = 0xFFFCD34D.toInt(),
                 heading = 0xFF78350F.toInt(),
-                muted = 0xCC92400E.toInt(),
+                muted = 0xD992400E.toInt(),
                 fillStart = 0xFFFBBF24.toInt(),
                 fillEnd = 0xFFF97316.toInt(),
                 softTint = 0xFFFFFBEB.toInt(),
@@ -108,12 +114,56 @@ internal object WidgetGlassRenderer {
                 accent = 0xFFDB2777.toInt(),
                 accentStrong = 0xFFBE185D.toInt(),
                 accentBorder = 0xFFF9A8D4.toInt(),
-                heading = 0xFF9D174D.toInt(),
-                muted = 0xCC9D174D.toInt(),
+                heading = 0xFF831843.toInt(),
+                muted = 0xD99D174D.toInt(),
                 fillStart = 0xFFF472B6.toInt(),
                 fillEnd = 0xFFF43F5E.toInt(),
                 softTint = 0xFFFDF2F8.toInt(),
             )
+        }
+    }
+
+    /**
+     * Resolves real current widget (widthDp, heightDp) correctly on portrait & landscape phones.
+     * In portrait Android stores portrait height inside OPTION_APPWIDGET_MAX_HEIGHT (NOT MIN_HEIGHT).
+     */
+    fun resolveWidgetSizeDp(
+        context: Context,
+        options: Bundle?,
+        defaultW: Int,
+        defaultH: Int,
+    ): Pair<Int, Int> {
+        if (options == null) return defaultW to defaultH
+        val isPortrait = context.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+        val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+        val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+        val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+        val w = if (isPortrait) {
+            if (minW > 0) minW else defaultW
+        } else {
+            if (maxW > 0) maxW else if (minW > 0) minW else defaultW
+        }
+        val h = if (isPortrait) {
+            if (maxH > 0) maxH else if (minH > 0) minH else defaultH
+        } else {
+            if (minH > 0) minH else defaultH
+        }
+        return w.coerceIn(140, 620) to h.coerceIn(56, 480)
+    }
+
+    /** Safely resizes a RemoteViews child view in dp on API 31+ (gracefully no-op on API 26–30). */
+    fun setViewSquareDp(views: RemoteViews, viewId: Int, sizeDp: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setViewLayoutWidth(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
+            views.setViewLayoutHeight(viewId, sizeDp, TypedValue.COMPLEX_UNIT_DIP)
+        }
+    }
+
+    /** Safely resizes a RemoteViews child view height in dp on API 31+. */
+    fun setViewHeightDp(views: RemoteViews, viewId: Int, heightDp: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setViewLayoutHeight(viewId, heightDp, TypedValue.COMPLEX_UNIT_DIP)
         }
     }
 
@@ -123,7 +173,10 @@ internal object WidgetGlassRenderer {
     }
 
     /**
-     * Renders a crisp 3D translucent frosted-glass card matching .tnhac-glass-3d-shell & .tnhac-glass-3d-inner.
+     * Renders a true 3D crystal-glass card Bitmap whose transparency follows glassOpacity (0.06..0.75)
+     * faithfully — crystal clear at 6%, balanced frosted 3D glass at 22%, thick milk glass at 75% —
+     * while keeping bright bevel highlights, bottom-right depth rim, specular glass sheen, and soft
+     * drop shadow unmistakable across every wallpaper.
      */
     fun renderGlass3dCard(
         widthDp: Int,
@@ -134,12 +187,12 @@ internal object WidgetGlassRenderer {
         density: Float,
         accentColor: Int,
     ): Bitmap {
-        val safeDensity = density.coerceIn(1.25f, 3.0f)
-        val rawW = (widthDp.coerceIn(160, 460) * safeDensity).roundToInt()
-        val rawH = (heightDp.coerceIn(56, 360) * safeDensity).roundToInt()
-        // Keep Bitmap compact so RemoteViews IPC payload always stays fast & safe
-        val scaleDown = min(1f, min(920f / rawW.toFloat(), 620f / rawH.toFloat()))
-        val w = max(120, (rawW * scaleDown).roundToInt())
+        val safeDensity = density.coerceIn(1.25f, 2.75f)
+        val rawW = (widthDp.coerceIn(150, 560) * safeDensity).roundToInt()
+        val rawH = (heightDp.coerceIn(56, 440) * safeDensity).roundToInt()
+        // Keep Bitmap crisp while staying well below Android RemoteViews Binder IPC limit
+        val scaleDown = min(1f, min(880f / rawW.toFloat(), 660f / rawH.toFloat()))
+        val w = max(140, (rawW * scaleDown).roundToInt())
         val h = max(56, (rawH * scaleDown).roundToInt())
         val px = safeDensity * scaleDown
 
@@ -147,35 +200,36 @@ internal object WidgetGlassRenderer {
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        val padBottom = if (glass3dEnabled) 4.5f * px else 1.5f * px
-        val padSide = if (glass3dEnabled) 2.5f * px else 1.5f * px
-        val padTop = 1.5f * px
+        val padBottom = if (glass3dEnabled) 5.5f * px else 1.5f * px
+        val padSide = if (glass3dEnabled) 3.0f * px else 1.5f * px
+        val padTop = if (glass3dEnabled) 2.0f * px else 1.5f * px
         val outerRect = RectF(padSide, padTop, w - padSide, h - padBottom)
         val outerR = (outerRadiusDp * px).coerceAtMost(min(outerRect.width(), outerRect.height()) * 0.42f)
 
+        // True linear transparency mapped cleanly from 6% (crystal clear!) -> 75% (milky frosted!)
         val g = glassOpacity.coerceIn(0.06f, 0.90f)
 
         if (glass3dEnabled) {
-            // Soft outer elevation drop shadow (3 layered passes for smooth feather)
-            for (layer in 0 until 3) {
-                val expand = (layer + 1) * 1.15f * px
+            // Layered soft floating elevation drop shadow
+            for (layer in 0 until 4) {
+                val expand = (layer + 1) * 1.1f * px
                 val shRect = RectF(
-                    outerRect.left - expand * 0.25f,
-                    outerRect.top + (1.4f + layer * 0.9f) * px,
-                    outerRect.right + expand * 0.25f,
-                    outerRect.bottom + expand * 0.85f,
+                    outerRect.left - expand * 0.2f,
+                    outerRect.top + (1.8f + layer * 1.1f) * px,
+                    outerRect.right + expand * 0.2f,
+                    outerRect.bottom + expand * 0.95f,
                 )
                 paint.style = Paint.Style.FILL
                 paint.shader = null
-                paint.color = withAlpha(0xFF0F172A.toInt(), 0.055f - layer * 0.015f)
-                canvas.drawRoundRect(shRect, outerR + expand * 0.4f, outerR + expand * 0.4f, paint)
+                paint.color = withAlpha(0xFF0F172A.toInt(), 0.085f - layer * 0.018f)
+                canvas.drawRoundRect(shRect, outerR + expand * 0.35f, outerR + expand * 0.35f, paint)
             }
         }
 
-        // Outer translucent glass shell (145° white -> slate sheen)
-        val shellTopAlpha = if (glass3dEnabled) (g * 0.92f + 0.16f).coerceIn(0.20f, 0.92f) else (g * 0.90f + 0.18f).coerceIn(0.22f, 0.94f)
-        val shellMidAlpha = (g * 0.84f + 0.10f).coerceIn(0.14f, 0.88f)
-        val shellBotAlpha = (g * 0.78f + 0.12f).coerceIn(0.16f, 0.88f)
+        // Main translucent glass body (respects g faithfully!)
+        val topBodyA = (g * 1.05f + 0.02f).coerceIn(0.05f, 0.92f)
+        val midBodyA = (g * 0.88f).coerceIn(0.03f, 0.85f)
+        val botBodyA = (g * 0.95f + 0.01f).coerceIn(0.04f, 0.88f)
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
             outerRect.left,
@@ -183,106 +237,130 @@ internal object WidgetGlassRenderer {
             outerRect.right,
             outerRect.bottom,
             intArrayOf(
-                withAlpha(Color.WHITE, shellTopAlpha),
-                withAlpha(Color.WHITE, shellMidAlpha),
-                withAlpha(0xFFE2E8F0.toInt(), shellBotAlpha),
+                withAlpha(Color.WHITE, topBodyA),
+                withAlpha(Color.WHITE, midBodyA),
+                withAlpha(0xFFE2E8F0.toInt(), botBodyA),
             ),
-            floatArrayOf(0f, 0.52f, 1f),
+            floatArrayOf(0f, 0.50f, 1f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawRoundRect(outerRect, outerR, outerR, paint)
 
-        // Subtle accent ambient glow in top-right / bottom-left corner so glass feels alive
-        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        glowPaint.shader = LinearGradient(
-            outerRect.left,
-            outerRect.bottom,
-            outerRect.right,
-            outerRect.top,
-            intArrayOf(
-                withAlpha(accentColor, 0.09f),
-                withAlpha(Color.WHITE, 0f),
-                withAlpha(0xFFFFFFFF.toInt(), 0.22f),
-            ),
-            floatArrayOf(0f, 0.48f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawRoundRect(outerRect, outerR, outerR, glowPaint)
-
-        // Diagonal glossy top sheen band
         if (glass3dEnabled) {
             canvas.save()
             val clipPath = Path().apply { addRoundRect(outerRect, outerR, outerR, Path.Direction.CW) }
             canvas.clipPath(clipPath)
-            val sheenRect = RectF(outerRect.left, outerRect.top, outerRect.right, outerRect.top + outerRect.height() * 0.44f)
+
+            // Subtle ambient theme refraction glow in bottom-left corner
+            paint.shader = RadialGradient(
+                outerRect.left + outerRect.width() * 0.16f,
+                outerRect.bottom - outerRect.height() * 0.12f,
+                max(outerRect.width(), outerRect.height()) * 0.65f,
+                withAlpha(accentColor, (0.14f + g * 0.06f).coerceAtMost(0.22f)),
+                withAlpha(accentColor, 0f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(outerRect, paint)
+
+            // Glossy diagonal specular glass reflection (unmistakable 3D lens curve!)
+            val sheenPath = Path().apply {
+                moveTo(outerRect.left, outerRect.top)
+                lineTo(outerRect.right, outerRect.top)
+                lineTo(outerRect.right, outerRect.top + outerRect.height() * 0.28f)
+                quadTo(
+                    outerRect.centerX(),
+                    outerRect.top + outerRect.height() * 0.50f,
+                    outerRect.left,
+                    outerRect.top + outerRect.height() * 0.42f,
+                )
+                close()
+            }
             paint.shader = LinearGradient(
-                sheenRect.left,
-                sheenRect.top,
-                sheenRect.left,
-                sheenRect.bottom,
-                withAlpha(Color.WHITE, 0.42f),
+                outerRect.left,
+                outerRect.top,
+                outerRect.left,
+                outerRect.top + outerRect.height() * 0.50f,
+                withAlpha(Color.WHITE, (0.34f + g * 0.14f).coerceAtMost(0.50f)),
                 withAlpha(Color.WHITE, 0.0f),
                 Shader.TileMode.CLAMP,
             )
-            canvas.drawRect(sheenRect, paint)
+            canvas.drawPath(sheenPath, paint)
+
+            // Bottom inner thickness shade (simulates real 3D glass slab depth)
+            val slabRect = RectF(outerRect.left, outerRect.bottom - outerRect.height() * 0.18f, outerRect.right, outerRect.bottom)
+            paint.shader = LinearGradient(
+                slabRect.left,
+                slabRect.top,
+                slabRect.left,
+                slabRect.bottom,
+                withAlpha(0xFF0F172A.toInt(), 0f),
+                withAlpha(0xFF0F172A.toInt(), 0.12f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(slabRect, paint)
             canvas.restore()
+
+            // Crisp thin inner glass plate (keeps very low opacity crystal clear instead of milky!)
+            val inset = 4.2f * px
+            val innerRect = RectF(
+                outerRect.left + inset,
+                outerRect.top + inset,
+                outerRect.right - inset,
+                outerRect.bottom - inset,
+            )
+            val innerR = max(6f * px, outerR - inset)
+            if (innerRect.width() > 24f && innerRect.height() > 24f) {
+                paint.style = Paint.Style.FILL
+                paint.shader = LinearGradient(
+                    innerRect.left,
+                    innerRect.top,
+                    innerRect.right,
+                    innerRect.bottom,
+                    intArrayOf(
+                        withAlpha(Color.WHITE, (g * 0.30f + 0.04f).coerceIn(0.05f, 0.34f)),
+                        withAlpha(Color.WHITE, (g * 0.12f).coerceIn(0.01f, 0.14f)),
+                        withAlpha(0xFFF1F5F9.toInt(), (g * 0.24f + 0.02f).coerceIn(0.03f, 0.28f)),
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRoundRect(innerRect, innerR, innerR, paint)
+
+                // Inner specular bevel rim
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = max(1f, 0.95f * px)
+                paint.shader = LinearGradient(
+                    innerRect.left,
+                    innerRect.top,
+                    innerRect.right,
+                    innerRect.bottom,
+                    intArrayOf(
+                        withAlpha(Color.WHITE, 0.85f),
+                        withAlpha(Color.WHITE, 0.18f),
+                        withAlpha(0xFF475569.toInt(), 0.26f),
+                    ),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRoundRect(innerRect, innerR, innerR, paint)
+            }
         }
 
-        // Inner frosted plate (.tnhac-glass-3d-inner)
-        val inset = 4.5f * px
-        val innerRect = RectF(outerRect.left + inset, outerRect.top + inset, outerRect.right - inset, outerRect.bottom - inset)
-        val innerR = max(6f * px, outerR - inset)
-        if (innerRect.width() > 20f && innerRect.height() > 20f) {
-            paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(
-                innerRect.left,
-                innerRect.top,
-                innerRect.right,
-                innerRect.bottom,
-                intArrayOf(
-                    withAlpha(Color.WHITE, (0.36f + g * 0.22f).coerceIn(0.28f, 0.72f)),
-                    withAlpha(Color.WHITE, (0.14f + g * 0.16f).coerceIn(0.12f, 0.52f)),
-                    withAlpha(0xFFF1F5F9.toInt(), (0.24f + g * 0.20f).coerceIn(0.18f, 0.62f)),
-                ),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRoundRect(innerRect, innerR, innerR, paint)
-
-            // Inner 3D bevel stroke
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = max(1f, 1.0f * px)
-            paint.shader = LinearGradient(
-                innerRect.left,
-                innerRect.top,
-                innerRect.right,
-                innerRect.bottom,
-                intArrayOf(
-                    withAlpha(Color.WHITE, 0.85f),
-                    withAlpha(0xFFCBD5E1.toInt(), 0.36f),
-                    withAlpha(0xFF94A3B8.toInt(), 0.42f),
-                ),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRoundRect(innerRect, innerR, innerR, paint)
-        }
-
-        // Outer 3D bevel rim (bright white top-left -> cool slate bottom-right!)
+        // Bold outer 3D bevel edge (bright white top-left -> cool dark slate bottom-right!)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = max(1.2f, (if (glass3dEnabled) 1.55f else 1.0f) * px)
+        paint.strokeWidth = max(1.4f, (if (glass3dEnabled) 2.0f else 1.0f) * px)
         paint.shader = LinearGradient(
             outerRect.left,
             outerRect.top,
             outerRect.right,
             outerRect.bottom,
             intArrayOf(
-                withAlpha(Color.WHITE, 0.96f),
-                withAlpha(Color.WHITE, 0.76f),
-                withAlpha(0xFF94A3B8.toInt(), if (glass3dEnabled) 0.54f else 0.36f),
-                withAlpha(0xFF64748B.toInt(), if (glass3dEnabled) 0.58f else 0.36f),
+                withAlpha(Color.WHITE, 0.98f),
+                withAlpha(Color.WHITE, 0.72f),
+                withAlpha(0xFF64748B.toInt(), if (glass3dEnabled) 0.44f else 0.28f),
+                withAlpha(0xFF334155.toInt(), if (glass3dEnabled) 0.50f else 0.30f),
             ),
-            floatArrayOf(0f, 0.35f, 0.78f, 1f),
+            floatArrayOf(0f, 0.32f, 0.74f, 1f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawRoundRect(outerRect, outerR, outerR, paint)
@@ -291,7 +369,7 @@ internal object WidgetGlassRenderer {
     }
 
     /**
-     * Renders a crisp themed Play/Pause circular 3D button matching the app's exact active theme color.
+     * Renders a crisp themed Play/Pause circular 3D glossy button matching the app's active color.
      */
     fun renderPlayButton(
         sizePx: Int,
@@ -308,12 +386,10 @@ internal object WidgetGlassRenderer {
         val pad = s * 0.08f
         val r = (s - pad * 2f) / 2f
 
-        // Soft colored elevation shadow
         paint.style = Paint.Style.FILL
-        paint.color = withAlpha(theme.accent, 0.30f)
-        canvas.drawCircle(cx, cy + s * 0.04f, r, paint)
+        paint.color = withAlpha(theme.accent, 0.36f)
+        canvas.drawCircle(cx, cy + s * 0.045f, r, paint)
 
-        // Main glossy gradient circle in EXACT active theme color
         paint.shader = LinearGradient(
             cx - r * 0.6f,
             cy - r,
@@ -325,26 +401,23 @@ internal object WidgetGlassRenderer {
         )
         canvas.drawCircle(cx, cy, r, paint)
 
-        // Top glossy highlight crescent
         paint.shader = LinearGradient(
             cx,
             cy - r,
             cx,
             cy,
-            withAlpha(Color.WHITE, 0.42f),
+            withAlpha(Color.WHITE, 0.48f),
             withAlpha(Color.WHITE, 0f),
             Shader.TileMode.CLAMP,
         )
         canvas.drawCircle(cx, cy - r * 0.14f, r * 0.78f, paint)
 
-        // Outer rim border (soft pastel ring for CAT_PAW or crisp white glass rim)
         paint.shader = null
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = s * (if (isCatPaw) 0.048f else 0.036f)
-        paint.color = if (isCatPaw) withAlpha(Color.WHITE, 0.92f) else withAlpha(Color.WHITE, 0.88f)
+        paint.strokeWidth = s * (if (isCatPaw) 0.05f else 0.038f)
+        paint.color = withAlpha(Color.WHITE, 0.94f)
         canvas.drawCircle(cx, cy, r - paint.strokeWidth * 0.5f, paint)
 
-        // Crisp white Play / Pause icon
         paint.style = Paint.Style.FILL
         paint.color = Color.WHITE
         if (isPlaying) {
@@ -375,13 +448,10 @@ internal object WidgetGlassRenderer {
             path.close()
             canvas.drawPath(path, paint)
         }
-
         return bmp
     }
 
-    /**
-     * Renders matching frosted-glass Prev/Next buttons tinted delicately with the active theme.
-     */
+    /** Renders matching frosted-glass Prev/Next buttons delicately tinted in the active theme. */
     fun renderStepButton(
         sizePx: Int,
         theme: ThemeColors,
@@ -397,15 +467,15 @@ internal object WidgetGlassRenderer {
         val r = s * 0.43f
 
         paint.style = Paint.Style.FILL
-        paint.color = withAlpha(0xFF0F172A.toInt(), 0.10f)
-        canvas.drawCircle(cx, cy + s * 0.03f, r, paint)
+        paint.color = withAlpha(0xFF0F172A.toInt(), 0.14f)
+        canvas.drawCircle(cx, cy + s * 0.035f, r, paint)
 
         paint.shader = LinearGradient(
             cx,
             cy - r,
             cx,
             cy + r,
-            withAlpha(Color.WHITE, 0.90f),
+            withAlpha(Color.WHITE, 0.92f),
             withAlpha(theme.softTint, 0.80f),
             Shader.TileMode.CLAMP,
         )
@@ -413,11 +483,10 @@ internal object WidgetGlassRenderer {
 
         paint.shader = null
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = s * 0.036f
-        paint.color = if (isCatPaw) withAlpha(theme.accentBorder, 0.95f) else withAlpha(Color.WHITE, 0.90f)
+        paint.strokeWidth = s * 0.038f
+        paint.color = if (isCatPaw) withAlpha(theme.accentBorder, 0.95f) else withAlpha(Color.WHITE, 0.92f)
         canvas.drawCircle(cx, cy, r - paint.strokeWidth * 0.5f, paint)
 
-        // Crisp Skip Prev/Next glyph in theme accent
         paint.style = Paint.Style.FILL
         paint.color = theme.accent
         val dir = if (isNext) 1f else -1f
@@ -438,13 +507,10 @@ internal object WidgetGlassRenderer {
         triPath.lineTo(baseX, cy + iconH * 0.48f)
         triPath.close()
         canvas.drawPath(triPath, paint)
-
         return bmp
     }
 
-    /**
-     * Renders a crisp rounded frosted progress bar with active theme gradient fill.
-     */
+    /** Renders a crisp rounded frosted progress bar with active theme gradient fill. */
     fun renderProgressBar(
         widthPx: Int,
         heightPx: Int,
@@ -452,14 +518,14 @@ internal object WidgetGlassRenderer {
         theme: ThemeColors,
     ): Bitmap {
         val w = widthPx.coerceIn(120, 720)
-        val h = heightPx.coerceIn(8, 16)
+        val h = heightPx.coerceIn(8, 18)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val r = h / 2f
 
         paint.style = Paint.Style.FILL
-        paint.color = withAlpha(Color.WHITE, 0.50f)
+        paint.color = withAlpha(Color.WHITE, 0.46f)
         canvas.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), r, r, paint)
 
         val clamped = fraction.coerceIn(0f, 1f)
@@ -472,7 +538,7 @@ internal object WidgetGlassRenderer {
         paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1f
-        paint.color = withAlpha(Color.WHITE, 0.72f)
+        paint.color = withAlpha(Color.WHITE, 0.78f)
         canvas.drawRoundRect(RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), r, r, paint)
         return bmp
     }
@@ -515,8 +581,8 @@ internal object WidgetGlassRenderer {
             canvas.drawBitmap(scaled, 0f, 0f, paint)
             paint.xfermode = null
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = max(2f, sizePx * 0.025f)
-            paint.color = withAlpha(Color.WHITE, 0.88f)
+            paint.strokeWidth = max(2f, sizePx * 0.028f)
+            paint.color = withAlpha(Color.WHITE, 0.90f)
             canvas.drawRoundRect(
                 RectF(paint.strokeWidth * 0.5f, paint.strokeWidth * 0.5f, sizePx - paint.strokeWidth * 0.5f, sizePx - paint.strokeWidth * 0.5f),
                 radius,

@@ -1,69 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Backdrop pastel glass stage -->
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:startColor="#FFE0F2FE"
-                android:centerColor="#FFEDE9FE"
-                android:endColor="#FFFCE7F3" />
-            <corners android:radius="20dp" />
-        </shape>
-    </item>
-    <!-- Soft outer shadow -->
+    <item android:drawable="@drawable/widget_preview_stage_bg" />
+    <!-- Floating shadow -->
     <item android:left="14dp" android:right="14dp" android:top="20dp" android:bottom="14dp">
         <shape android:shape="rectangle">
-            <solid android:color="#1F0F172A" />
-            <corners android:radius="20dp" />
+            <solid android:color="#2E0F172A" />
+            <corners android:radius="22dp" />
         </shape>
     </item>
-    <!-- 3D frosted glass card -->
+    <!-- Translucent 3D glass card -->
     <item android:left="14dp" android:right="14dp" android:top="16dp" android:bottom="18dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:startColor="#CCFFFFFF"
-                android:centerColor="#80FFFFFF"
-                android:endColor="#88E2E8F0" />
-            <corners android:radius="20dp" />
-            <stroke android:width="1.5dp" android:color="#F2FFFFFF" />
+                android:startColor="#80FFFFFF"
+                android:centerColor="#40FFFFFF"
+                android:endColor="#55E2E8F0" />
+            <corners android:radius="22dp" />
+            <stroke android:width="1.8dp" android:color="#F5FFFFFF" />
         </shape>
     </item>
-    <!-- Cover square placeholder -->
-    <item android:left="28dp" android:top="38dp" android:width="44dp" android:height="44dp">
+    <!-- Top specular glass reflection -->
+    <item android:left="16dp" android:right="16dp" android:top="18dp" android:height="42dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#70FFFFFF"
+                android:endColor="#00FFFFFF" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <!-- Inner glass bevel plate -->
+    <item android:left="20dp" android:right="20dp" android:top="22dp" android:bottom="24dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#30FFFFFF"
+                android:endColor="#15F1F5F9" />
+            <corners android:radius="17dp" />
+            <stroke android:width="1dp" android:color="#99FFFFFF" />
+        </shape>
+    </item>
+    <!-- Cover square -->
+    <item android:left="30dp" android:top="38dp" android:width="44dp" android:height="44dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
                 android:startColor="#FFF9A8D4"
                 android:endColor="#FF7DD3FC" />
-            <corners android:radius="11dp" />
-            <stroke android:width="1dp" android:color="#E6FFFFFF" />
+            <corners android:radius="12dp" />
+            <stroke android:width="1.2dp" android:color="#F2FFFFFF" />
         </shape>
     </item>
     <!-- Title bar -->
     <item android:left="84dp" android:top="46dp" android:right="36dp" android:height="10dp">
         <shape android:shape="rectangle">
-            <solid android:color="#CC9D174D" />
+            <solid android:color="#CC831843" />
             <corners android:radius="5dp" />
         </shape>
     </item>
-    <!-- Artist bar -->
-    <item android:left="84dp" android:top="64dp" android:right="84dp" android:height="7dp">
+    <!-- Subtitle bar -->
+    <item android:left="84dp" android:top="64dp" android:right="88dp" android:height="7dp">
         <shape android:shape="rectangle">
-            <solid android:color="#669D174D" />
+            <solid android:color="#739D174D" />
             <corners android:radius="4dp" />
         </shape>
     </item>
     <!-- Progress track -->
-    <item android:left="28dp" android:right="28dp" android:top="94dp" android:height="4dp">
+    <item android:left="30dp" android:right="30dp" android:top="94dp" android:height="4dp">
         <shape android:shape="rectangle">
             <solid android:color="#80FFFFFF" />
             <corners android:radius="2dp" />
         </shape>
     </item>
     <!-- Progress fill -->
-    <item android:left="28dp" android:width="108dp" android:top="94dp" android:height="4dp">
+    <item android:left="30dp" android:width="112dp" android:top="94dp" android:height="4dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="0"
@@ -72,27 +84,27 @@
             <corners android:radius="2dp" />
         </shape>
     </item>
-    <!-- Play circle -->
-    <item android:gravity="center_horizontal|bottom" android:bottom="28dp" android:width="32dp" android:height="32dp">
+    <!-- Themed Play circle -->
+    <item android:gravity="center_horizontal|bottom" android:bottom="30dp" android:width="32dp" android:height="32dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="315"
                 android:startColor="#FFF472B6"
                 android:endColor="#FFBE185D" />
-            <stroke android:width="1.5dp" android:color="#E6FFFFFF" />
+            <stroke android:width="1.5dp" android:color="#F2FFFFFF" />
         </shape>
     </item>
     <!-- Prev circle -->
-    <item android:gravity="center_horizontal|bottom" android:right="88dp" android:bottom="32dp" android:width="24dp" android:height="24dp">
+    <item android:gravity="center_horizontal|bottom" android:right="88dp" android:bottom="34dp" android:width="24dp" android:height="24dp">
         <shape android:shape="oval">
-            <solid android:color="#CCFFFFFF" />
+            <solid android:color="#D9FFFFFF" />
             <stroke android:width="1dp" android:color="#CCF9A8D4" />
         </shape>
     </item>
     <!-- Next circle -->
-    <item android:gravity="center_horizontal|bottom" android:left="88dp" android:bottom="32dp" android:width="24dp" android:height="24dp">
+    <item android:gravity="center_horizontal|bottom" android:left="88dp" android:bottom="34dp" android:width="24dp" android:height="24dp">
         <shape android:shape="oval">
-            <solid android:color="#CCFFFFFF" />
+            <solid android:color="#D9FFFFFF" />
             <stroke android:width="1dp" android:color="#CCF9A8D4" />
         </shape>
     </item>
