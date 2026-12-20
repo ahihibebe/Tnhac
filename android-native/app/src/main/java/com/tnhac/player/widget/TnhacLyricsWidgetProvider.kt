@@ -126,14 +126,18 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
         }
 
         fun refreshExistingWidgets(context: Context) {
-            val appContext = context.applicationContext
-            val manager = AppWidgetManager.getInstance(appContext)
-            val ids = manager.getAppWidgetIds(ComponentName(appContext, TnhacLyricsWidgetProvider::class.java))
-            if (ids.isEmpty()) return
-            val state = readCachedState(appContext)
-            for (id in ids) {
-                val opts = manager.getAppWidgetOptions(id)
-                manager.updateAppWidget(id, buildRemoteViews(appContext, state, opts))
+            runCatching {
+                val appContext = context.applicationContext
+                val manager = AppWidgetManager.getInstance(appContext)
+                val ids = manager.getAppWidgetIds(ComponentName(appContext, TnhacLyricsWidgetProvider::class.java))
+                if (ids.isEmpty()) return
+                val state = readCachedState(appContext)
+                for (id in ids) {
+                    runCatching {
+                        val opts = manager.getAppWidgetOptions(id)
+                        manager.updateAppWidget(id, buildRemoteViews(appContext, state, opts))
+                    }
+                }
             }
         }
 

@@ -4,10 +4,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -34,12 +36,20 @@ class TnhacPlaybackService : MediaSessionService() {
 
     private val closeSessionCommand = SessionCommand(ACTION_CLOSE_PLAYER, Bundle.EMPTY)
 
-    private val closeCommandButton: CommandButton by lazy {
+    private fun buildCloseCommandButton(): CommandButton? = runCatching {
         CommandButton.Builder(CommandButton.ICON_UNDEFINED)
             .setDisplayName("Tắt trình phát")
             .setCustomIconResId(R.drawable.ic_notif_close)
             .setSessionCommand(closeSessionCommand)
             .build()
+    }.getOrElse { err ->
+        Log.w(TAG, "Custom close icon unavailable, falling back to built-in stop icon", err)
+        runCatching {
+            CommandButton.Builder(CommandButton.ICON_STOP)
+                .setDisplayName("Tắt trình phát")
+                .setSessionCommand(closeSessionCommand)
+                .build()
+        }.getOrNull()
     }
 
     private val sessionCallback = object : MediaSession.Callback {
@@ -48,14 +58,19 @@ class TnhacPlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
             val baseResult = super.onConnect(session, controller)
-            val availableCommands = baseResult.availableSessionCommands
-                .buildUpon()
-                .add(closeSessionCommand)
-                .build()
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(availableCommands)
-                .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
-                .build()
+            return runCatching {
+                val availableCommands = baseResult.availableSessionCommands
+                    .buildUpon()
+                    .add(closeSessionCommand)
+                    .build()
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(availableCommands)
+                    .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
+                    .build()
+            }.getOrElse { err ->
+                Log.w(TAG, "onConnect custom command setup failed, accepting default session", err)
+                baseResult
+            }
         }
 
         override fun onCustomCommand(
@@ -74,14 +89,14 @@ class TnhacPlaybackService : MediaSessionService() {
 
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            AudioFxEngine.attachSession(applicationContext, audioSessionId)
+            runCatching { AudioFxEngine.attachSession(applicationContext, audioSessionId) }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (!isPlaying) {
                 AudioFxEngine.clearFrame()
             } else {
-                AudioFxEngine.attachSession(applicationContext, player.audioSessionId)
+                runCatching { AudioFxEngine.attachSession(applicationContext, player.audioSessionId) }
             }
             pushWidgetUpdate()
         }
@@ -89,20 +104,29 @@ class TnhacPlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             pushWidgetUpdate()
         }
+
+        override fun onPlayerError(error: PlaybackException) {
+            Log.e(TAG, "ExoPlayer playback error (${error.errorCodeName}): ${error.message}", error)
+            pushWidgetUpdate()
+        }
     }
 
     private fun pushWidgetUpdate() {
-        val meta = player.currentMediaItem?.mediaMetadata
-        TnhacAppWidgetProvider.updateAllWidgets(
-            context = applicationContext,
-            title = meta?.title?.toString()?.takeIf { it.isNotBlank() },
-            artist = meta?.artist?.toString()?.takeIf { it.isNotBlank() },
-            coverUri = meta?.artworkUri?.toString(),
-            updateCover = meta != null,
-            isPlaying = player.isPlaying,
-            positionMs = player.currentPosition.coerceAtLeast(0L),
-            durationMs = player.duration.takeIf { it > 0L },
-        )
+        runCatching {
+            val meta = player.currentMediaItem?.mediaMetadata
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = applicationContext,
+                title = meta?.title?.toString()?.takeIf { it.isNotBlank() },
+                artist = meta?.artist?.toString()?.takeIf { it.isNotBlank() },
+                coverUri = meta?.artworkUri?.toString(),
+                updateCover = meta != null,
+                isPlaying = player.isPlaying,
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                durationMs = player.duration.takeIf { it > 0L },
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "Widget update skipped due to error", err)
+        }
     }
 
     private fun stopPlayerAndDismissNotification() {
@@ -112,11 +136,13 @@ class TnhacPlaybackService : MediaSessionService() {
             player.stop()
             player.clearMediaItems()
         }
-        TnhacAppWidgetProvider.updateAllWidgets(
-            context = applicationContext,
-            isPlaying = false,
-            positionMs = 0L,
-        )
+        runCatching {
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = applicationContext,
+                isPlaying = false,
+                positionMs = 0L,
+            )
+        }
         runCatching {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
@@ -177,14 +203,18 @@ class TnhacPlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val settings = SettingsStore(this).loadAppearance()
-        AudioFxEngine.setEqPreset(settings.eqPreset)
-        TnhacAppWidgetProvider.updateAllWidgets(
-            context = applicationContext,
-            glassOpacity = settings.widgetGlassOpacity,
-            glass3dEnabled = settings.glass3dEnabled,
-            themeColorId = settings.uiThemeColor.id,
-            playStyleId = settings.playButtonStyle.id,
-        )
+        runCatching { AudioFxEngine.setEqPreset(settings.eqPreset) }
+        runCatching {
+            TnhacAppWidgetProvider.updateAllWidgets(
+                context = applicationContext,
+                glassOpacity = settings.widgetGlassOpacity,
+                glass3dEnabled = settings.glass3dEnabled,
+                themeColorId = settings.uiThemeColor.id,
+                playStyleId = settings.playButtonStyle.id,
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "Initial widget refresh skipped in service onCreate", err)
+        }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -215,7 +245,7 @@ class TnhacPlaybackService : MediaSessionService() {
             }
 
         if (player.audioSessionId > 0) {
-            AudioFxEngine.attachSession(applicationContext, player.audioSessionId)
+            runCatching { AudioFxEngine.attachSession(applicationContext, player.audioSessionId) }
         }
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -228,11 +258,19 @@ class TnhacPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        val session = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
-            .setCustomLayout(listOf(closeCommandButton))
             .build()
+
+        buildCloseCommandButton()?.let { closeBtn ->
+            runCatching {
+                session.setCustomLayout(listOf(closeBtn))
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to apply custom close button layout to MediaSession", err)
+            }
+        }
+        mediaSession = session
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -257,6 +295,7 @@ class TnhacPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val TAG = "TnhacPlaybackService"
         const val ACTION_CLOSE_PLAYER = "com.tnhac.player.service.ACTION_CLOSE_PLAYER"
         const val ACTION_WIDGET_PLAY_PAUSE = "com.tnhac.player.service.ACTION_WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.tnhac.player.service.ACTION_WIDGET_NEXT"

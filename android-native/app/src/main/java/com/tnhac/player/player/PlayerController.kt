@@ -15,14 +15,16 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import com.tnhac.player.data.LrcParser
 import com.tnhac.player.data.OfflineMusicRepository
 import com.tnhac.player.data.OnlineMusicRepository
@@ -124,6 +126,8 @@ class PlayerController(context: Context) {
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var isConnecting: Boolean = false
+    private var pendingPlayAction: (() -> Unit)? = null
     private var progressJob: Job? = null
     private var sleepClockJob: Job? = null
     private var enrichSpecJob: Job? = null
@@ -181,18 +185,66 @@ class PlayerController(context: Context) {
                 _uiState.update { it.copy(isPlaying = false, positionMs = dur) }
             }
         }
+
+        override fun onPlayerError(error: PlaybackException) {
+            Log.e("PlayerController", "Playback error (${error.errorCodeName}): ${error.message}", error)
+            val detail = error.message?.takeIf { it.isNotBlank() } ?: error.errorCodeName
+            _uiState.update {
+                it.copy(
+                    isPlaying = false,
+                    statusMessage = "Không phát được bài hát: $detail",
+                )
+            }
+        }
     }
 
-    fun connect() {
+    private val controllerListener = object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) {
+            Log.w("PlayerController", "MediaController disconnected; clearing stale handle")
+            if (mediaController === controller) {
+                controller.removeListener(playerListener)
+                mediaController = null
+            }
+            controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+            controllerFuture = null
+            isConnecting = false
+            progressJob?.cancel()
+            _uiState.update { it.copy(isPlaying = false) }
+        }
+    }
+
+    fun connect(forceRetry: Boolean = false) {
         registerAudioCallbacksIfNeeded()
         refreshSystemAudio()
-        if (controllerFuture != null) return
+        val currentCtrl = mediaController
+        if (currentCtrl != null && currentCtrl.isConnected && !forceRetry) return
+        if (isConnecting) return
+        if (currentCtrl != null && !currentCtrl.isConnected) {
+            runCatching { currentCtrl.removeListener(playerListener) }
+            mediaController = null
+            controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+            controllerFuture = null
+        } else if (controllerFuture != null && !isConnecting && mediaController == null) {
+            controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+            controllerFuture = null
+        } else if (controllerFuture != null && !forceRetry) {
+            return
+        }
+
+        isConnecting = true
         val token = SessionToken(appContext, ComponentName(appContext, TnhacPlaybackService::class.java))
-        val future = MediaController.Builder(appContext, token).buildAsync()
+        val future = MediaController.Builder(appContext, token)
+            .setListener(controllerListener)
+            .buildAsync()
         controllerFuture = future
         future.addListener({
+            if (controllerFuture !== future) return@addListener
+            isConnecting = false
             try {
                 val ctrl = future.get()
+                if (!ctrl.isConnected) {
+                    throw IllegalStateException("MediaController returned disconnected")
+                }
                 mediaController = ctrl
                 ctrl.addListener(playerListener)
                 applyShuffleAndRepeatToController(ctrl)
@@ -208,19 +260,37 @@ class PlayerController(context: Context) {
                         positionMs = ctrl.currentPosition.coerceAtLeast(0L),
                         durationMs = ctrl.duration.takeIf { d -> d > 0 } ?: (matched?.durationSec?.times(1000)?.toLong() ?: 0L),
                         systemAudio = readSystemAudioState(),
+                        statusMessage = if (it.statusMessage == "Đang kết nối trình phát...") "" else it.statusMessage,
                     )
                 }
                 if (ctrl.isPlaying) startProgressLoop()
-            } catch (_: Throwable) {
+
+                val pending = pendingPlayAction
+                pendingPlayAction = null
+                pending?.invoke()
+            } catch (t: Throwable) {
+                Log.e("PlayerController", "Failed to connect to TnhacPlaybackService", t)
+                controllerFuture = null
+                mediaController = null
+                pendingPlayAction = null
+                runCatching { MediaController.releaseFuture(future) }
+                _uiState.update {
+                    it.copy(
+                        isPlaying = false,
+                        statusMessage = "Không kết nối được trình phát: ${t.message ?: "Vui lòng thử lại"}",
+                    )
+                }
             }
-        }, MoreExecutors.directExecutor())
+        }, ContextCompat.getMainExecutor(appContext))
     }
 
     fun disconnect() {
         unregisterAudioCallbacks()
         progressJob?.cancel()
+        pendingPlayAction = null
+        isConnecting = false
         mediaController?.removeListener(playerListener)
-        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         controllerFuture = null
         mediaController = null
     }
@@ -573,72 +643,137 @@ class PlayerController(context: Context) {
         feedback(HapticEvent.SELECT, isMenu = true)
     }
 
+    private fun ensureControllerReady(actionName: String, action: (MediaController) -> Unit) {
+        val ctrl = mediaController
+        if (ctrl != null && ctrl.isConnected) {
+            try {
+                action(ctrl)
+            } catch (t: Throwable) {
+                Log.w("PlayerController", "Controller call '$actionName' failed; reconnecting", t)
+                runCatching { ctrl.removeListener(playerListener) }
+                mediaController = null
+                controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+                controllerFuture = null
+                isConnecting = false
+                pendingPlayAction = {
+                    val fresh = mediaController
+                    if (fresh != null && fresh.isConnected) {
+                        runCatching { action(fresh) }.onFailure { err ->
+                            Log.e("PlayerController", "Retry '$actionName' failed", err)
+                            _uiState.update {
+                                it.copy(statusMessage = "Không phát được bài hát: ${err.message ?: "Lỗi trình phát"}")
+                            }
+                        }
+                    }
+                }
+                connect(forceRetry = true)
+            }
+            return
+        }
+        pendingPlayAction = {
+            val fresh = mediaController
+            if (fresh != null && fresh.isConnected) {
+                runCatching { action(fresh) }.onFailure { err ->
+                    Log.e("PlayerController", "Deferred '$actionName' failed", err)
+                    _uiState.update {
+                        it.copy(statusMessage = "Không phát được bài hát: ${err.message ?: "Lỗi trình phát"}")
+                    }
+                }
+            }
+        }
+        _uiState.update { it.copy(statusMessage = "Đang kết nối trình phát...") }
+        connect(forceRetry = true)
+    }
+
     fun playTrackFromQueue(track: Track, queue: List<Track>) {
-        val ctrl = mediaController ?: return
         val safeQueue = if (queue.isEmpty()) listOf(track) else queue
         val targetIdx = safeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         queuedTracks = safeQueue
-
-        val mediaItems = safeQueue.map { toMediaItem(it) }
-        ctrl.setMediaItems(mediaItems, targetIdx, 0L)
-        applyShuffleAndRepeatToController(ctrl)
-        ctrl.prepare()
-        ctrl.play()
         onActiveTrackChanged(safeQueue[targetIdx], countPlay = true)
         feedback(HapticEvent.PLAY, isMenu = false)
+
+        ensureControllerReady("playTrackFromQueue") { ctrl ->
+            val mediaItems = safeQueue.map { toMediaItem(it) }
+            ctrl.setMediaItems(mediaItems, targetIdx, 0L)
+            applyShuffleAndRepeatToController(ctrl)
+            ctrl.prepare()
+            ctrl.play()
+        }
     }
 
     fun togglePlayPause() {
-        val ctrl = mediaController ?: return
+        val ctrl = mediaController
+        if (ctrl == null || !ctrl.isConnected) {
+            val activeList = currentVisiblePool()
+            val target = _uiState.value.currentTrack ?: activeList.firstOrNull()
+            if (target != null) {
+                playTrackFromQueue(target, activeList)
+            } else {
+                ensureControllerReady("togglePlayPause") { fresh ->
+                    if (fresh.isPlaying) fresh.pause() else fresh.play()
+                }
+            }
+            return
+        }
         if (ctrl.mediaItemCount == 0) {
             val activeList = currentVisiblePool()
             val target = _uiState.value.currentTrack ?: activeList.firstOrNull() ?: return
             playTrackFromQueue(target, activeList)
             return
         }
-        if (ctrl.isPlaying) {
-            feedback(HapticEvent.PAUSE, isMenu = false)
-            ctrl.pause()
-        } else {
-            feedback(HapticEvent.PLAY, isMenu = false)
-            if (ctrl.playbackState == Player.STATE_IDLE || ctrl.playbackState == Player.STATE_ENDED) {
-                if (ctrl.playbackState == Player.STATE_ENDED) ctrl.seekTo(0L)
-                ctrl.prepare()
+        ensureControllerReady("togglePlayPause") { ready ->
+            if (ready.isPlaying) {
+                feedback(HapticEvent.PAUSE, isMenu = false)
+                ready.pause()
+            } else {
+                feedback(HapticEvent.PLAY, isMenu = false)
+                if (ready.playbackState == Player.STATE_IDLE || ready.playbackState == Player.STATE_ENDED) {
+                    if (ready.playbackState == Player.STATE_ENDED) ready.seekTo(0L)
+                    ready.prepare()
+                }
+                ready.play()
+            }
+        }
+    }
+
+    fun nextTrack() {
+        feedback(HapticEvent.NEXT, isMenu = false)
+        ensureControllerReady("nextTrack") { ctrl ->
+            if (ctrl.mediaItemCount == 0) {
+                val pool = currentVisiblePool()
+                val first = pool.firstOrNull() ?: return@ensureControllerReady
+                playTrackFromQueue(first, pool)
+                return@ensureControllerReady
+            }
+            if (ctrl.hasNextMediaItem()) {
+                ctrl.seekToNextMediaItem()
+            } else if (ctrl.mediaItemCount > 0) {
+                ctrl.seekToDefaultPosition(0)
             }
             ctrl.play()
         }
     }
 
-    fun nextTrack() {
-        val ctrl = mediaController ?: return
-        feedback(HapticEvent.NEXT, isMenu = false)
-        if (ctrl.mediaItemCount == 0) {
-            val pool = currentVisiblePool()
-            val first = pool.firstOrNull() ?: return
-            playTrackFromQueue(first, pool)
-            return
-        }
-        if (ctrl.hasNextMediaItem()) {
-            ctrl.seekToNextMediaItem()
-        } else if (ctrl.mediaItemCount > 0) {
-            ctrl.seekToDefaultPosition(0)
-        }
-        ctrl.play()
-    }
-
     fun previousTrack() {
-        val ctrl = mediaController ?: return
         feedback(HapticEvent.PREV, isMenu = false)
-        if (ctrl.currentPosition > 3000L) {
-            ctrl.seekTo(0L)
-            return
+        ensureControllerReady("previousTrack") { ctrl ->
+            if (ctrl.mediaItemCount == 0) {
+                val pool = currentVisiblePool()
+                val first = pool.firstOrNull() ?: return@ensureControllerReady
+                playTrackFromQueue(first, pool)
+                return@ensureControllerReady
+            }
+            if (ctrl.currentPosition > 3000L) {
+                ctrl.seekTo(0L)
+                return@ensureControllerReady
+            }
+            if (ctrl.hasPreviousMediaItem()) {
+                ctrl.seekToPreviousMediaItem()
+            } else if (ctrl.mediaItemCount > 0) {
+                ctrl.seekToDefaultPosition(ctrl.mediaItemCount - 1)
+            }
+            ctrl.play()
         }
-        if (ctrl.hasPreviousMediaItem()) {
-            ctrl.seekToPreviousMediaItem()
-        } else if (ctrl.mediaItemCount > 0) {
-            ctrl.seekToDefaultPosition(ctrl.mediaItemCount - 1)
-        }
-        ctrl.play()
     }
 
     fun shakeRandomNext(fromSensor: Boolean = false) {
@@ -660,8 +795,9 @@ class PlayerController(context: Context) {
 
     fun seekToMs(positionMs: Long) {
         val ctrl = mediaController ?: return
+        if (!ctrl.isConnected) return
         val clamped = positionMs.coerceAtLeast(0L)
-        ctrl.seekTo(clamped)
+        runCatching { ctrl.seekTo(clamped) }
         updatePositionAndLyricIndex(clamped)
     }
 

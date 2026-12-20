@@ -724,7 +724,7 @@ private fun TnhacNativeRoot(
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     TnhacStepButton(
                                         style = appearance.playButtonStyle,
@@ -736,7 +736,7 @@ private fun TnhacNativeRoot(
                                         style = appearance.playButtonStyle,
                                         isPlaying = uiState.isPlaying,
                                         enabled = true,
-                                        sizeDp = 40.dp,
+                                        sizeDp = 42.dp,
                                         onClick = controller::togglePlayPause,
                                     )
                                     TnhacStepButton(

@@ -1032,119 +1032,135 @@ private fun PlayerControlsSection(
         }
 
         val isCatPaw = appearance.playButtonStyle == com.tnhac.player.model.PlayButtonStyle.CAT_PAW
-        val stepSize = if (isCatPaw) 36.dp else 32.dp
-        val playSize = if (isCatPaw) 48.dp else 44.dp
+        val stepSize = if (isCatPaw) 38.dp else 36.dp
+        val playSize = if (isCatPaw) 50.dp else 46.dp
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .then(
-                        if (state.shuffleEnabled) {
-                            Modifier
-                                .background(palette.accentSoftBg)
-                                .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                        } else Modifier
-                    )
-                    .clickable { onToggleShuffle() },
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Phát ngẫu nhiên",
-                    tint = if (state.shuffleEnabled) palette.accent else palette.muted,
-                    modifier = Modifier.size(17.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (state.shuffleEnabled) {
+                                Modifier
+                                    .background(palette.accentSoftBg)
+                                    .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            } else Modifier
+                        )
+                        .clickable { onToggleShuffle() },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "Phát ngẫu nhiên",
+                        tint = if (state.shuffleEnabled) palette.accent else palette.muted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (state.repeatMode != RepeatMode.OFF) {
+                                Modifier
+                                    .background(palette.accentSoftBg)
+                                    .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            } else Modifier
+                        )
+                        .clickable { onCycleRepeat() },
+                ) {
+                    Icon(
+                        imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = state.repeatMode.label,
+                        tint = if (state.repeatMode != RepeatMode.OFF) palette.accent else palette.muted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TnhacStepButton(
+                    style = appearance.playButtonStyle,
+                    isNext = false,
+                    sizeDp = stepSize,
+                    onClick = onPrev,
+                )
+
+                TnhacPlayButton(
+                    style = appearance.playButtonStyle,
+                    isPlaying = state.isPlaying,
+                    enabled = track != null,
+                    sizeDp = playSize,
+                    onClick = onTogglePlayPause,
+                )
+
+                TnhacStepButton(
+                    style = appearance.playButtonStyle,
+                    isNext = true,
+                    sizeDp = stepSize,
+                    onClick = onNext,
                 )
             }
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .then(
-                        if (state.repeatMode != RepeatMode.OFF) {
-                            Modifier
-                                .background(palette.accentSoftBg)
-                                .border(1.dp, palette.accentBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                        } else Modifier
+            Spacer(Modifier.weight(1f))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (isFavorite) {
+                                Modifier
+                                    .background(Color(0xFFFFF1F2))
+                                    .border(1.dp, Color(0xFFFECDD3), RoundedCornerShape(12.dp))
+                            } else Modifier
+                        )
+                        .clickable(enabled = track != null) { onToggleFavorite() },
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "Yêu thích",
+                        tint = if (isFavorite) Color(0xFFF43F5E) else palette.muted,
+                        modifier = Modifier.size(17.dp),
                     )
-                    .clickable { onCycleRepeat() },
-            ) {
-                Icon(
-                    imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    contentDescription = state.repeatMode.label,
-                    tint = if (state.repeatMode != RepeatMode.OFF) palette.accent else palette.muted,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+                }
 
-            Spacer(Modifier.width(2.dp))
-
-            TnhacStepButton(
-                style = appearance.playButtonStyle,
-                isNext = false,
-                sizeDp = stepSize,
-                onClick = onPrev,
-            )
-
-            TnhacPlayButton(
-                style = appearance.playButtonStyle,
-                isPlaying = state.isPlaying,
-                enabled = track != null,
-                sizeDp = playSize,
-                onClick = onTogglePlayPause,
-            )
-
-            TnhacStepButton(
-                style = appearance.playButtonStyle,
-                isNext = true,
-                sizeDp = stepSize,
-                onClick = onNext,
-            )
-
-            Spacer(Modifier.width(2.dp))
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .then(
-                        if (isFavorite) {
-                            Modifier
-                                .background(Color(0xFFFFF1F2))
-                                .border(1.dp, Color(0xFFFECDD3), RoundedCornerShape(12.dp))
-                        } else Modifier
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onJumpToList() },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QueueMusic,
+                        contentDescription = "Danh sách đang phát",
+                        tint = palette.muted,
+                        modifier = Modifier.size(17.dp),
                     )
-                    .clickable(enabled = track != null) { onToggleFavorite() },
-            ) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Yêu thích",
-                    tint = if (isFavorite) Color(0xFFF43F5E) else palette.muted,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onJumpToList() },
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.QueueMusic,
-                    contentDescription = "Danh sách đang phát",
-                    tint = palette.muted,
-                    modifier = Modifier.size(17.dp),
-                )
+                }
             }
         }
     }

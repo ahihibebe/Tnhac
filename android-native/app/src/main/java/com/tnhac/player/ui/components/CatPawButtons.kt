@@ -118,12 +118,12 @@ fun TnhacPlayButton(
                 .shadow(
                     elevation = 5.dp,
                     shape = CircleShape,
-                    ambientColor = Color(0x66F472B6),
-                    spotColor = Color(0x66F472B6),
+                    ambientColor = palette.accent.copy(alpha = 0.36f),
+                    spotColor = palette.accent.copy(alpha = 0.36f),
                 )
                 .clip(CircleShape)
-                .background(Color(0xFFFFF1F2))
-                .border(1.2.dp, Color(0xFFF9A8D4).copy(alpha = 0.92f), CircleShape)
+                .background(palette.accentSoftBg)
+                .border(1.4.dp, palette.accentBorder.copy(alpha = 0.94f), CircleShape)
                 .clickable(
                     enabled = enabled,
                     interactionSource = interactionSource,
@@ -134,13 +134,13 @@ fun TnhacPlayButton(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val u = size.minDimension / 48f
 
-                // Soft cushion circle background
+                // Soft cushion circle background matching widget glass tone
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFFFFFBFD),
-                            Color(0xFFFDF2F8),
-                            Color(0xFFFCE7F3),
+                            Color.White,
+                            palette.accentSoftBg,
+                            palette.accentBorder.copy(alpha = 0.28f),
                         ),
                         center = Offset(17f * u, 13f * u),
                         radius = 35f * u,
@@ -151,7 +151,7 @@ fun TnhacPlayButton(
 
                 // Top plush highlight arc
                 drawArc(
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color.White.copy(alpha = 0.90f),
                     startAngle = -132f,
                     sweepAngle = 84f,
                     useCenter = false,
@@ -164,7 +164,7 @@ fun TnhacPlayButton(
                     rotate(degrees = angleDeg, pivot = Offset(cx * u, cy * u)) {
                         drawOval(
                             brush = Brush.verticalGradient(
-                                colors = listOf(Color(0xFFFBCFE8), Color(0xFFF472B6)),
+                                colors = listOf(palette.accentBorder, palette.seekbarFillStart),
                                 startY = (cy - ry) * u,
                                 endY = (cy + ry) * u,
                             ),
@@ -172,13 +172,13 @@ fun TnhacPlayButton(
                             size = Size(rx * 2f * u, ry * 2f * u),
                         )
                         drawOval(
-                            color = Color(0xFFEC4899).copy(alpha = 0.45f),
+                            color = palette.accent.copy(alpha = 0.44f),
                             topLeft = Offset((cx - rx) * u, (cy - ry) * u),
                             size = Size(rx * 2f * u, ry * 2f * u),
                             style = Stroke(width = 0.75f * u),
                         )
                         drawOval(
-                            color = Color(0xFFFFF1F2).copy(alpha = 0.85f),
+                            color = Color.White.copy(alpha = 0.82f),
                             topLeft = Offset((cx - 0.7f - 1f) * u, (cy - 1.4f - 1.2f) * u),
                             size = Size(2f * u, 2.5f * u),
                         )
@@ -191,7 +191,7 @@ fun TnhacPlayButton(
                 drawToeBean(28.9f, 13.2f, 3.2f, 4.2f, 8f + if (isPlaying) waveRight else 0f)
                 drawToeBean(36.9f, 19.1f, 3.1f, 4.0f, 24f)
 
-                // Large sculpted main paw pad
+                // Large sculpted main paw pad tinted identically to widget Play button gradient
                 val padPath = Path().apply {
                     moveTo(24f * u, 20.6f * u)
                     cubicTo(27.2f * u, 20.6f * u, 29.4f * u, 22.6f * u, 31.4f * u, 24.7f * u)
@@ -207,14 +207,14 @@ fun TnhacPlayButton(
                 drawPath(
                     path = padPath,
                     brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFFF9A8D4), Color(0xFFF472B6), Color(0xFFEC4899)),
+                        colors = listOf(palette.seekbarFillStart, palette.accent, palette.accentStrong),
                         start = Offset(14f * u, 20f * u),
                         end = Offset(34f * u, 39f * u),
                     ),
                 )
                 drawPath(
                     path = padPath,
-                    color = Color(0xFFDB2777).copy(alpha = 0.44f),
+                    color = palette.accentStrong.copy(alpha = 0.42f),
                     style = Stroke(width = 0.85f * u),
                 )
 
@@ -249,14 +249,31 @@ fun TnhacPlayButton(
             }
         }
     } else {
+        // Exact glossy 3D circle mirror of WidgetGlassRenderer.renderPlayButton
         Box(
             contentAlignment = Alignment.Center,
             modifier = modifier
                 .size(sizeDp)
                 .scale(scale)
-                .shadow(4.dp, CircleShape)
+                .shadow(
+                    elevation = 5.dp,
+                    shape = CircleShape,
+                    ambientColor = palette.accent.copy(alpha = 0.36f),
+                    spotColor = palette.accent.copy(alpha = 0.36f),
+                )
                 .clip(CircleShape)
-                .background(if (enabled) palette.accent else palette.accent.copy(alpha = 0.5f))
+                .background(
+                    Brush.linearGradient(
+                        colors = if (enabled) {
+                            listOf(palette.seekbarFillStart, palette.accentStrong)
+                        } else {
+                            listOf(palette.seekbarFillStart.copy(alpha = 0.5f), palette.accentStrong.copy(alpha = 0.5f))
+                        },
+                        start = Offset(0f, 0f),
+                        end = Offset(140f, 160f),
+                    )
+                )
+                .border(1.6.dp, Color.White.copy(alpha = 0.94f), CircleShape)
                 .clickable(
                     enabled = enabled,
                     interactionSource = interactionSource,
@@ -264,11 +281,25 @@ fun TnhacPlayButton(
                     onClick = onClick,
                 ),
         ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val r = size.minDimension / 2f
+                drawCircle(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0f)),
+                        startY = cy - r,
+                        endY = cy,
+                    ),
+                    radius = r * 0.78f,
+                    center = Offset(cx, cy - r * 0.14f),
+                )
+            }
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (isPlaying) "Tạm dừng" else "Phát nhạc",
                 tint = Color.White,
-                modifier = Modifier.size(sizeDp * 0.48f),
+                modifier = Modifier.size(sizeDp * 0.50f),
             )
         }
     }
@@ -297,10 +328,19 @@ fun TnhacStepButton(
             modifier = modifier
                 .size(sizeDp)
                 .scale(scale)
-                .shadow(3.dp, CircleShape, ambientColor = Color(0x52F472B6), spotColor = Color(0x52F472B6))
+                .shadow(
+                    elevation = 3.dp,
+                    shape = CircleShape,
+                    ambientColor = Color(0xFF0F172A).copy(alpha = 0.14f),
+                    spotColor = Color(0xFF0F172A).copy(alpha = 0.14f),
+                )
                 .clip(CircleShape)
-                .background(Color(0xFFFFF1F2))
-                .border(1.dp, Color(0xFFFBCFE8), CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.94f), palette.accentSoftBg.copy(alpha = 0.86f))
+                    )
+                )
+                .border(1.3.dp, palette.accentBorder.copy(alpha = 0.95f), CircleShape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -309,21 +349,12 @@ fun TnhacStepButton(
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val u = size.minDimension / 36f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFFFFFBFD), Color(0xFFFDF2F8), Color(0xFFFCE7F3)),
-                        center = Offset(12.6f * u, 10f * u),
-                        radius = 26f * u,
-                    ),
-                    radius = 16.8f * u,
-                    center = Offset(18f * u, 18f * u),
-                )
-                // Tiny pastel toe-bean dots
-                drawCircle(color = Color(0xFFF9A8D4).copy(alpha = 0.85f), radius = 1.4f * u, center = Offset(14.5f * u, 7.5f * u))
-                drawCircle(color = Color(0xFFF9A8D4).copy(alpha = 0.85f), radius = 1.4f * u, center = Offset(21.5f * u, 7.5f * u))
+                // Tiny theme-matched toe-bean dots
+                drawCircle(color = palette.accentBorder.copy(alpha = 0.88f), radius = 1.4f * u, center = Offset(14.5f * u, 7.5f * u))
+                drawCircle(color = palette.accentBorder.copy(alpha = 0.88f), radius = 1.4f * u, center = Offset(21.5f * u, 7.5f * u))
 
                 val padBrush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFF472B6), Color(0xFFDB2777)),
+                    colors = listOf(palette.seekbarFillStart, palette.accent),
                     start = Offset(10f * u, 12f * u),
                     end = Offset(26f * u, 24f * u),
                 )
@@ -361,12 +392,25 @@ fun TnhacStepButton(
             }
         }
     } else {
+        // Exact frosted-glass circle mirror of WidgetGlassRenderer.renderStepButton
         Box(
             contentAlignment = Alignment.Center,
             modifier = modifier
                 .size(sizeDp)
                 .scale(scale)
-                .clip(RoundedCornerShape(12.dp))
+                .shadow(
+                    elevation = 3.dp,
+                    shape = CircleShape,
+                    ambientColor = Color(0xFF0F172A).copy(alpha = 0.14f),
+                    spotColor = Color(0xFF0F172A).copy(alpha = 0.14f),
+                )
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.92f), palette.accentSoftBg.copy(alpha = 0.80f))
+                    )
+                )
+                .border(1.3.dp, Color.White.copy(alpha = 0.92f), CircleShape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -376,8 +420,8 @@ fun TnhacStepButton(
             Icon(
                 imageVector = if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
                 contentDescription = if (isNext) "Bài tiếp theo" else "Bài trước",
-                tint = palette.heading,
-                modifier = Modifier.size(sizeDp * 0.56f),
+                tint = palette.accent,
+                modifier = Modifier.size(sizeDp * 0.54f),
             )
         }
     }
