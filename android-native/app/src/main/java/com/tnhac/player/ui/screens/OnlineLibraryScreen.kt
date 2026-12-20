@@ -35,12 +35,16 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,12 +92,15 @@ fun OnlineLibraryScreen(
     onRefreshOnline: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onDeleteTrack: (Track) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTnhacPalette.current
     val tapEffects = LocalTapEffects.current
     val appearance = state.appearance
     val allTracksCount = state.onlineTracks.size + state.offlineTracks.size
+    var menuTrack by remember { mutableStateOf<Track?>(null) }
+    var pendingDeleteTrack by remember { mutableStateOf<Track?>(null) }
 
     val rawPool = remember(state.librarySourceFilter, state.onlineTracks, state.offlineTracks) {
         when (state.librarySourceFilter) {
@@ -408,6 +415,7 @@ fun OnlineLibraryScreen(
                                 }
                                 onPlayTrack(track, filteredTracks)
                             },
+                            onLongClick = { menuTrack = track },
                         ) {
                             Text(
                                 text = String.format(Locale.US, "%02d", idx + 1),
@@ -491,6 +499,97 @@ fun OnlineLibraryScreen(
                 }
             }
         }
+    }
+
+    menuTrack?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { menuTrack = null },
+            title = {
+                Text(
+                    text = selected.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentSoftBg)
+                            .clickable {
+                                menuTrack = null
+                                onPlayTrack(selected, filteredTracks)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Text("Phát bài này", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.heading)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFEE2E2))
+                            .clickable {
+                                menuTrack = null
+                                pendingDeleteTrack = selected
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                        Text("Xóa bài hát", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFDC2626))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { menuTrack = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
+    pendingDeleteTrack?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTrack = null },
+            title = {
+                Text("Xóa bài hát?", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = if (target.source == TrackSource.OFFLINE) {
+                        "Bạn có chắc muốn xóa \"${target.title}\" khỏi thiết bị?"
+                    } else {
+                        "Bạn có chắc muốn xóa \"${target.title}\" khỏi danh sách?"
+                    },
+                    fontSize = 13.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTrack = null }) {
+                    Text("Hủy")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteTrack = null
+                        onDeleteTrack(target)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFDC2626)),
+                ) {
+                    Text("Xóa", fontWeight = FontWeight.Bold)
+                }
+            },
+        )
     }
 }
 

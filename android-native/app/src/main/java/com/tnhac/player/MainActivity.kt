@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -107,11 +108,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.tnhac.player.model.DEFAULT_MARQUEE_LINES
+import com.tnhac.player.model.Track
 import com.tnhac.player.player.AudioFxEngine
 import com.tnhac.player.player.HapticEvent
 import com.tnhac.player.player.PlayerController
 import com.tnhac.player.player.PlayerUiState
 import com.tnhac.player.player.VisualizerFrame
+import com.tnhac.player.ui.components.CastModalDialog
 import com.tnhac.player.ui.components.FloatingGlassBall
 import com.tnhac.player.ui.components.LocalTapEffects
 import com.tnhac.player.ui.components.MiniPlayerWaveform
@@ -234,8 +237,31 @@ private fun TnhacNativeRoot(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
     var settingsOpen by remember { mutableStateOf(false) }
     var castModalOpen by remember { mutableStateOf(false) }
+    var pendingOsDeleteTrack by remember { mutableStateOf<Track?>(null) }
+    val castState by controller.castState.collectAsStateWithLifecycle()
     val tapEffects = rememberTapEffectController()
     val density = LocalDensity.current
+
+    val osDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val target = pendingOsDeleteTrack
+        pendingOsDeleteTrack = null
+        if (result.resultCode == android.app.Activity.RESULT_OK && target != null) {
+            controller.finalizeDeletedTrack(target)
+        }
+    }
+
+    val handleDeleteTrack: (Track) -> Unit = { track ->
+        controller.deleteTrack(track) { intentSender ->
+            pendingOsDeleteTrack = track
+            runCatching {
+                osDeleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            }.onFailure {
+                pendingOsDeleteTrack = null
+            }
+        }
+    }
 
     val activeBottomTab = if (settingsOpen) 3 else pagerState.currentPage
     var prevBottomTab by remember { mutableIntStateOf(activeBottomTab) }
@@ -482,15 +508,15 @@ private fun TnhacNativeRoot(
                             ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.widget_knitted_default_icon),
-                                    contentDescription = "TNhạc",
+                                    contentDescription = "Nhạc",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Trình Phát TNhạc",
-                                fontSize = 14.5.sp,
+                                text = "Nhạc",
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = palette.heading,
                                 maxLines = 1,
@@ -891,6 +917,7 @@ private fun TnhacNativeRoot(
                             controller.playTrackFromQueue(track, queue)
                         },
                         onToggleFavorite = controller::toggleFavorite,
+                        onDeleteTrack = handleDeleteTrack,
                     )
 
                     2 -> OfflineLibraryScreen(
@@ -903,6 +930,7 @@ private fun TnhacNativeRoot(
                         onPlayTrack = { track, queue ->
                             controller.playTrackFromQueue(track, queue)
                         },
+                        onDeleteTrack = handleDeleteTrack,
                     )
                 }
             }
@@ -941,108 +969,44 @@ private fun TnhacNativeRoot(
     }
 
     if (castModalOpen) {
-        AudioOutputCastDialog(
-            uiState = uiState,
-            onSetVolume = controller::setSystemVolumeFraction,
+        CastModalDialog(
+            currentTrack = uiState.currentTrack,
+            castState = castState,
+            systemAudio = uiState.systemAudio,
+            glass3d = appearance.glass3dEnabled,
+            cardOpacity = appearance.cardOpacity,
+            onSetSystemVolume = controller::setSystemVolumeFraction,
+            onScanCast = { controller.chromecastManager.startCastScan() },
+            onCastDevice = { device ->
+                controller.chromecastManager.castTrackToDevice(device, uiState.currentTrack)
+            },
+            onToggleCastAutoNext = controller.chromecastManager::setCastAutoNext,
+            onControlCast = controller.chromecastManager::controlCast,
+            onPrevTrack = controller::previousTrack,
+            onNextTrack = controller::nextTrack,
             onOpenSystemOutput = {
-                runCatching {
+                val candidates = buildList {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        context.startActivity(Intent("com.android.settings.panel.action.MEDIA_OUTPUT"))
-                    } else {
-                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        add(Intent("com.android.settings.panel.action.MEDIA_OUTPUT"))
                     }
-                }.onFailure {
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                    }
+                    add(Intent(Settings.ACTION_CAST_SETTINGS))
+                    add(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+                for (intent in candidates) {
+                    val ok = runCatching { context.startActivity(intent) }.isSuccess
+                    if (ok) break
                 }
             },
-            onDismiss = { castModalOpen = false },
+            onChangeDeviceName = controller.chromecastManager::setDeviceName,
+            onScanWifiRooms = controller.chromecastManager::scanWifiRooms,
+            onJoinOrCreateRoom = controller.chromecastManager::joinOrCreateRoom,
+            onLeaveRoom = controller.chromecastManager::leaveRoom,
+            onDismiss = {
+                controller.chromecastManager.stopCastScan()
+                castModalOpen = false
+            },
         )
     }
-}
-
-@Composable
-private fun AudioOutputCastDialog(
-    uiState: PlayerUiState,
-    onSetVolume: (Float) -> Unit,
-    onOpenSystemOutput: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val palette = LocalTnhacPalette.current
-    val sysAudio = uiState.systemAudio
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Cast, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
-                Text("Thiết bị phát & Truyền âm", fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (sysAudio.isBluetooth) Color(0xFFE0F2FE) else palette.accentSoftBg)
-                        .border(1.dp, if (sysAudio.isBluetooth) Color(0xFF7DD3FC) else palette.accentBorder, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                ) {
-                    Icon(
-                        imageVector = if (sysAudio.isBluetooth) Icons.Rounded.Bluetooth else Icons.Rounded.Speaker,
-                        contentDescription = null,
-                        tint = if (sysAudio.isBluetooth) Color(0xFF0284C7) else palette.accent,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (sysAudio.isBluetooth) "Đang phát qua Bluetooth" else "Đang phát qua loa máy / tai nghe dây",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A),
-                        )
-                        if (sysAudio.isBluetooth && sysAudio.deviceName.isNotBlank()) {
-                            Text(sysAudio.deviceName, fontSize = 11.5.sp, color = Color(0xFF0369A1))
-                        }
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                            Text("Âm lượng đầu ra", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        Text("${(sysAudio.volumeFraction * 100).toInt()}%", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
-                    }
-                    Slider(
-                        value = if (sysAudio.isMuted) 0f else sysAudio.volumeFraction,
-                        onValueChange = onSetVolume,
-                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent),
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onOpenSystemOutput,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Chọn thiết bị đầu ra Android", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) { Text("Xong") }
-        },
-    )
 }
 
 @Composable

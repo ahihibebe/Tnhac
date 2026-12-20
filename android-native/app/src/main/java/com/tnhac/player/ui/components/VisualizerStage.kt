@@ -741,21 +741,21 @@ private fun AudioQualityBadgeOverlay(
         isLossless -> "Lossless"
         else -> null
     }
-    // 60% transparent (40% opacity) translucent glass pills
-    val badgeBg = (if (isHiRes) Color(0xFF22C55E) else Color(0xFFF97316)).copy(alpha = 0.40f)
-    val badgeBorder = (if (isHiRes) Color(0xFF4ADE80) else Color(0xFFFB923C)).copy(alpha = 0.72f)
-    val detailBg = Color(0xFF0F172A).copy(alpha = 0.40f)
+    // 60% opaque white frosted background with crisp legible text
+    val badgeBg = Color.White.copy(alpha = 0.60f)
+    val badgeBorder = Color.White.copy(alpha = 0.85f)
+    val detailBg = Color.White.copy(alpha = 0.60f)
+    val badgeTextColor = when {
+        isHiRes -> Color(0xFF15803D)
+        isLossless -> Color(0xFFC2410C)
+        else -> Color(0xFF0F172A)
+    }
     val detailTextColor = when {
-        isHiRes -> Color(0xFFBBF7D0)
-        isLossless -> Color(0xFFFED7AA)
-        else -> Color.White.copy(alpha = 0.96f)
+        isHiRes -> Color(0xFF166534)
+        isLossless -> Color(0xFF9A3412)
+        else -> Color(0xFF0F172A)
     }
-    val detailBorder = when {
-        isHiRes -> Color(0xFF86EFAC).copy(alpha = 0.70f)
-        isLossless -> Color(0xFFFDBA74).copy(alpha = 0.70f)
-        else -> Color.White.copy(alpha = 0.48f)
-    }
-    val textShadow = Shadow(color = Color(0x99000000), offset = Offset(0f, 1f), blurRadius = 2.5f)
+    val detailBorder = Color.White.copy(alpha = 0.85f)
     val spec = track.qualityBadge()
 
     Column(
@@ -775,8 +775,7 @@ private fun AudioQualityBadgeOverlay(
                     text = badgeLabel,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    style = TextStyle(shadow = textShadow),
+                    color = badgeTextColor,
                 )
             }
         }
@@ -793,7 +792,6 @@ private fun AudioQualityBadgeOverlay(
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = detailTextColor,
-                    style = TextStyle(shadow = textShadow),
                 )
             }
         }

@@ -165,7 +165,7 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             }
             Toast.makeText(
                 context,
-                "Nhấn giữ màn hình chính → Widget → chọn Trình Phát TNhạc để thêm.",
+                "Nhấn giữ màn hình chính → Widget → chọn Nhạc để thêm.",
                 Toast.LENGTH_LONG,
             ).show()
             return false
@@ -174,7 +174,7 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
         private fun readCachedState(context: Context): WidgetState {
             val prefs = context.getSharedPreferences(WidgetGlassRenderer.PREFS_NAME, Context.MODE_PRIVATE)
             return WidgetState(
-                title = prefs.getString(WidgetGlassRenderer.KEY_TITLE, null).orEmpty().ifBlank { "Trình Phát TNhạc" },
+                title = prefs.getString(WidgetGlassRenderer.KEY_TITLE, null).orEmpty().ifBlank { "Nhạc" },
                 artist = prefs.getString(WidgetGlassRenderer.KEY_ARTIST, null).orEmpty().ifBlank { "Chạm để mở trình phát" },
                 coverUri = prefs.getString(WidgetGlassRenderer.KEY_COVER_URI, null)?.takeIf { it.isNotBlank() },
                 isPlaying = prefs.getBoolean(WidgetGlassRenderer.KEY_IS_PLAYING, false),
@@ -208,10 +208,10 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             }
 
             val scale = when {
-                isSquare -> (min(wDp, hDp) / 164f).coerceIn(0.74f, 1.55f)
-                isCompact -> min(wDp / 260f, hDp / 76f).coerceIn(0.76f, 1.18f)
-                isLarge -> min(wDp / 280f, hDp / 196f).coerceIn(0.92f, 1.48f)
-                else -> min(wDp / 264f, hDp / 138f).coerceIn(0.84f, 1.24f)
+                isSquare -> (min(wDp, hDp) / 156f).coerceIn(0.62f, 1.48f)
+                isCompact -> min(wDp / 248f, hDp / 68f).coerceIn(0.64f, 1.16f)
+                isLarge -> min(wDp / 270f, hDp / 184f).coerceIn(0.76f, 1.44f)
+                else -> min(wDp / 252f, hDp / 120f).coerceIn(0.68f, 1.22f)
             }
 
             val views = RemoteViews(context.packageName, layoutId)
@@ -223,7 +223,7 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             val glassBmp = WidgetGlassRenderer.renderGlass3dCard(
                 widthDp = wDp,
                 heightDp = hDp,
-                outerRadiusDp = (if (isCompact) 20f else if (isSquare) 24f else 24f) * min(scale, 1.18f),
+                outerRadiusDp = (if (isCompact) 18f else 22f) * min(scale, 1.16f),
                 glassOpacity = state.glassOpacity,
                 glass3dEnabled = state.glass3dEnabled,
                 density = density,
@@ -233,12 +233,12 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
 
             // Theme-matched 3D Play / Pause / Prev / Next buttons (Binder-safe <= 96px!)
             val playDp = when {
-                isSquare -> (34f * scale).coerceIn(26f, 52f)
-                isCompact -> (34f * scale).coerceIn(28f, 44f)
-                isLarge -> (44f * scale).coerceIn(38f, 60f)
-                else -> (38f * scale).coerceIn(32f, 48f)
+                isSquare -> (32f * scale).coerceIn(22f, 48f)
+                isCompact -> (32f * scale).coerceIn(24f, 42f)
+                isLarge -> (40f * scale).coerceIn(32f, 56f)
+                else -> (36f * scale).coerceIn(28f, 46f)
             }
-            val stepDp = (playDp * 0.80f).coerceIn(22f, 44f)
+            val stepDp = (playDp * 0.78f).coerceIn(19f, 40f)
             val playBmp = WidgetGlassRenderer.renderPlayButton(
                 sizePx = (playDp * 1.85f).toInt().coerceIn(68, 96),
                 theme = theme,
@@ -316,21 +316,21 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(
                 R.id.widget_title,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 14.5f else if (isSquare) 12.2f else if (isCompact) 12.5f else 13f) * scale).coerceIn(10.5f, 20f),
+                ((if (isLarge) 14f else if (isSquare) 11.8f else if (isCompact) 12f else 12.5f) * scale).coerceIn(9.5f, 19f),
             )
             views.setTextViewText(R.id.widget_artist, state.artist)
             views.setTextColor(R.id.widget_artist, theme.muted)
             views.setTextViewTextSize(
                 R.id.widget_artist,
                 TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 11.5f else if (isSquare) 10f else 10.5f) * scale).coerceIn(9f, 15.5f),
+                ((if (isLarge) 11f else if (isSquare) 9.5f else 10f) * scale).coerceIn(8.5f, 15f),
             )
 
             val coverDp = when {
-                isSquare -> (56f * scale).coerceIn(42f, 108f)
-                isCompact -> (40f * scale).coerceIn(32f, 52f)
-                isLarge -> (60f * scale).coerceIn(50f, 92f)
-                else -> (46f * scale).coerceIn(38f, 62f)
+                isSquare -> (52f * scale).coerceIn(34f, 102f)
+                isCompact -> (38f * scale).coerceIn(28f, 50f)
+                isLarge -> (56f * scale).coerceIn(42f, 88f)
+                else -> (44f * scale).coerceIn(32f, 60f)
             }
             WidgetGlassRenderer.setViewSquareDp(views, R.id.widget_cover, coverDp)
             val coverSizePx = (coverDp * 1.55f).toInt().coerceIn(72, 116)

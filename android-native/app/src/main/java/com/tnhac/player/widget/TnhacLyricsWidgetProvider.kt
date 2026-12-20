@@ -85,6 +85,7 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             val isPlaying: Boolean,
             val prevLine: String,
             val activeLine: String,
+            val activeProgress: Float,
             val nextLine1: String,
             val nextLine2: String,
             val nextLine3: String,
@@ -94,6 +95,12 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             val playStyleId: String,
         )
 
+        fun hasAnyWidgets(context: Context): Boolean {
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext)
+            return manager.getAppWidgetIds(ComponentName(appContext, TnhacLyricsWidgetProvider::class.java)).isNotEmpty()
+        }
+
         fun updateLyrics(
             context: Context,
             prevLine: String,
@@ -101,12 +108,14 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             nextLine1: String,
             nextLine2: String = "",
             nextLine3: String = "",
+            activeProgress: Float = 0f,
         ) {
             val appContext = context.applicationContext
             val prefs = appContext.getSharedPreferences(WidgetGlassRenderer.PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
                 .putString(WidgetGlassRenderer.KEY_LYRIC_PREV, prevLine)
                 .putString(WidgetGlassRenderer.KEY_LYRIC_ACTIVE, activeLine)
+                .putFloat(WidgetGlassRenderer.KEY_LYRIC_PROGRESS, activeProgress.coerceIn(0f, 1f))
                 .putString(WidgetGlassRenderer.KEY_LYRIC_NEXT1, nextLine1)
                 .putString(WidgetGlassRenderer.KEY_LYRIC_NEXT2, nextLine2)
                 .putString(WidgetGlassRenderer.KEY_LYRIC_NEXT3, nextLine3)
@@ -139,7 +148,7 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
             }
             Toast.makeText(
                 context,
-                "Nhấn giữ màn hình chính → Widget → chọn TNhac Lời bài hát để thêm.",
+                "Nhấn giữ màn hình chính → Widget → chọn Nhạc — Lời bài hát để thêm.",
                 Toast.LENGTH_LONG,
             ).show()
             return false
@@ -148,13 +157,14 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
         private fun readCachedState(context: Context): LyricsWidgetState {
             val prefs = context.getSharedPreferences(WidgetGlassRenderer.PREFS_NAME, Context.MODE_PRIVATE)
             return LyricsWidgetState(
-                title = prefs.getString(WidgetGlassRenderer.KEY_TITLE, null).orEmpty().ifBlank { "Trình Phát TNhạc" },
+                title = prefs.getString(WidgetGlassRenderer.KEY_TITLE, null).orEmpty().ifBlank { "Nhạc" },
                 artist = prefs.getString(WidgetGlassRenderer.KEY_ARTIST, null).orEmpty().ifBlank { "Lời bài hát" },
                 coverUri = prefs.getString(WidgetGlassRenderer.KEY_COVER_URI, null)?.takeIf { it.isNotBlank() },
                 isPlaying = prefs.getBoolean(WidgetGlassRenderer.KEY_IS_PLAYING, false),
                 prevLine = prefs.getString(WidgetGlassRenderer.KEY_LYRIC_PREV, null).orEmpty(),
                 activeLine = prefs.getString(WidgetGlassRenderer.KEY_LYRIC_ACTIVE, null).orEmpty()
                     .ifBlank { "Chưa có lời bài hát đồng bộ" },
+                activeProgress = prefs.getFloat(WidgetGlassRenderer.KEY_LYRIC_PROGRESS, 0f).coerceIn(0f, 1f),
                 nextLine1 = prefs.getString(WidgetGlassRenderer.KEY_LYRIC_NEXT1, null).orEmpty(),
                 nextLine2 = prefs.getString(WidgetGlassRenderer.KEY_LYRIC_NEXT2, null).orEmpty(),
                 nextLine3 = prefs.getString(WidgetGlassRenderer.KEY_LYRIC_NEXT3, null).orEmpty(),
@@ -269,14 +279,50 @@ class TnhacLyricsWidgetProvider : AppWidgetProvider() {
                 }
             }
 
-            // Active lyric line highlighted in active theme accent color & scaled
-            views.setTextViewText(R.id.lyrics_line_active, state.activeLine)
-            views.setTextColor(R.id.lyrics_line_active, theme.accent)
-            views.setTextViewTextSize(
-                R.id.lyrics_line_active,
-                TypedValue.COMPLEX_UNIT_SP,
-                ((if (isLarge) 15f else if (isSquare) 12.8f else if (isCompact) 12.5f else 13.5f) * scale).coerceIn(11f, 21f),
-            )
+            // Active lyric line rendered with word-by-word karaoke sweep bitmap (Binder-safe <= 320x48 ≈ 60KB)
+            val karaokeText = state.activeLine.trim()
+            if (karaokeText.isNotEmpty() && state.activeLine != "Chưa có lời bài hát đồng bộ") {
+                val bmpW = when {
+                    isSquare -> 220
+                    isCompact -> 240
+                    else -> 320
+                }
+                val bmpH = when {
+                    isSquare -> 44
+                    isCompact -> 28
+                    isLarge -> 48
+                    else -> 44
+                }
+                val fontPx = when {
+                    isSquare -> 17f * scale
+                    isCompact -> 16f * scale
+                    isLarge -> 20f * scale
+                    else -> 18.5f * scale
+                }
+                val karaokeBmp = WidgetGlassRenderer.renderKaraokeLyricBitmap(
+                    text = karaokeText,
+                    progress01 = if (state.isPlaying || state.activeProgress > 0.01f) state.activeProgress else 0f,
+                    widthPx = bmpW,
+                    heightPx = bmpH,
+                    fontSizePx = fontPx,
+                    theme = theme,
+                    maxLines = if (isCompact) 1 else 2,
+                    alignLeft = isCompact,
+                )
+                views.setImageViewBitmap(R.id.lyrics_line_active_img, karaokeBmp)
+                views.setViewVisibility(R.id.lyrics_line_active_img, View.VISIBLE)
+                views.setViewVisibility(R.id.lyrics_line_active, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.lyrics_line_active_img, View.GONE)
+                views.setViewVisibility(R.id.lyrics_line_active, View.VISIBLE)
+                views.setTextViewText(R.id.lyrics_line_active, state.activeLine)
+                views.setTextColor(R.id.lyrics_line_active, theme.accent)
+                views.setTextViewTextSize(
+                    R.id.lyrics_line_active,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    ((if (isLarge) 15f else if (isSquare) 12.8f else if (isCompact) 12.5f else 13.5f) * scale).coerceIn(11f, 21f),
+                )
+            }
 
             if (!isCompact) {
                 views.setTextViewText(R.id.lyrics_line_prev, state.prevLine)

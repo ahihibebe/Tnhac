@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Trình Phát TNhạc</string>
-    <string name="widget_player_name">TNhạc — Trình phát</string>
+    <string name="app_name">Nhạc</string>
+    <string name="widget_player_name">Nhạc — Trình phát</string>
     <string name="widget_player_desc">Widget kính trong 3D điều khiển nhạc, tự co giãn</string>
-    <string name="widget_lyrics_name">TNhạc — Lời bài hát</string>
-    <string name="widget_lyrics_desc">Widget kính trong 3D hiển thị lời bài hát đồng bộ</string>
+    <string name="widget_lyrics_name">Nhạc — Lời bài hát</string>
+    <string name="widget_lyrics_desc">Widget kính trong 3D lời bài hát karaoke</string>
 </resources>

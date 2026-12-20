@@ -1,12 +1,20 @@
 package com.tnhac.player.player
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.IntentSender
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -111,6 +119,9 @@ class PlayerController(context: Context) {
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    val chromecastManager = ChromecastManager(appContext) { nextTrack() }
+    val castState: StateFlow<CastUiState> = chromecastManager.state
+
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var progressJob: Job? = null
@@ -122,6 +133,29 @@ class PlayerController(context: Context) {
     private var lastShakeAtMs: Long = 0L
     private var lastWidgetLyricKey: String = ""
     private var lastWidgetProgressSec: Long = -1L
+    private var lastLyricsKaraokePushMs: Long = 0L
+    private var lastLyricsKaraokeProgress: Float = -1f
+    private var receiversRegistered: Boolean = false
+
+    private val volumeChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                refreshSystemAudio()
+            }
+        }
+    }
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshSystemAudio()
+            chromecastManager.refreshOutputDevices()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            refreshSystemAudio()
+            chromecastManager.refreshOutputDevices()
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -150,6 +184,7 @@ class PlayerController(context: Context) {
     }
 
     fun connect() {
+        registerAudioCallbacksIfNeeded()
         refreshSystemAudio()
         if (controllerFuture != null) return
         val token = SessionToken(appContext, ComponentName(appContext, TnhacPlaybackService::class.java))
@@ -182,6 +217,7 @@ class PlayerController(context: Context) {
     }
 
     fun disconnect() {
+        unregisterAudioCallbacks()
         progressJob?.cancel()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -192,11 +228,36 @@ class PlayerController(context: Context) {
     fun stopAndPrepareExit() {
         cancelSleepTimer()
         progressJob?.cancel()
+        unregisterAudioCallbacks()
+        runCatching { chromecastManager.release() }
         mediaController?.stop()
         AudioFxEngine.release()
         runCatching {
             appContext.stopService(Intent(appContext, TnhacPlaybackService::class.java))
         }
+    }
+
+    private fun registerAudioCallbacksIfNeeded() {
+        if (receiversRegistered) return
+        receiversRegistered = true
+        runCatching {
+            val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(volumeChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(volumeChangeReceiver, filter)
+            }
+        }
+        runCatching {
+            audioManager?.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
+        }
+    }
+
+    private fun unregisterAudioCallbacks() {
+        if (!receiversRegistered) return
+        receiversRegistered = false
+        runCatching { appContext.unregisterReceiver(volumeChangeReceiver) }
+        runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
     }
 
     fun setUiVisibility(visible: Boolean) {
@@ -387,7 +448,10 @@ class PlayerController(context: Context) {
             _uiState.update { it.copy(isLoadingOnline = true) }
             val res = OnlineMusicRepository.fetchTracks(targetUrl)
             res.onSuccess { list ->
-                val enriched = list.map { applyLocalOverrides(it) }
+                val hiddenIds = settingsStore.loadHiddenOnlineIds()
+                val enriched = list
+                    .filterNot { hiddenIds.contains(it.id) }
+                    .map { applyLocalOverrides(it) }
                 _uiState.update {
                     it.copy(
                         onlineTracks = enriched,
@@ -404,6 +468,109 @@ class PlayerController(context: Context) {
                 }
             }
         }
+    }
+
+    fun deleteTrack(track: Track, onNeedOsDelete: ((IntentSender) -> Unit)? = null) {
+        if (track.source == TrackSource.ONLINE) {
+            settingsStore.addHiddenOnlineId(track.id)
+            finalizeDeletedTrack(track)
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val uri = runCatching { Uri.parse(track.streamUri) }.getOrNull()
+            if (uri == null) {
+                withContext(Dispatchers.Main.immediate) {
+                    finalizeDeletedTrack(track)
+                }
+                return@launch
+            }
+            var deleted = false
+            var pendingSender: IntentSender? = null
+            try {
+                deleted = if (uri.scheme == "content") {
+                    val rows = appContext.contentResolver.delete(uri, null, null)
+                    if (rows > 0) true else runCatching {
+                        DocumentsContract.deleteDocument(appContext.contentResolver, uri)
+                    }.getOrDefault(false)
+                } else {
+                    val path = uri.path
+                    if (!path.isNullOrBlank()) java.io.File(path).delete() else false
+                }
+            } catch (sec: SecurityException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri.scheme == "content") {
+                    pendingSender = runCatching {
+                        MediaStore.createDeleteRequest(appContext.contentResolver, listOf(uri)).intentSender
+                    }.getOrNull()
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    sec is android.app.RecoverableSecurityException
+                ) {
+                    pendingSender = sec.userAction.actionIntent.intentSender
+                }
+            } catch (_: Throwable) {
+                deleted = false
+            }
+
+            withContext(Dispatchers.Main.immediate) {
+                when {
+                    pendingSender != null && onNeedOsDelete != null -> onNeedOsDelete(pendingSender)
+                    deleted -> finalizeDeletedTrack(track)
+                    else -> _uiState.update {
+                        it.copy(statusMessage = "Không thể xóa bài hát \"${track.title}\" trên thiết bị.")
+                    }
+                }
+            }
+        }
+    }
+
+    fun finalizeDeletedTrack(track: Track) {
+        val wasCurrent = _uiState.value.currentTrack?.id == track.id
+        queuedTracks = queuedTracks.filterNot { it.id == track.id }
+        val nextFavs = _uiState.value.favoriteIds.toMutableSet().apply { remove(track.id) }
+        settingsStore.saveFavorites(nextFavs)
+
+        _uiState.update { state ->
+            val newOffline = state.offlineTracks.filterNot { it.id == track.id }
+            val newOnline = state.onlineTracks.filterNot { it.id == track.id }
+            val nextCurrent = if (wasCurrent) {
+                queuedTracks.firstOrNull() ?: newOffline.firstOrNull() ?: newOnline.firstOrNull()
+            } else {
+                state.currentTrack
+            }
+            state.copy(
+                offlineTracks = newOffline,
+                onlineTracks = newOnline,
+                favoriteIds = nextFavs,
+                currentTrack = nextCurrent,
+                currentLyrics = if (wasCurrent) emptyList() else state.currentLyrics,
+                currentRawLyrics = if (wasCurrent) "" else state.currentRawLyrics,
+                activeLyricIndex = if (wasCurrent) -1 else state.activeLyricIndex,
+                statusMessage = "Đã xóa \"${track.title}\"",
+            )
+        }
+
+        val ctrl = mediaController
+        if (wasCurrent && ctrl != null) {
+            val pool = queuedTracks.ifEmpty { currentVisiblePool() }
+            if (pool.isNotEmpty()) {
+                val shouldPlay = ctrl.isPlaying
+                val mediaItems = pool.map { toMediaItem(it) }
+                ctrl.setMediaItems(mediaItems, 0, 0L)
+                ctrl.prepare()
+                if (shouldPlay) ctrl.play() else ctrl.pause()
+                onActiveTrackChanged(pool[0], countPlay = false)
+            } else {
+                ctrl.stop()
+                ctrl.clearMediaItems()
+                TnhacAppWidgetProvider.updateAllWidgets(
+                    context = appContext,
+                    title = "Nhạc",
+                    artist = "",
+                    isPlaying = false,
+                )
+                TnhacLyricsWidgetProvider.updateLyrics(appContext, "", "", "", "", "", 0f)
+            }
+        }
+        feedback(HapticEvent.SELECT, isMenu = true)
     }
 
     fun playTrackFromQueue(track: Track, queue: List<Track>) {
@@ -694,7 +861,7 @@ class PlayerController(context: Context) {
                         statusMessage = if (found.synced) "Đã tải lời đồng bộ karaoke" else "Đã tải lời bài hát",
                     )
                 }
-                syncLyricsWidgetNow(parsed, activeIdx, force = true)
+                syncLyricsWidgetNow(parsed, activeIdx, posMs = _uiState.value.positionMs, durMs = _uiState.value.durationMs, force = true)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -720,7 +887,7 @@ class PlayerController(context: Context) {
                 statusMessage = if (lrcText.isBlank()) "Đã xóa lời bài hát" else "Đã lưu lời bài hát",
             )
         }
-        syncLyricsWidgetNow(parsed, activeIdx, force = true)
+        syncLyricsWidgetNow(parsed, activeIdx, posMs = _uiState.value.positionMs, durMs = _uiState.value.durationMs, force = true)
     }
 
     fun deleteLyricsForCurrentTrack() {
@@ -886,7 +1053,7 @@ class PlayerController(context: Context) {
                 playStyleId = ap.playButtonStyle.id,
                 alsoRefreshLyricsWidget = false,
             )
-            syncLyricsWidgetNow(parsed, activeIdxNow, force = true)
+            syncLyricsWidgetNow(parsed, activeIdxNow, posMs = posMs, durMs = durMs, force = true)
         }
     }
 
@@ -945,10 +1112,32 @@ class PlayerController(context: Context) {
                 alsoRefreshLyricsWidget = false,
             )
         }
-        syncLyricsWidgetNow(lyricsList, activeIdx, force = false)
+        syncLyricsWidgetNow(lyricsList, activeIdx, posMs = posMs, durMs = effectiveDur, force = false)
     }
 
-    private fun syncLyricsWidgetNow(lyrics: List<LyricLine>, activeIdx: Int, force: Boolean) {
+    private fun computeActiveLyricProgress(
+        lyrics: List<LyricLine>,
+        activeIdx: Int,
+        posMs: Long,
+        durMs: Long,
+    ): Float {
+        if (activeIdx !in lyrics.indices) return 0f
+        val cur = lyrics[activeIdx]
+        val startMs = (cur.timeSec * 1000.0).toLong().coerceAtLeast(0L)
+        val nextStartMs = lyrics.getOrNull(activeIdx + 1)?.let { (it.timeSec * 1000.0).toLong() }
+            ?: if (durMs > startMs) minOf(durMs, startMs + 6000L) else (startMs + 4200L)
+        val span = (nextStartMs - startMs).coerceAtLeast(600L)
+        return ((posMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun syncLyricsWidgetNow(
+        lyrics: List<LyricLine>,
+        activeIdx: Int,
+        posMs: Long = _uiState.value.positionMs,
+        durMs: Long = _uiState.value.durationMs,
+        force: Boolean,
+    ) {
+        if (!force && !TnhacLyricsWidgetProvider.hasAnyWidgets(appContext)) return
         val prev = if (activeIdx > 0 && activeIdx - 1 < lyrics.size) lyrics[activeIdx - 1].text else ""
         val active = if (activeIdx in lyrics.indices) {
             lyrics[activeIdx].text
@@ -962,8 +1151,19 @@ class PlayerController(context: Context) {
         val next2 = lyrics.getOrNull(nextBase + 2)?.text.orEmpty()
         val next3 = lyrics.getOrNull(nextBase + 3)?.text.orEmpty()
         val key = "$prev|$active|$next1|$next2|$next3"
-        if (!force && key == lastWidgetLyricKey) return
+        val progress = computeActiveLyricProgress(lyrics, activeIdx, posMs, durMs)
+        val nowMs = System.currentTimeMillis()
+        val lineChanged = key != lastWidgetLyricKey
+        val shouldPushKaraoke = _uiState.value.isPlaying &&
+            lyrics.isNotEmpty() &&
+            activeIdx in lyrics.indices &&
+            (nowMs - lastLyricsKaraokePushMs >= 420L ||
+                kotlin.math.abs(progress - lastLyricsKaraokeProgress) >= 0.08f)
+
+        if (!force && !lineChanged && !shouldPushKaraoke) return
         lastWidgetLyricKey = key
+        lastLyricsKaraokePushMs = nowMs
+        lastLyricsKaraokeProgress = progress
         TnhacLyricsWidgetProvider.updateLyrics(
             context = appContext,
             prevLine = prev,
@@ -971,6 +1171,7 @@ class PlayerController(context: Context) {
             nextLine1 = next1,
             nextLine2 = next2,
             nextLine3 = next3,
+            activeProgress = progress,
         )
     }
 

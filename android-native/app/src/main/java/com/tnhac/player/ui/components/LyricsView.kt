@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -77,6 +80,7 @@ private data class StudioRow(
     val timeSec: Double?,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InlineStageLyricsOverlay(
     track: Track?,
@@ -203,7 +207,54 @@ fun InlineStageLyricsOverlay(
                             },
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (rawLyrics.isNotBlank()) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Lyrics", rawLyrics))
+                                        copiedFeedback = true
+                                    },
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "Chép lời",
+                                    tint = if (copiedFeedback) Color(0xFF86EFAC) else Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (confirmDelete) Color(0xFFDC2626) else Color.White.copy(alpha = 0.14f))
+                                    .clickable {
+                                        if (confirmDelete) {
+                                            confirmDelete = false
+                                            onDeleteLyrics()
+                                            studioOpen = false
+                                        } else {
+                                            confirmDelete = true
+                                        }
+                                    },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = if (confirmDelete) "Xác nhận xóa lời" else "Xóa lời",
+                                    tint = if (confirmDelete) Color.White else Color(0xFFFCA5A5),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -221,7 +272,10 @@ fun InlineStageLyricsOverlay(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color.White.copy(alpha = 0.14f))
-                                .clickable { studioOpen = false }
+                                .clickable {
+                                    confirmDelete = false
+                                    studioOpen = false
+                                }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                         ) {
                             Text("Đóng", fontSize = 11.sp, color = Color.White)
@@ -540,7 +594,7 @@ fun InlineStageLyricsOverlay(
                     val wipeFraction = if (isActive && line.timeSec != null) {
                         val nextTime = lyrics.getOrNull(idx + 1)?.timeSec ?: (line.timeSec + 4.0)
                         val span = (nextTime - line.timeSec).coerceIn(0.6, 12.0)
-                        ((currentPosSec - line.timeSec) / span).toFloat().coerceIn(0.05f, 1f)
+                        ((currentPosSec - line.timeSec) / span).toFloat().coerceIn(0f, 1f)
                     } else 0f
 
                     Box(
@@ -560,28 +614,55 @@ fun InlineStageLyricsOverlay(
                             .padding(vertical = 7.dp, horizontal = 12.dp),
                     ) {
                         if (isActive) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
-                                // Unfilled karaoke ghost base
-                                Text(
-                                    text = line.text,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White.copy(alpha = 0.55f),
-                                    textAlign = TextAlign.Center,
-                                )
-                                // Sweeping karaoke highlight clip
-                                Text(
-                                    text = line.text,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.karaokeHighlight,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.drawWithContent {
-                                        clipRect(right = size.width * wipeFraction) {
-                                            this@drawWithContent.drawContent()
+                            val words = remember(line.text) {
+                                line.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                            }
+                            val weights = remember(words) {
+                                words.map { it.length.coerceAtLeast(1).toFloat() + 0.35f }
+                            }
+                            val totalWeight = remember(weights) { weights.sum().coerceAtLeast(1f) }
+                            var cumWeight = 0f
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                for (wIdx in words.indices) {
+                                    val word = words[wIdx]
+                                    val wWeight = weights[wIdx]
+                                    val startFrac = cumWeight / totalWeight
+                                    val endFrac = (cumWeight + wWeight) / totalWeight
+                                    cumWeight += wWeight
+                                    val wordProgress = ((wipeFraction - startFrac) / (endFrac - startFrac).coerceAtLeast(0.001f))
+                                        .coerceIn(0f, 1f)
+
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        Text(
+                                            text = word,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White.copy(alpha = 0.50f),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                        if (wordProgress > 0.005f) {
+                                            Text(
+                                                text = word,
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.karaokeHighlight,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.drawWithContent {
+                                                    clipRect(right = size.width * wordProgress) {
+                                                        this@drawWithContent.drawContent()
+                                                    }
+                                                },
+                                            )
                                         }
-                                    },
-                                )
+                                    }
+                                }
                             }
                         } else {
                             Text(
@@ -597,50 +678,31 @@ fun InlineStageLyricsOverlay(
                 }
             }
 
-            // Bottom-right v1.68 action pill strip: Tạo nhịp | Sửa | Chép | Xóa
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Compact bottom-right Edit-only button
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.56f))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                LyricsActionChip(icon = Icons.Rounded.Timer, label = "Tạo nhịp") {
-                    rawDraft = rawLyrics
-                    loadStudioFromText(rawLyrics)
-                    studioTab = 0
-                    studioOpen = true
-                }
-                LyricsActionChip(icon = Icons.Rounded.Edit, label = "Sửa") {
-                    rawDraft = rawLyrics
-                    loadStudioFromText(rawLyrics)
-                    studioTab = 1
-                    studioOpen = true
-                }
-                LyricsActionChip(
-                    icon = if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    label = if (copiedFeedback) "Đã chép" else "Chép",
-                ) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Lyrics", rawLyrics))
-                    copiedFeedback = true
-                }
-                LyricsActionChip(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = if (confirmDelete) "Xác nhận?" else "Xóa",
-                    tint = Color(0xFFFCA5A5),
-                ) {
-                    if (confirmDelete) {
+                    .padding(10.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape)
+                    .clickable {
+                        rawDraft = rawLyrics
+                        loadStudioFromText(rawLyrics)
+                        copiedFeedback = false
                         confirmDelete = false
-                        onDeleteLyrics()
-                    } else {
-                        confirmDelete = true
-                    }
-                }
+                        studioTab = if (rawLyrics.isBlank()) 1 else 0
+                        studioOpen = true
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Sửa lời bài hát",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }

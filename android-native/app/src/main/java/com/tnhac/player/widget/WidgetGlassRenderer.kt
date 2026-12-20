@@ -15,6 +15,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +45,7 @@ internal object WidgetGlassRenderer {
 
     const val KEY_LYRIC_PREV = "lyric_prev"
     const val KEY_LYRIC_ACTIVE = "lyric_active"
+    const val KEY_LYRIC_PROGRESS = "lyric_progress"
     const val KEY_LYRIC_NEXT1 = "lyric_next1"
     const val KEY_LYRIC_NEXT2 = "lyric_next2"
     const val KEY_LYRIC_NEXT3 = "lyric_next3"
@@ -559,6 +561,116 @@ internal object WidgetGlassRenderer {
     fun formatDuration(ms: Long): String {
         val sec = (ms / 1000L).coerceAtLeast(0L)
         return "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
+    }
+
+    /**
+     * Renders a Binder-safe ARGB_8888 bitmap (max ~320x48 ≈ 60 KB) showing the active lyric
+     * line with smooth left-to-right word-by-word karaoke sweep in the active theme accent color.
+     */
+    fun renderKaraokeLyricBitmap(
+        text: String,
+        progress01: Float,
+        widthPx: Int,
+        heightPx: Int,
+        fontSizePx: Float,
+        theme: ThemeColors,
+        maxLines: Int = 2,
+        alignLeft: Boolean = false,
+    ): Bitmap {
+        val w = widthPx.coerceIn(120, 320)
+        val h = heightPx.coerceIn(24, 48)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return bmp
+
+        val safeTextSize = fontSizePx.coerceIn(11f, (h * 0.62f).coerceAtLeast(13f))
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = safeTextSize
+            color = withAlpha(theme.heading, 0.42f)
+            setShadowLayer(2f, 0f, 1f, withAlpha(Color.WHITE, 0.85f))
+        }
+        val activePaint = Paint(basePaint).apply {
+            color = theme.accent
+            setShadowLayer(2.2f, 0f, 1f, withAlpha(Color.WHITE, 0.90f))
+        }
+
+        val words = cleanText.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val spaceW = basePaint.measureText(" ")
+        val maxLineW = (w - 8f).coerceAtLeast(40f)
+
+        // Wrap words cleanly into at most `maxLines` lines
+        val lines = ArrayList<List<String>>()
+        var curLine = ArrayList<String>()
+        var curLineW = 0f
+        for (word in words) {
+            val wordW = basePaint.measureText(word)
+            val added = if (curLine.isEmpty()) wordW else spaceW + wordW
+            if (curLine.isNotEmpty() && curLineW + added > maxLineW && lines.size < maxLines - 1) {
+                lines.add(curLine)
+                curLine = ArrayList()
+                curLine.add(word)
+                curLineW = wordW
+            } else {
+                curLine.add(word)
+                curLineW += added
+            }
+        }
+        if (curLine.isNotEmpty()) lines.add(curLine)
+
+        // Shrink text size slightly if single/last line still overflows horizontally
+        val widest = lines.maxOfOrNull { lineWords ->
+            lineWords.sumOf { basePaint.measureText(it).toDouble() }.toFloat() +
+                spaceW * (lineWords.size - 1).coerceAtLeast(0)
+        } ?: 0f
+        if (widest > maxLineW && widest > 1f) {
+            val fitScale = (maxLineW / widest).coerceIn(0.68f, 1f)
+            basePaint.textSize *= fitScale
+            activePaint.textSize *= fitScale
+        }
+
+        val fitSpaceW = basePaint.measureText(" ")
+        val fm = basePaint.fontMetrics
+        val lineH = (fm.descent - fm.ascent) * 1.08f
+        val totalTextH = lineH * lines.size
+        var baselineY = (h - totalTextH) / 2f - fm.ascent
+
+        val weights = words.map { it.length.coerceAtLeast(1).toFloat() + 0.35f }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        val prog = progress01.coerceIn(0f, 1f)
+        var globalWordIdx = 0
+        var cumWeight = 0f
+
+        for (lineWords in lines) {
+            val lineW = lineWords.sumOf { basePaint.measureText(it).toDouble() }.toFloat() +
+                fitSpaceW * (lineWords.size - 1).coerceAtLeast(0)
+            var cursorX = if (alignLeft) 4f else (w - lineW) / 2f
+
+            for (word in lineWords) {
+                val wordW = basePaint.measureText(word)
+                val wWeight = weights.getOrElse(globalWordIdx) { 1f }
+                val startFrac = cumWeight / totalWeight
+                val endFrac = (cumWeight + wWeight) / totalWeight
+                cumWeight += wWeight
+                globalWordIdx += 1
+
+                val wordProgress = ((prog - startFrac) / (endFrac - startFrac).coerceAtLeast(0.001f))
+                    .coerceIn(0f, 1f)
+
+                canvas.drawText(word, cursorX, baselineY, basePaint)
+                if (wordProgress > 0.005f) {
+                    canvas.save()
+                    canvas.clipRect(cursorX - 1f, 0f, cursorX + wordW * wordProgress + 1f, h.toFloat())
+                    canvas.drawText(word, cursorX, baselineY, activePaint)
+                    canvas.restore()
+                }
+                cursorX += wordW + fitSpaceW
+            }
+            baselineY += lineH
+        }
+        return bmp
     }
 
     fun loadRoundedCoverBitmap(context: Context, uriString: String?, sizePx: Int, radiusRatio: Float = 0.22f): Bitmap? {

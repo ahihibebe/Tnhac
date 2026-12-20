@@ -33,6 +33,8 @@ fun TnhacSleekSlider(
     accentColor: Color,
     modifier: Modifier = Modifier,
     trackColor: Color = Color(0x1F0F172A),
+    onValueChangeStart: (() -> Unit)? = null,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
@@ -49,25 +51,34 @@ fun TnhacSleekSlider(
         modifier = modifier
             .fillMaxWidth()
             .height(26.dp)
-            .pointerInput(valueRange, onValueChange) {
+            .pointerInput(valueRange, onValueChange, onValueChangeStart, onValueChangeFinished) {
                 val thumbR = 7.dp.toPx()
                 detectTapGestures { offset ->
+                    onValueChangeStart?.invoke()
                     updateFromX(offset.x, size.width.toFloat(), thumbR)
+                    onValueChangeFinished?.invoke()
                 }
             }
-            .pointerInput(valueRange, onValueChange) {
+            .pointerInput(valueRange, onValueChange, onValueChangeStart, onValueChangeFinished) {
                 val thumbR = 7.dp.toPx()
                 detectHorizontalDragGestures(
                     onDragStart = { start ->
                         isDragging = true
+                        onValueChangeStart?.invoke()
                         updateFromX(start.x, size.width.toFloat(), thumbR)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         updateFromX(change.position.x, size.width.toFloat(), thumbR)
                     },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false },
+                    onDragEnd = {
+                        isDragging = false
+                        onValueChangeFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onValueChangeFinished?.invoke()
+                    },
                 )
             },
     ) {

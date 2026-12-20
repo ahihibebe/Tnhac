@@ -714,7 +714,7 @@ fun KnittedPlayerWidgetPreview(
                 ) {
                     OscillatingKnittedBadge(isPlaying = isPlaying, sizeDp = if (isCompact) 20.dp else 24.dp)
                     Text(
-                        text = if (isCompact) "TNhạc" else "Trình Phát TNhạc",
+                        text = "Nhạc",
                         fontSize = if (isCompact) 10.sp else 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.heading,
@@ -769,7 +769,7 @@ fun KnittedPlayerWidgetPreview(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        text = track?.title ?: "Trình Phát TNhạc",
+                        text = track?.title ?: "Nhạc",
                         fontSize = if (isCompact) 12.sp else 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.heading,
@@ -777,7 +777,7 @@ fun KnittedPlayerWidgetPreview(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = track?.artist?.takeIf { it.isNotBlank() } ?: "Trình Phát TNhạc",
+                        text = track?.artist?.takeIf { it.isNotBlank() } ?: "Nhạc",
                         fontSize = if (isCompact) 10.5.sp else 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.muted,

@@ -8,9 +8,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -388,6 +390,7 @@ fun TapEffectOverlay(
  * - Expanding 48dp radial light burst centered at exact tap point (380ms)
  * - Persistent 3.5dp left accent bar when row is active
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TnhacSongRowContainer(
     isActive: Boolean,
@@ -398,6 +401,7 @@ fun TnhacSongRowContainer(
     rowHeight: Dp? = null,
     horizontalPadding: Dp = 10.dp,
     verticalPadding: Dp = 6.dp,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -494,13 +498,14 @@ fun TnhacSongRowContainer(
                     }
                 }
             }
-            .clickable(
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
                     burstSeq += 1
                     onClick()
                 },
+                onLongClick = onLongClick,
             ),
     ) {
         // Persistent subtle active left bar

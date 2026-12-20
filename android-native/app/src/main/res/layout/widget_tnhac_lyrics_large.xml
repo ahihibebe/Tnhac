@@ -48,7 +48,7 @@
                 android:shadowColor="#B3FFFFFF"
                 android:shadowDy="1"
                 android:shadowRadius="2"
-                android:text="Trình Phát TNhạc"
+                android:text="Nhạc"
                 android:textColor="#FF9D174D"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -103,6 +103,16 @@
                 android:maxLines="1"
                 android:textColor="#809D174D"
                 android:textSize="11.5sp" />
+
+            <ImageView
+                android:id="@+id/lyrics_line_active_img"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/lyrics_line_active"

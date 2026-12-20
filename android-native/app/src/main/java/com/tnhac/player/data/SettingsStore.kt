@@ -198,4 +198,12 @@ class SettingsStore(context: Context) {
         prefs.edit().putInt("play_count_$trackId", next).apply()
         return next
     }
+
+    fun loadHiddenOnlineIds(): Set<String> =
+        prefs.getStringSet("hidden_online_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun addHiddenOnlineId(id: String) {
+        val next = loadHiddenOnlineIds().toMutableSet().apply { add(id) }
+        prefs.edit().putStringSet("hidden_online_ids", next).apply()
+    }
 }

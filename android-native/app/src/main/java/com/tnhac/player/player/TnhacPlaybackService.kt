@@ -3,6 +3,7 @@ package com.tnhac.player.player
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -14,9 +15,15 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.tnhac.player.MainActivity
+import com.tnhac.player.R
 import com.tnhac.player.data.SettingsStore
 import com.tnhac.player.widget.TnhacAppWidgetProvider
 
@@ -24,6 +31,46 @@ import com.tnhac.player.widget.TnhacAppWidgetProvider
 class TnhacPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+
+    private val closeSessionCommand = SessionCommand(ACTION_CLOSE_PLAYER, Bundle.EMPTY)
+
+    private val closeCommandButton: CommandButton by lazy {
+        CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setDisplayName("Tắt trình phát")
+            .setCustomIconResId(R.drawable.ic_notif_close)
+            .setSessionCommand(closeSessionCommand)
+            .build()
+    }
+
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val baseResult = super.onConnect(session, controller)
+            val availableCommands = baseResult.availableSessionCommands
+                .buildUpon()
+                .add(closeSessionCommand)
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(availableCommands)
+                .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_CLOSE_PLAYER) {
+                stopPlayerAndDismissNotification()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -58,8 +105,30 @@ class TnhacPlaybackService : MediaSessionService() {
         )
     }
 
+    private fun stopPlayerAndDismissNotification() {
+        AudioFxEngine.clearFrame()
+        runCatching {
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+        }
+        TnhacAppWidgetProvider.updateAllWidgets(
+            context = applicationContext,
+            isPlaying = false,
+            positionMs = 0L,
+        )
+        runCatching {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_CLOSE_PLAYER -> {
+                stopPlayerAndDismissNotification()
+                return START_NOT_STICKY
+            }
             ACTION_WIDGET_PLAY_PAUSE -> {
                 if (player.mediaItemCount == 0) {
                     val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -161,6 +230,8 @@ class TnhacPlaybackService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(sessionCallback)
+            .setCustomLayout(listOf(closeCommandButton))
             .build()
     }
 
@@ -186,6 +257,7 @@ class TnhacPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val ACTION_CLOSE_PLAYER = "com.tnhac.player.service.ACTION_CLOSE_PLAYER"
         const val ACTION_WIDGET_PLAY_PAUSE = "com.tnhac.player.service.ACTION_WIDGET_PLAY_PAUSE"
         const val ACTION_WIDGET_NEXT = "com.tnhac.player.service.ACTION_WIDGET_NEXT"
         const val ACTION_WIDGET_PREV = "com.tnhac.player.service.ACTION_WIDGET_PREV"

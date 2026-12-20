@@ -82,6 +82,16 @@
                 android:textColor="#8C334155"
                 android:textSize="10.5sp" />
 
+            <ImageView
+                android:id="@+id/lyrics_line_active_img"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="3dp"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/lyrics_line_active"
                 android:layout_width="match_parent"

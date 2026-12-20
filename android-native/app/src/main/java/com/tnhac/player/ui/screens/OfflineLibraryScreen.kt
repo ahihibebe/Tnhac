@@ -38,19 +38,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,6 +113,7 @@ fun OfflineLibraryScreen(
     onPickFolder: () -> Unit,
     onRefreshOffline: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onDeleteTrack: (Track) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTnhacPalette.current
@@ -117,6 +123,9 @@ fun OfflineLibraryScreen(
     val listState = rememberLazyListState()
     val folderListState = rememberLazyListState()
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var menuTrack by remember { mutableStateOf<Track?>(null) }
+    var menuQueue by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var pendingDeleteTrack by remember { mutableStateOf<Track?>(null) }
 
     val filteredTracks = remember(
         state.offlineTracks,
@@ -409,6 +418,10 @@ fun OfflineLibraryScreen(
                                 isPlaying = state.isPlaying,
                                 listState = listState,
                                 onPlayTrack = { t -> onPlayTrack(t, filteredTracks) },
+                                onLongClickTrack = { t ->
+                                    menuQueue = filteredTracks
+                                    menuTrack = t
+                                },
                                 emptyHint = if (state.offlineTracks.isEmpty()) {
                                     "Danh sách chưa có bài hát nào. Bấm biểu tượng Thư mục hoặc Làm mới ở góc trên phải để quét nhạc."
                                 } else {
@@ -568,6 +581,10 @@ fun OfflineLibraryScreen(
                                     isPlaying = state.isPlaying,
                                     listState = folderListState,
                                     onPlayTrack = { t -> onPlayTrack(t, activeFolder.tracks) },
+                                    onLongClickTrack = { t ->
+                                        menuQueue = activeFolder.tracks
+                                        menuTrack = t
+                                    },
                                     emptyHint = "Thư mục trống.",
                                     modifier = Modifier.weight(1f),
                                 )
@@ -577,6 +594,94 @@ fun OfflineLibraryScreen(
                 }
             }
         }
+    }
+
+    menuTrack?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { menuTrack = null },
+            title = {
+                Text(
+                    text = selected.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentSoftBg)
+                            .clickable {
+                                val queue = menuQueue.ifEmpty { filteredTracks }
+                                menuTrack = null
+                                onPlayTrack(selected, queue)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Text("Phát bài này", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.heading)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFEE2E2))
+                            .clickable {
+                                menuTrack = null
+                                pendingDeleteTrack = selected
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                        Text("Xóa bài hát", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFDC2626))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { menuTrack = null }) {
+                    Text("Đóng")
+                }
+            },
+        )
+    }
+
+    pendingDeleteTrack?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTrack = null },
+            title = {
+                Text("Xóa bài hát?", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    text = "Bạn có chắc muốn xóa \"${target.title}\" khỏi thiết bị?",
+                    fontSize = 13.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTrack = null }) {
+                    Text("Hủy")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteTrack = null
+                        onDeleteTrack(target)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFDC2626)),
+                ) {
+                    Text("Xóa", fontWeight = FontWeight.Bold)
+                }
+            },
+        )
     }
 }
 
@@ -648,6 +753,7 @@ private fun OfflineTrackRowsList(
     isPlaying: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onPlayTrack: (Track) -> Unit,
+    onLongClickTrack: ((Track) -> Unit)? = null,
     emptyHint: String,
     hasRightScrollbar: Boolean = false,
     modifier: Modifier = Modifier,
@@ -693,6 +799,7 @@ private fun OfflineTrackRowsList(
                     }
                     onPlayTrack(track)
                 },
+                onLongClick = onLongClickTrack?.let { cb -> { cb(track) } },
             ) {
                 Text(
                     text = String.format(Locale.US, "%02d", idx + 1),

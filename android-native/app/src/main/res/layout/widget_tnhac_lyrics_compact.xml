@@ -45,10 +45,19 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Trình Phát TNhạc"
+                android:text="Nhạc"
                 android:textColor="#999D174D"
                 android:textSize="9.5sp"
                 android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/lyrics_line_active_img"
+                android:layout_width="match_parent"
+                android:layout_height="22dp"
+                android:layout_marginTop="1dp"
+                android:contentDescription="@null"
+                android:scaleType="fitStart"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/lyrics_line_active"
