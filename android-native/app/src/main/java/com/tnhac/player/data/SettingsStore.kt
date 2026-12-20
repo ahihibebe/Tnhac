@@ -51,6 +51,7 @@ class SettingsStore(context: Context) {
             widgetSize = prefs.getString("widget_size", "medium") ?: "medium",
             widgetGlassOpacity = prefs.getFloat("widget_glass_opacity", 0.22f),
             knittedWidgetEnabled = prefs.getBoolean("knitted_widget_enabled", true),
+            floatingGlassBallEnabled = prefs.getBoolean("floating_glass_ball_enabled", true),
             buttonSoundsEnabled = prefs.getBoolean("button_sounds_enabled", true),
             hapticsEnabled = prefs.getBoolean("haptics_enabled", true),
             menuHapticEnabled = prefs.getBoolean("menu_haptic_enabled", true),
@@ -86,6 +87,7 @@ class SettingsStore(context: Context) {
             .putString("widget_size", settings.widgetSize)
             .putFloat("widget_glass_opacity", settings.widgetGlassOpacity)
             .putBoolean("knitted_widget_enabled", settings.knittedWidgetEnabled)
+            .putBoolean("floating_glass_ball_enabled", settings.floatingGlassBallEnabled)
             .putBoolean("button_sounds_enabled", settings.buttonSoundsEnabled)
             .putBoolean("haptics_enabled", settings.hapticsEnabled)
             .putBoolean("menu_haptic_enabled", settings.menuHapticEnabled)

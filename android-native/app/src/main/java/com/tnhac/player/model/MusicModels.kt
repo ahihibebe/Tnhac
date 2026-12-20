@@ -275,6 +275,7 @@ data class AppearanceSettings(
     val widgetSize: String = "medium",
     val widgetGlassOpacity: Float = 0.22f,
     val knittedWidgetEnabled: Boolean = true,
+    val floatingGlassBallEnabled: Boolean = true,
     val buttonSoundsEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val menuHapticEnabled: Boolean = true,

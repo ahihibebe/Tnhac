@@ -269,24 +269,6 @@ class TnhacAppWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_btn_prev, stepVisibility)
             views.setViewVisibility(R.id.widget_btn_next, stepVisibility)
 
-            // Progress bar (medium, large, and square layouts)
-            if (!isCompact) {
-                val frac = if (state.durationMs > 0L) {
-                    (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                val progHeightDp = (if (isSquare) 3.6f * scale else 4.2f * scale).coerceIn(3.2f, 6.5f)
-                val progBmp = WidgetGlassRenderer.renderProgressBar(
-                    widthPx = (wDp * 0.9f).toInt().coerceIn(120, 260),
-                    heightPx = (progHeightDp * 1.8f).toInt().coerceIn(6, 12),
-                    fraction = frac,
-                    theme = theme,
-                )
-                views.setImageViewBitmap(R.id.widget_progress_img, progBmp)
-                WidgetGlassRenderer.setViewHeightDp(views, R.id.widget_progress_img, progHeightDp)
-            }
-
             // Header knitted yarn icon & time label (medium & large layouts only)
             if (!isCompact && !isSquare) {
                 val hdrIconDp = ((if (isLarge) 20f else 18f) * scale).coerceIn(15f, 28f)

@@ -848,6 +848,13 @@ fun SettingsSheet(
                             }
                         }
 
+                        SettingToggleCard(
+                            title = "Bóng kính 3D chuyển bài",
+                            subtitle = "Chạm bóng đàn hồi nảy quanh màn hình để chuyển bài",
+                            checked = appearance.floatingGlassBallEnabled,
+                            onCheckedChange = { c -> onUpdateAppearance({ it.copy(floatingGlassBallEnabled = c) }, false) },
+                        )
+
                         HorizontalDivider(color = softDivider)
 
                         Row(

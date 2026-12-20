@@ -112,6 +112,7 @@ import com.tnhac.player.player.HapticEvent
 import com.tnhac.player.player.PlayerController
 import com.tnhac.player.player.PlayerUiState
 import com.tnhac.player.player.VisualizerFrame
+import com.tnhac.player.ui.components.FloatingGlassBall
 import com.tnhac.player.ui.components.LocalTapEffects
 import com.tnhac.player.ui.components.MiniPlayerWaveform
 import com.tnhac.player.ui.components.OscillatingKnittedBadge
@@ -905,6 +906,12 @@ private fun TnhacNativeRoot(
                     )
                 }
             }
+        }
+
+        if (appearance.floatingGlassBallEnabled) {
+            FloatingGlassBall(
+                onNextTrack = controller::nextTrack,
+            )
         }
 
         TapEffectOverlay(
