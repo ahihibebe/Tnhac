@@ -1122,9 +1122,9 @@ class PlayerController(context: Context) {
         durMs: Long,
     ): Float {
         if (activeIdx !in lyrics.indices) return 0f
-        val cur = lyrics[activeIdx]
-        val startMs = (cur.timeSec * 1000.0).toLong().coerceAtLeast(0L)
-        val nextStartMs = lyrics.getOrNull(activeIdx + 1)?.let { (it.timeSec * 1000.0).toLong() }
+        val curTimeSec = lyrics[activeIdx].timeSec ?: return 0f
+        val startMs = (curTimeSec * 1000.0).toLong().coerceAtLeast(0L)
+        val nextStartMs = lyrics.getOrNull(activeIdx + 1)?.timeSec?.let { (it * 1000.0).toLong() }
             ?: if (durMs > startMs) minOf(durMs, startMs + 6000L) else (startMs + 4200L)
         val span = (nextStartMs - startMs).coerceAtLeast(600L)
         return ((posMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
