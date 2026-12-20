@@ -57,19 +57,27 @@ class TnhacPlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            val baseResult = super.onConnect(session, controller)
             return runCatching {
-                val availableCommands = baseResult.availableSessionCommands
+                val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                     .buildUpon()
                     .add(closeSessionCommand)
                     .build()
-                MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                    .setAvailableSessionCommands(availableCommands)
-                    .setAvailablePlayerCommands(baseResult.availablePlayerCommands)
-                    .build()
+                val builder = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailablePlayerCommands(playerCommands)
+                    .setAvailableSessionCommands(sessionCommands)
+                if (session.isMediaNotificationController(controller)) {
+                    buildCloseCommandButton()?.let { closeBtn ->
+                        runCatching { builder.setCustomLayout(listOf(closeBtn)) }
+                    }
+                }
+                builder.build()
             }.getOrElse { err ->
-                Log.w(TAG, "onConnect custom command setup failed, accepting default session", err)
-                baseResult
+                Log.w(TAG, "onConnect custom setup failed, accepting full default commands", err)
+                MediaSession.ConnectionResult.accept(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS,
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+                )
             }
         }
 
@@ -262,14 +270,6 @@ class TnhacPlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
             .build()
-
-        buildCloseCommandButton()?.let { closeBtn ->
-            runCatching {
-                session.setCustomLayout(listOf(closeBtn))
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to apply custom close button layout to MediaSession", err)
-            }
-        }
         mediaSession = session
     }
 

@@ -16,6 +16,7 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -128,6 +129,7 @@ class PlayerController(context: Context) {
     private var mediaController: MediaController? = null
     private var isConnecting: Boolean = false
     private var pendingPlayAction: (() -> Unit)? = null
+    private var connectTimeoutJob: Job? = null
     private var progressJob: Job? = null
     private var sleepClockJob: Job? = null
     private var enrichSpecJob: Job? = null
@@ -140,6 +142,21 @@ class PlayerController(context: Context) {
     private var lastLyricsKaraokePushMs: Long = 0L
     private var lastLyricsKaraokeProgress: Float = -1f
     private var receiversRegistered: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastErrorToastAtMs: Long = 0L
+    private var lastErrorToastText: String = ""
+
+    private fun showPlaybackErrorToast(message: String) {
+        val clean = message.trim().take(140)
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (clean == lastErrorToastText && now - lastErrorToastAtMs < 2500L) return
+        lastErrorToastText = clean
+        lastErrorToastAtMs = now
+        mainHandler.post {
+            runCatching { Toast.makeText(appContext, clean, Toast.LENGTH_LONG).show() }
+        }
+    }
 
     private val volumeChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -188,13 +205,16 @@ class PlayerController(context: Context) {
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e("PlayerController", "Playback error (${error.errorCodeName}): ${error.message}", error)
-            val detail = error.message?.takeIf { it.isNotBlank() } ?: error.errorCodeName
+            val rootCause = error.cause?.message?.takeIf { it.isNotBlank() }
+            val detail = rootCause ?: error.message?.takeIf { it.isNotBlank() } ?: error.errorCodeName
+            val userMsg = "Lỗi phát nhạc (${error.errorCodeName}): $detail"
             _uiState.update {
                 it.copy(
                     isPlaying = false,
-                    statusMessage = "Không phát được bài hát: $detail",
+                    statusMessage = userMsg,
                 )
             }
+            showPlaybackErrorToast(userMsg)
         }
     }
 
@@ -207,6 +227,8 @@ class PlayerController(context: Context) {
             }
             controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
             controllerFuture = null
+            connectTimeoutJob?.cancel()
+            connectTimeoutJob = null
             isConnecting = false
             progressJob?.cancel()
             _uiState.update { it.copy(isPlaying = false) }
@@ -232,13 +254,50 @@ class PlayerController(context: Context) {
         }
 
         isConnecting = true
-        val token = SessionToken(appContext, ComponentName(appContext, TnhacPlaybackService::class.java))
-        val future = MediaController.Builder(appContext, token)
-            .setListener(controllerListener)
-            .buildAsync()
+        val token = try {
+            SessionToken(appContext, ComponentName(appContext, TnhacPlaybackService::class.java))
+        } catch (t: Throwable) {
+            isConnecting = false
+            val msg = "Không tạo được phiên phát: ${t.javaClass.simpleName}: ${t.message ?: ""}"
+            Log.e("PlayerController", msg, t)
+            _uiState.update { it.copy(isPlaying = false, statusMessage = msg) }
+            showPlaybackErrorToast(msg)
+            return
+        }
+        val future = try {
+            MediaController.Builder(appContext, token)
+                .setListener(controllerListener)
+                .buildAsync()
+        } catch (t: Throwable) {
+            isConnecting = false
+            val msg = "Không khởi tạo được trình phát: ${t.javaClass.simpleName}: ${t.message ?: ""}"
+            Log.e("PlayerController", msg, t)
+            _uiState.update { it.copy(isPlaying = false, statusMessage = msg) }
+            showPlaybackErrorToast(msg)
+            return
+        }
         controllerFuture = future
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = scope.launch {
+            delay(4500L)
+            if (controllerFuture === future && isConnecting && mediaController == null) {
+                Log.e("PlayerController", "Timed out connecting to TnhacPlaybackService")
+                isConnecting = false
+                controllerFuture = null
+                val hadPendingPlay = pendingPlayAction != null
+                pendingPlayAction = null
+                runCatching { MediaController.releaseFuture(future) }
+                val msg = "Không kết nối được dịch vụ phát nhạc (hết thời gian chờ)"
+                _uiState.update { it.copy(isPlaying = false, statusMessage = msg) }
+                if (hadPendingPlay) {
+                    showPlaybackErrorToast(msg)
+                }
+            }
+        }
         future.addListener({
             if (controllerFuture !== future) return@addListener
+            connectTimeoutJob?.cancel()
+            connectTimeoutJob = null
             isConnecting = false
             try {
                 val ctrl = future.get()
@@ -272,13 +331,18 @@ class PlayerController(context: Context) {
                 Log.e("PlayerController", "Failed to connect to TnhacPlaybackService", t)
                 controllerFuture = null
                 mediaController = null
+                val hadPendingPlay = pendingPlayAction != null
                 pendingPlayAction = null
                 runCatching { MediaController.releaseFuture(future) }
+                val msg = "Không kết nối được trình phát: ${t.javaClass.simpleName}: ${t.message ?: "Vui lòng thử lại"}"
                 _uiState.update {
                     it.copy(
                         isPlaying = false,
-                        statusMessage = "Không kết nối được trình phát: ${t.message ?: "Vui lòng thử lại"}",
+                        statusMessage = msg,
                     )
+                }
+                if (hadPendingPlay) {
+                    showPlaybackErrorToast(msg)
                 }
             }
         }, ContextCompat.getMainExecutor(appContext))
@@ -286,6 +350,8 @@ class PlayerController(context: Context) {
 
     fun disconnect() {
         unregisterAudioCallbacks()
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
         progressJob?.cancel()
         pendingPlayAction = null
         isConnecting = false
@@ -623,8 +689,9 @@ class PlayerController(context: Context) {
             val pool = queuedTracks.ifEmpty { currentVisiblePool() }
             if (pool.isNotEmpty()) {
                 val shouldPlay = ctrl.isPlaying
-                val mediaItems = pool.map { toMediaItem(it) }
-                ctrl.setMediaItems(mediaItems, 0, 0L)
+                val (windowPool, windowIdx) = buildBinderSafeQueueWindow(pool, 0)
+                val mediaItems = windowPool.map { toMediaItem(it) }
+                ctrl.setMediaItems(mediaItems, windowIdx, 0L)
                 ctrl.prepare()
                 if (shouldPlay) ctrl.play() else ctrl.pause()
                 onActiveTrackChanged(pool[0], countPlay = false)
@@ -643,6 +710,15 @@ class PlayerController(context: Context) {
         feedback(HapticEvent.SELECT, isMenu = true)
     }
 
+    private fun buildBinderSafeQueueWindow(queue: List<Track>, targetIdx: Int): Pair<List<Track>, Int> {
+        val maxItems = 120
+        if (queue.size <= maxItems) return queue to targetIdx
+        val half = maxItems / 2
+        val start = (targetIdx - half).coerceIn(0, (queue.size - maxItems).coerceAtLeast(0))
+        val end = (start + maxItems).coerceAtMost(queue.size)
+        return queue.subList(start, end) to (targetIdx - start).coerceIn(0, end - start - 1)
+    }
+
     private fun ensureControllerReady(actionName: String, action: (MediaController) -> Unit) {
         val ctrl = mediaController
         if (ctrl != null && ctrl.isConnected) {
@@ -654,15 +730,17 @@ class PlayerController(context: Context) {
                 mediaController = null
                 controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
                 controllerFuture = null
+                connectTimeoutJob?.cancel()
+                connectTimeoutJob = null
                 isConnecting = false
                 pendingPlayAction = {
                     val fresh = mediaController
                     if (fresh != null && fresh.isConnected) {
                         runCatching { action(fresh) }.onFailure { err ->
                             Log.e("PlayerController", "Retry '$actionName' failed", err)
-                            _uiState.update {
-                                it.copy(statusMessage = "Không phát được bài hát: ${err.message ?: "Lỗi trình phát"}")
-                            }
+                            val msg = "Không phát được bài hát: ${err.javaClass.simpleName}: ${err.message ?: "Lỗi trình phát"}"
+                            _uiState.update { it.copy(statusMessage = msg) }
+                            showPlaybackErrorToast(msg)
                         }
                     }
                 }
@@ -675,9 +753,9 @@ class PlayerController(context: Context) {
             if (fresh != null && fresh.isConnected) {
                 runCatching { action(fresh) }.onFailure { err ->
                     Log.e("PlayerController", "Deferred '$actionName' failed", err)
-                    _uiState.update {
-                        it.copy(statusMessage = "Không phát được bài hát: ${err.message ?: "Lỗi trình phát"}")
-                    }
+                    val msg = "Không phát được bài hát: ${err.javaClass.simpleName}: ${err.message ?: "Lỗi trình phát"}"
+                    _uiState.update { it.copy(statusMessage = msg) }
+                    showPlaybackErrorToast(msg)
                 }
             }
         }
@@ -686,15 +764,38 @@ class PlayerController(context: Context) {
     }
 
     fun playTrackFromQueue(track: Track, queue: List<Track>) {
+        if (track.streamUri.isBlank()) {
+            val msg = "Đường dẫn bài hát không hợp lệ"
+            _uiState.update { it.copy(isPlaying = false, statusMessage = msg) }
+            showPlaybackErrorToast(msg)
+            return
+        }
         val safeQueue = if (queue.isEmpty()) listOf(track) else queue
         val targetIdx = safeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val (windowQueue, windowIdx) = buildBinderSafeQueueWindow(safeQueue, targetIdx)
         queuedTracks = safeQueue
         onActiveTrackChanged(safeQueue[targetIdx], countPlay = true)
         feedback(HapticEvent.PLAY, isMenu = false)
 
         ensureControllerReady("playTrackFromQueue") { ctrl ->
-            val mediaItems = safeQueue.map { toMediaItem(it) }
-            ctrl.setMediaItems(mediaItems, targetIdx, 0L)
+            val canSetItems = ctrl.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) ||
+                ctrl.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)
+            if (!canSetItems ||
+                !ctrl.isCommandAvailable(Player.COMMAND_PREPARE) ||
+                !ctrl.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)
+            ) {
+                val msg = "Trình phát chưa được cấp quyền điều khiển phát nhạc"
+                Log.e("PlayerController", "$msg: availableCommands=${ctrl.availableCommands}")
+                _uiState.update { it.copy(isPlaying = false, statusMessage = msg) }
+                showPlaybackErrorToast(msg)
+                return@ensureControllerReady
+            }
+            val mediaItems = windowQueue.map { toMediaItem(it) }
+            if (!ctrl.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+                ctrl.setMediaItem(mediaItems[windowIdx], 0L)
+            } else {
+                ctrl.setMediaItems(mediaItems, windowIdx, 0L)
+            }
             applyShuffleAndRepeatToController(ctrl)
             ctrl.prepare()
             ctrl.play()
@@ -727,7 +828,10 @@ class PlayerController(context: Context) {
                 ready.pause()
             } else {
                 feedback(HapticEvent.PLAY, isMenu = false)
-                if (ready.playbackState == Player.STATE_IDLE || ready.playbackState == Player.STATE_ENDED) {
+                if (ready.playbackState == Player.STATE_IDLE ||
+                    ready.playbackState == Player.STATE_ENDED ||
+                    ready.playerError != null
+                ) {
                     if (ready.playbackState == Player.STATE_ENDED) ready.seekTo(0L)
                     ready.prepare()
                 }
@@ -1312,8 +1416,8 @@ class PlayerController(context: Context) {
     }
 
     private fun applyShuffleAndRepeatToController(ctrl: MediaController) {
-        ctrl.shuffleModeEnabled = _uiState.value.shuffleEnabled
-        ctrl.repeatMode = toMedia3RepeatMode(_uiState.value.repeatMode)
+        runCatching { ctrl.shuffleModeEnabled = _uiState.value.shuffleEnabled }
+        runCatching { ctrl.repeatMode = toMedia3RepeatMode(_uiState.value.repeatMode) }
     }
 
     private fun toMedia3RepeatMode(mode: RepeatMode): Int = when (mode) {
