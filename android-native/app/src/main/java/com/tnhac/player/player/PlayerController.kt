@@ -122,7 +122,38 @@ class PlayerController(context: Context) {
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    val chromecastManager = ChromecastManager(appContext) { nextTrack() }
+    val chromecastManager = ChromecastManager(
+        context = appContext,
+        onAutoAdvanceRequested = {
+            mainHandler.post { nextTrack() }
+        },
+        onCastStateChanged = { st, posSec ->
+            mainHandler.post {
+                if (st == "playing" || st == "buffering") {
+                    runCatching {
+                        if (mediaController?.isPlaying == true) mediaController?.pause()
+                    }
+                    _uiState.update { cur ->
+                        val nextPos = posSec?.let { (it * 1000.0).toLong().coerceAtLeast(0L) } ?: cur.positionMs
+                        cur.copy(isPlaying = true, positionMs = nextPos)
+                    }
+                    if (posSec != null) {
+                        updatePositionAndLyricIndex((posSec * 1000.0).toLong().coerceAtLeast(0L))
+                    }
+                } else if (st == "paused") {
+                    _uiState.update { cur ->
+                        val nextPos = posSec?.let { (it * 1000.0).toLong().coerceAtLeast(0L) } ?: cur.positionMs
+                        cur.copy(isPlaying = false, positionMs = nextPos)
+                    }
+                    if (posSec != null) {
+                        updatePositionAndLyricIndex((posSec * 1000.0).toLong().coerceAtLeast(0L))
+                    }
+                } else if (st == "idle" && !chromecastManager.isCasting()) {
+                    _uiState.update { it.copy(isPlaying = mediaController?.isPlaying == true) }
+                }
+            }
+        },
+    )
     val castState: StateFlow<CastUiState> = chromecastManager.state
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -180,6 +211,10 @@ class PlayerController(context: Context) {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (chromecastManager.isCasting()) {
+                _uiState.update { it.copy(systemAudio = readSystemAudioState()) }
+                return
+            }
             _uiState.update { it.copy(isPlaying = isPlaying, systemAudio = readSystemAudioState()) }
             TnhacAppWidgetProvider.updateAllWidgets(appContext, isPlaying = isPlaying)
             if (isPlaying) startProgressLoop() else progressJob?.cancel()
@@ -810,11 +845,25 @@ class PlayerController(context: Context) {
             }
             applyShuffleAndRepeatToController(ctrl)
             ctrl.prepare()
-            ctrl.play()
+            if (chromecastManager.isCasting()) {
+                ctrl.pause()
+            } else {
+                ctrl.play()
+            }
         }
     }
 
     fun togglePlayPause() {
+        if (chromecastManager.isCasting()) {
+            val wantPlay = !_uiState.value.isPlaying
+            feedback(if (wantPlay) HapticEvent.PLAY else HapticEvent.PAUSE, isMenu = false)
+            runCatching {
+                if (mediaController?.isPlaying == true) mediaController?.pause()
+            }
+            chromecastManager.syncPlayPauseIfCasting(wantPlay)
+            _uiState.update { it.copy(isPlaying = wantPlay) }
+            return
+        }
         val ctrl = mediaController
         if (ctrl == null || !ctrl.isConnected) {
             val activeList = currentVisiblePool()
@@ -854,6 +903,7 @@ class PlayerController(context: Context) {
 
     fun nextTrack() {
         feedback(HapticEvent.NEXT, isMenu = false)
+        val casting = chromecastManager.isCasting()
         ensureControllerReady("nextTrack") { ctrl ->
             if (ctrl.mediaItemCount == 0) {
                 val pool = currentVisiblePool()
@@ -866,12 +916,17 @@ class PlayerController(context: Context) {
             } else if (ctrl.mediaItemCount > 0) {
                 ctrl.seekToDefaultPosition(0)
             }
-            ctrl.play()
+            if (casting) {
+                ctrl.pause()
+            } else {
+                ctrl.play()
+            }
         }
     }
 
     fun previousTrack() {
         feedback(HapticEvent.PREV, isMenu = false)
+        val casting = chromecastManager.isCasting()
         ensureControllerReady("previousTrack") { ctrl ->
             if (ctrl.mediaItemCount == 0) {
                 val pool = currentVisiblePool()
@@ -880,7 +935,12 @@ class PlayerController(context: Context) {
                 return@ensureControllerReady
             }
             if (ctrl.currentPosition > 3000L) {
-                ctrl.seekTo(0L)
+                if (casting) {
+                    chromecastManager.seekCast(0.0)
+                    updatePositionAndLyricIndex(0L)
+                } else {
+                    ctrl.seekTo(0L)
+                }
                 return@ensureControllerReady
             }
             if (ctrl.hasPreviousMediaItem()) {
@@ -888,7 +948,11 @@ class PlayerController(context: Context) {
             } else if (ctrl.mediaItemCount > 0) {
                 ctrl.seekToDefaultPosition(ctrl.mediaItemCount - 1)
             }
-            ctrl.play()
+            if (casting) {
+                ctrl.pause()
+            } else {
+                ctrl.play()
+            }
         }
     }
 
@@ -910,9 +974,14 @@ class PlayerController(context: Context) {
     }
 
     fun seekToMs(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (chromecastManager.isCasting()) {
+            chromecastManager.seekCast(clamped / 1000.0)
+            updatePositionAndLyricIndex(clamped)
+            return
+        }
         val ctrl = mediaController ?: return
         if (!ctrl.isConnected) return
-        val clamped = positionMs.coerceAtLeast(0L)
         runCatching { ctrl.seekTo(clamped) }
         updatePositionAndLyricIndex(clamped)
     }
@@ -1289,6 +1358,12 @@ class PlayerController(context: Context) {
                 )
             }
             val activeIdxNow = LrcParser.findActiveLineIndex(parsed, posMs / 1000.0)
+            if (countPlay && chromecastManager.isCasting()) {
+                runCatching {
+                    if (mediaController?.isPlaying == true) mediaController?.pause()
+                }
+                chromecastManager.syncTrackIfCasting(enriched)
+            }
             val ap = _uiState.value.appearance
             TnhacAppWidgetProvider.updateAllWidgets(
                 context = appContext,

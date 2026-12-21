@@ -597,25 +597,17 @@ private fun TnhacNativeRoot(
                                     softWrap = false,
                                 )
                             }
-                            if (hasStatusSegment) {
+                            if (!hasStatusSegment) {
                                 Text(
-                                    text = "   •   ",
+                                    text = marqueeLinesText,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.tickerText,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Clip,
                                 )
                             }
-                            Text(
-                                text = marqueeLinesText,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.tickerText,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                            )
                         }
 
                         Spacer(Modifier.width(6.dp))

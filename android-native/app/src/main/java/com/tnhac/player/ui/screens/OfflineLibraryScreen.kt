@@ -774,7 +774,7 @@ private fun OfflineTrackRowsList(
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = 16.dp, end = if (hasRightScrollbar) 24.dp else 0.dp),
+        contentPadding = PaddingValues(bottom = 16.dp, end = if (hasRightScrollbar) 34.dp else 0.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
@@ -786,9 +786,9 @@ private fun OfflineTrackRowsList(
                 isActive = isActive,
                 accentColor = palette.accent,
                 activeBgColor = palette.activeRowBg,
-                rowHeight = 64.dp,
+                rowHeight = null,
                 horizontalPadding = 10.dp,
-                verticalPadding = 6.dp,
+                verticalPadding = 9.dp,
                 onClick = {
                     coverRect?.let { rect ->
                         tapEffects?.launchCoverFlight(
@@ -852,10 +852,14 @@ private fun OfflineTrackRowsList(
                     }
                 }
                 Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(
                         text = track.title,
                         fontSize = 13.5.sp,
+                        lineHeight = 18.sp,
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                         color = if (isActive) palette.accent else palette.heading,
                         maxLines = 1,

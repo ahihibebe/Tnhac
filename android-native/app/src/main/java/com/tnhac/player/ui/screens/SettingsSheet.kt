@@ -162,11 +162,6 @@ fun SettingsSheet(
     val appearance = state.appearance
 
     var serverDraft by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
-    var wallpaperUrlDraft by remember(appearance.wallpaperUri) {
-        mutableStateOf(
-            if (appearance.wallpaperUri.startsWith("http")) appearance.wallpaperUri else ""
-        )
-    }
     var marqueeDraft by remember(appearance.marqueeLines) {
         mutableStateOf(appearance.marqueeLines.joinToString("\n"))
     }
@@ -374,29 +369,6 @@ fun SettingsSheet(
                         }
 
                         Text("Ảnh cá nhân", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.heading)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(
-                                value = wallpaperUrlDraft,
-                                onValueChange = { wallpaperUrlDraft = it },
-                                placeholder = { Text("Dán link ảnh nền https://...", fontSize = 11.sp, color = palette.muted) },
-                                singleLine = true,
-                                colors = themedFieldColors,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                enabled = wallpaperUrlDraft.isNotBlank(),
-                                colors = themedButtonColors,
-                                shape = RoundedCornerShape(10.dp),
-                                onClick = {
-                                    onUpdateAppearance({ it.copy(wallpaperUri = wallpaperUrlDraft.trim()) }, false)
-                                },
-                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 10.dp),
-                            ) {
-                                Text("Áp dụng", fontSize = 11.5.sp, maxLines = 1)
-                            }
-                        }
-
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 border = themedOutlinedBorder,
@@ -416,11 +388,10 @@ fun SettingsSheet(
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
                                     onClick = {
-                                        wallpaperUrlDraft = ""
                                         onUpdateAppearance({ it.copy(wallpaperUri = "") }, false)
                                     },
                                 ) {
-                                    Text("Xóa nền", fontSize = 11.5.sp)
+                                    Text("Xóa ảnh", fontSize = 11.5.sp)
                                 }
                             }
                         }

@@ -7,7 +7,9 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -61,6 +63,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -84,42 +88,137 @@ fun TnhacPlayButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.91f else 1f,
-        animationSpec = tween(110),
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 420f),
         label = "playScale",
+    )
+    val pressOffsetY by animateFloatAsState(
+        targetValue = if (pressed) 1.5f else 0f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 420f),
+        label = "playPressOffsetY",
     )
 
     if (style == PlayButtonStyle.CAT_PAW) {
         val transition = rememberInfiniteTransition(label = "pawWave")
-        val waveLeft by transition.animateFloat(
-            initialValue = -5f,
-            targetValue = 7f,
+        // Exact port of web preview `tnhac-paw-toe-wave-left` (2800ms burst + rest)
+        val leftRot by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 0f,
             animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse,
+                animation = keyframes {
+                    durationMillis = 2800
+                    0f at 0 using EaseInOutSine
+                    -12f at 280 using EaseInOutSine
+                    10f at 616 using EaseInOutSine
+                    -9f at 952 using EaseInOutSine
+                    0f at 1288 using EaseInOutSine
+                    0f at 2800
+                },
+                repeatMode = RepeatMode.Restart,
             ),
-            label = "toeLeft",
+            label = "toeLeftRot",
         )
-        val waveRight by transition.animateFloat(
-            initialValue = 5f,
-            targetValue = -7f,
+        val leftLift by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 0f,
             animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse,
+                animation = keyframes {
+                    durationMillis = 2800
+                    0f at 0 using EaseInOutSine
+                    -2.1f at 280 using EaseInOutSine
+                    -0.8f at 616 using EaseInOutSine
+                    -1.9f at 952 using EaseInOutSine
+                    0f at 1288 using EaseInOutSine
+                    0f at 2800
+                },
+                repeatMode = RepeatMode.Restart,
             ),
-            label = "toeRight",
+            label = "toeLeftLift",
+        )
+        val leftScale by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = keyframes {
+                    durationMillis = 2800
+                    1.0f at 0 using EaseInOutSine
+                    1.06f at 280 using EaseInOutSine
+                    1.03f at 616 using EaseInOutSine
+                    1.05f at 952 using EaseInOutSine
+                    1.0f at 1288 using EaseInOutSine
+                    1.0f at 2800
+                },
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "toeLeftScale",
+        )
+        // Exact port of web preview `tnhac-paw-toe-wave-right` (2800ms burst + rest, slightly offset)
+        val rightRot by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = keyframes {
+                    durationMillis = 2800
+                    0f at 0 using EaseInOutSine
+                    12f at 336 using EaseInOutSine
+                    -10f at 672 using EaseInOutSine
+                    9f at 1008 using EaseInOutSine
+                    0f at 1344 using EaseInOutSine
+                    0f at 2800
+                },
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "toeRightRot",
+        )
+        val rightLift by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = keyframes {
+                    durationMillis = 2800
+                    0f at 0 using EaseInOutSine
+                    -2.1f at 336 using EaseInOutSine
+                    -0.8f at 672 using EaseInOutSine
+                    -1.9f at 1008 using EaseInOutSine
+                    0f at 1344 using EaseInOutSine
+                    0f at 2800
+                },
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "toeRightLift",
+        )
+        val rightScale by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = keyframes {
+                    durationMillis = 2800
+                    1.0f at 0 using EaseInOutSine
+                    1.06f at 336 using EaseInOutSine
+                    1.03f at 672 using EaseInOutSine
+                    1.05f at 1008 using EaseInOutSine
+                    1.0f at 1344 using EaseInOutSine
+                    1.0f at 2800
+                },
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "toeRightScale",
         )
 
         Box(
             contentAlignment = Alignment.Center,
             modifier = modifier
                 .size(sizeDp)
-                .scale(scale)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = pressOffsetY * density
+                }
                 .shadow(
-                    elevation = 5.dp,
+                    elevation = if (pressed) 10.dp else 5.dp,
                     shape = CircleShape,
-                    ambientColor = palette.accent.copy(alpha = 0.36f),
-                    spotColor = palette.accent.copy(alpha = 0.36f),
+                    ambientColor = palette.accent.copy(alpha = if (pressed) 0.58f else 0.36f),
+                    spotColor = palette.accent.copy(alpha = if (pressed) 0.58f else 0.36f),
                 )
                 .clip(CircleShape)
                 .background(palette.accentSoftBg)
@@ -160,35 +259,61 @@ fun TnhacPlayButton(
                     style = Stroke(width = 1.6f * u, cap = StrokeCap.Round),
                 )
 
-                fun drawToeBean(cx: Float, cy: Float, rx: Float, ry: Float, angleDeg: Float) {
-                    rotate(degrees = angleDeg, pivot = Offset(cx * u, cy * u)) {
-                        drawOval(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(palette.accentBorder, palette.seekbarFillStart),
-                                startY = (cy - ry) * u,
-                                endY = (cy + ry) * u,
-                            ),
-                            topLeft = Offset((cx - rx) * u, (cy - ry) * u),
-                            size = Size(rx * 2f * u, ry * 2f * u),
-                        )
-                        drawOval(
-                            color = palette.accent.copy(alpha = 0.44f),
-                            topLeft = Offset((cx - rx) * u, (cy - ry) * u),
-                            size = Size(rx * 2f * u, ry * 2f * u),
-                            style = Stroke(width = 0.75f * u),
-                        )
-                        drawOval(
-                            color = Color.White.copy(alpha = 0.82f),
-                            topLeft = Offset((cx - 0.7f - 1f) * u, (cy - 1.4f - 1.2f) * u),
-                            size = Size(2f * u, 2.5f * u),
-                        )
+                fun drawToeBean(
+                    cx: Float,
+                    cy: Float,
+                    rx: Float,
+                    ry: Float,
+                    angleDeg: Float,
+                    waveRot: Float = 0f,
+                    waveLift: Float = 0f,
+                    waveScale: Float = 1f,
+                ) {
+                    val pivotBase = Offset(cx * u, (cy + ry * 0.7f) * u)
+                    translate(left = 0f, top = waveLift * u) {
+                        rotate(degrees = waveRot, pivot = pivotBase) {
+                            scale(scale = waveScale, pivot = pivotBase) {
+                                rotate(degrees = angleDeg, pivot = Offset(cx * u, cy * u)) {
+                                    drawOval(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(palette.accentBorder, palette.seekbarFillStart),
+                                            startY = (cy - ry) * u,
+                                            endY = (cy + ry) * u,
+                                        ),
+                                        topLeft = Offset((cx - rx) * u, (cy - ry) * u),
+                                        size = Size(rx * 2f * u, ry * 2f * u),
+                                    )
+                                    drawOval(
+                                        color = palette.accent.copy(alpha = 0.44f),
+                                        topLeft = Offset((cx - rx) * u, (cy - ry) * u),
+                                        size = Size(rx * 2f * u, ry * 2f * u),
+                                        style = Stroke(width = 0.75f * u),
+                                    )
+                                    drawOval(
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        topLeft = Offset((cx - 0.7f - 1f) * u, (cy - 1.4f - 1.2f) * u),
+                                        size = Size(2f * u, 2.5f * u),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                // 4 Toe beans (inner two wave playfully while playing)
+                // 4 Toe beans (inner two wave playfully while playing, matching web preview)
                 drawToeBean(11.1f, 19.1f, 3.1f, 4.0f, -24f)
-                drawToeBean(19.1f, 13.2f, 3.2f, 4.2f, -8f + if (isPlaying) waveLeft else 0f)
-                drawToeBean(28.9f, 13.2f, 3.2f, 4.2f, 8f + if (isPlaying) waveRight else 0f)
+                drawToeBean(
+                    19.1f, 13.2f, 3.2f, 4.2f, -8f,
+                    waveRot = if (isPlaying) leftRot else 0f,
+                    waveLift = if (isPlaying) leftLift else 0f,
+                    waveScale = if (isPlaying) leftScale else 1f,
+                )
+                drawToeBean(
+                    28.9f, 13.2f, 3.2f, 4.2f, 8f,
+                    waveRot = if (isPlaying) rightRot else 0f,
+                    waveLift = if (isPlaying) rightLift else 0f,
+                    waveScale = if (isPlaying) rightScale else 1f,
+                )
                 drawToeBean(36.9f, 19.1f, 3.1f, 4.0f, 24f)
 
                 // Large sculpted main paw pad tinted identically to widget Play button gradient

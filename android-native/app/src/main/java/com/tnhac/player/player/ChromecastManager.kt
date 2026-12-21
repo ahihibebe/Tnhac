@@ -119,6 +119,7 @@ private fun defaultDeviceLabel(): String {
 class ChromecastManager(
     context: Context,
     private val onAutoAdvanceRequested: () -> Unit,
+    private val onCastStateChanged: (state: String, positionSec: Double?) -> Unit = { _, _ -> },
 ) {
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
@@ -144,8 +145,37 @@ class ChromecastManager(
     private var syncClientSocket: Socket? = null
     private var syncJob: Job? = null
     private val clientId = UUID.randomUUID().toString().take(8)
+    @Volatile
     private var currentStreamTrack: Track? = null
+    @Volatile
     private var lastAutoAdvanceTrackId: String? = null
+    @Volatile
+    private var hasStartedCurrentMedia: Boolean = false
+    @Volatile
+    private var isLoadingNewTrack: Boolean = false
+    private var castPollJob: Job? = null
+
+    fun isCasting(): Boolean = _state.value.activeDevice != null && castClient?.isAlive() == true
+
+    fun syncTrackIfCasting(track: Track) {
+        val activeDev = _state.value.activeDevice ?: return
+        if (castClient?.isAlive() != true) return
+        if (currentStreamTrack?.id == track.id && !isLoadingNewTrack) return
+        castTrackToDevice(activeDev, track)
+    }
+
+    fun syncPlayPauseIfCasting(play: Boolean) {
+        if (!isCasting()) return
+        controlCast(if (play) "resume" else "pause")
+    }
+
+    fun seekCast(positionSec: Double) {
+        val client = castClient ?: return
+        if (!isCasting()) return
+        scope.launch {
+            runCatching { client.seek(positionSec.coerceAtLeast(0.0)) }
+        }
+    }
 
     fun refreshOutputDevices() {
         val list = mutableListOf<AudioOutputDeviceUi>()
@@ -154,7 +184,7 @@ class ChromecastManager(
             val seen = HashSet<String>()
             outputs.forEach { dev ->
                 val isBt = dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && runCatching { audioManager?.isBluetoothScoOn == true }.getOrDefault(false)) ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET || dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
                 val typeLabel = when {
@@ -301,33 +331,58 @@ class ChromecastManager(
         }
         currentStreamTrack = track
         lastAutoAdvanceTrackId = null
+        hasStartedCurrentMedia = false
+        isLoadingNewTrack = true
         scope.launch {
             _state.update { it.copy(isSending = true, error = "", message = "Đang kết nối ${device.name}...") }
             try {
                 val streamUrl = prepareStreamUrl(track)
                 val contentType = guessMimeType(track)
-                val client = castClient?.takeIf { it.host == device.ip && it.port == device.port && it.isAlive() }
-                    ?: run {
-                        castClient?.close()
-                        MinimalCastV2Client(
-                            host = device.ip,
-                            port = device.port,
-                            onStatus = { st, vol ->
-                                _state.update { cur ->
-                                    cur.copy(
-                                        playbackState = st,
-                                        castVolume = vol ?: cur.castVolume,
-                                    )
+                val existing = castClient?.takeIf { it.host == device.ip && it.port == device.port && it.isAlive() }
+                val client = existing ?: run {
+                    castClient?.close()
+                    lateinit var created: MinimalCastV2Client
+                    created = MinimalCastV2Client(
+                        host = device.ip,
+                        port = device.port,
+                        onStatus = { st, vol, idleReason, currentTimeSec ->
+                            if (castClient !== created) return@MinimalCastV2Client
+                            _state.update { cur ->
+                                cur.copy(
+                                    playbackState = st ?: cur.playbackState,
+                                    castVolume = vol ?: cur.castVolume,
+                                )
+                            }
+                            if (st != null) {
+                                if (st == "playing" || st == "buffering") {
+                                    hasStartedCurrentMedia = true
                                 }
-                                if (st == "idle" && _state.value.castAutoNext) {
+                                onCastStateChanged(st, currentTimeSec)
+                                val finishedNaturally = idleReason.equals("FINISHED", ignoreCase = true) ||
+                                    (hasStartedCurrentMedia &&
+                                        !idleReason.equals("INTERRUPTED", ignoreCase = true) &&
+                                        !idleReason.equals("CANCELLED", ignoreCase = true))
+                                if (st == "idle" &&
+                                    !isLoadingNewTrack &&
+                                    _state.value.castAutoNext &&
+                                    finishedNaturally
+                                ) {
                                     val tId = currentStreamTrack?.id
                                     if (tId != null && tId != lastAutoAdvanceTrackId) {
                                         lastAutoAdvanceTrackId = tId
+                                        hasStartedCurrentMedia = false
                                         onAutoAdvanceRequested()
                                     }
                                 }
-                            },
-                            onClosed = {
+                            }
+                        },
+                        onClosed = {
+                            if (castClient === created) {
+                                castPollJob?.cancel()
+                                castPollJob = null
+                                castClient = null
+                                hasStartedCurrentMedia = false
+                                isLoadingNewTrack = false
                                 _state.update { cur ->
                                     cur.copy(
                                         activeDevice = null,
@@ -335,12 +390,14 @@ class ChromecastManager(
                                         devices = cur.devices.map { it.copy(isConnected = false) },
                                     )
                                 }
-                            },
-                        ).also {
-                            it.connect()
-                            castClient = it
-                        }
-                    }
+                                onCastStateChanged("idle", null)
+                            }
+                        },
+                    )
+                    created.connect()
+                    castClient = created
+                    created
+                }
 
                 client.loadMedia(
                     mediaUrl = streamUrl,
@@ -348,6 +405,8 @@ class ChromecastManager(
                     title = track.title,
                     artist = track.artist,
                 )
+                isLoadingNewTrack = false
+                startCastStatusPolling(client)
                 val connectedDev = device.copy(isConnected = true)
                 discoveredMap[device.id] = connectedDev
                 _state.update { s ->
@@ -361,13 +420,27 @@ class ChromecastManager(
                         error = "",
                     )
                 }
+                onCastStateChanged("buffering", 0.0)
             } catch (t: Throwable) {
+                isLoadingNewTrack = false
                 _state.update {
                     it.copy(
                         isSending = false,
                         error = "Không kết nối được ${device.name}: ${t.message ?: "Lỗi mạng"}",
                         message = "",
                     )
+                }
+            }
+        }
+    }
+
+    private fun startCastStatusPolling(client: MinimalCastV2Client) {
+        castPollJob?.cancel()
+        castPollJob = scope.launch {
+            while (isActive && castClient === client && client.isAlive()) {
+                delay(3_000L)
+                if (castClient === client && client.isAlive()) {
+                    runCatching { client.requestMediaStatus() }
                 }
             }
         }
@@ -381,12 +454,18 @@ class ChromecastManager(
                     "resume" -> {
                         client.play()
                         _state.update { it.copy(playbackState = "playing") }
+                        onCastStateChanged("playing", null)
                     }
                     "pause" -> {
                         client.pause()
                         _state.update { it.copy(playbackState = "paused") }
+                        onCastStateChanged("paused", null)
                     }
                     "stop" -> {
+                        castPollJob?.cancel()
+                        castPollJob = null
+                        hasStartedCurrentMedia = false
+                        isLoadingNewTrack = false
                         client.stopAndClose()
                         castClient = null
                         _state.update { s ->
@@ -397,6 +476,7 @@ class ChromecastManager(
                                 devices = s.devices.map { it.copy(isConnected = false) },
                             )
                         }
+                        onCastStateChanged("idle", null)
                     }
                     "volume" -> {
                         val v = (volume01 ?: _state.value.castVolume).coerceIn(0f, 1f)
@@ -603,6 +683,8 @@ class ChromecastManager(
         stopCastScan()
         stopRoomScan()
         leaveRoom()
+        castPollJob?.cancel()
+        castPollJob = null
         runCatching { castClient?.close() }
         castClient = null
         runCatching { httpServer?.stop() }
@@ -806,7 +888,7 @@ private class LocalTrackHttpServer(private val context: Context) {
 private class MinimalCastV2Client(
     val host: String,
     val port: Int,
-    private val onStatus: (state: String, volume: Float?) -> Unit,
+    private val onStatus: (state: String?, volume: Float?, idleReason: String?, currentTimeSec: Double?) -> Unit,
     private val onClosed: () -> Unit,
 ) {
     private val reqCounter = AtomicInteger(1)
@@ -929,6 +1011,31 @@ private class MinimalCastV2Client(
         )
     }
 
+    fun seek(positionSec: Double) {
+        val dest = receiverTransportId ?: return
+        val sid = mediaSessionId ?: return
+        sendJson(
+            NS_MEDIA,
+            dest,
+            JSONObject()
+                .put("type", "SEEK")
+                .put("mediaSessionId", sid)
+                .put("currentTime", positionSec.coerceAtLeast(0.0))
+                .put("requestId", reqCounter.getAndIncrement()),
+        )
+    }
+
+    fun requestMediaStatus() {
+        val dest = receiverTransportId ?: return
+        sendJson(
+            NS_MEDIA,
+            dest,
+            JSONObject()
+                .put("type", "GET_STATUS")
+                .put("requestId", reqCounter.getAndIncrement()),
+        )
+    }
+
     fun setVolume(level01: Float) {
         sendJson(
             NS_RX,
@@ -1009,7 +1116,7 @@ private class MinimalCastV2Client(
                         receiverTransportId = app0.optString("transportId").takeIf { it.isNotBlank() }
                     }
                 }
-                if (vol != null) onStatus("idle", vol)
+                if (vol != null) onStatus(null, vol, null, null)
             }
             NS_MEDIA -> {
                 val arr = json.optJSONArray("status") ?: return
@@ -1019,13 +1126,15 @@ private class MinimalCastV2Client(
                         mediaSessionId = st0.optInt("mediaSessionId")
                     }
                     val pState = st0.optString("playerState").lowercase()
+                    val idleReason = st0.optString("idleReason").takeIf { it.isNotBlank() }
+                    val curTime = if (st0.has("currentTime")) st0.optDouble("currentTime") else null
                     val mapped = when (pState) {
                         "playing" -> "playing"
                         "paused" -> "paused"
                         "buffering" -> "buffering"
                         else -> "idle"
                     }
-                    onStatus(mapped, null)
+                    onStatus(mapped, null, idleReason, curTime)
                 }
             }
         }

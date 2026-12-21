@@ -620,7 +620,12 @@ fun PlaylistCuteScrollbar(
             ) {
                 // Floating speech bubble with cat ears / fluffy cloud puffs / mario pill
                 if (bubbleAlpha > 0.01f) {
-                    val bubbleYOffsetDp = if (scrollbarStyle == PlaylistScrollbarStyle.MARIO) 0.dp else (-3).dp
+                    val bubbleYOffsetDp = if (scrollbarStyle == PlaylistScrollbarStyle.MARIO) 0.dp else (-4).dp
+                    val bubbleGapDp = when (scrollbarStyle) {
+                        PlaylistScrollbarStyle.MARIO -> (-42).dp
+                        PlaylistScrollbarStyle.CUTE_CAT -> (-40).dp
+                        else -> (-42).dp
+                    }
                     ScrollbarLetterBubble(
                         letter = activeLetter,
                         style = scrollbarStyle,
@@ -628,7 +633,7 @@ fun PlaylistCuteScrollbar(
                             .align(Alignment.CenterEnd)
                             .offset {
                                 IntOffset(
-                                    x = with(density) { (-33.dp + bubbleShiftDp.dp).roundToPx() },
+                                    x = with(density) { (bubbleGapDp - bubbleShiftDp.dp).roundToPx() },
                                     y = with(density) { bubbleYOffsetDp.roundToPx() },
                                 )
                             }

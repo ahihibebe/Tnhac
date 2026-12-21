@@ -125,10 +125,11 @@ fun CastModalDialog(
                     .heightIn(max = 620.dp)
                     .tnhacGlassPanel(
                         shape = RoundedCornerShape(20.dp),
-                        alpha = cardOpacity.coerceAtLeast(0.88f),
+                        alpha = 0.96f,
                         glass3d = glass3d,
                         cornerRadius = 20.dp,
-                    ),
+                    )
+                    .background(Color(0xFFF8FAFC).copy(alpha = 0.94f), RoundedCornerShape(20.dp)),
             ) {
                 // Header
                 Row(
@@ -176,9 +177,9 @@ fun CastModalDialog(
                         .padding(4.dp),
                 ) {
                     val syncTabLabel = if (castState.syncConnected) {
-                        "Phát cùng nhiều máy (${castState.syncPeers.size})"
+                        "Nhiều máy (${castState.syncPeers.size})"
                     } else {
-                        "Phát cùng nhiều máy"
+                        "Nhiều máy"
                     }
                     CastModeTab(
                         selected = activeTab == 0,
@@ -198,18 +199,59 @@ fun CastModalDialog(
 
                 // Body
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                 ) {
                     if (activeTab == 0) {
+                        // Bluetooth volume control pinned at top ONLY when connected
+                        if (systemAudio.isBluetooth) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.accentSoftBg.copy(alpha = 0.95f))
+                                    .border(1.dp, palette.accentBorder, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Bluetooth: ${systemAudio.deviceName.ifBlank { "Đã kết nối" }}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.heading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${(if (systemAudio.isMuted) 0 else (systemAudio.volumeFraction * 100).toInt())}%",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accentStrong,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                TnhacSleekSlider(
+                                    value = if (systemAudio.isMuted) 0f else systemAudio.volumeFraction,
+                                    valueRange = 0f..1f,
+                                    onValueChange = onSetSystemVolume,
+                                    accentColor = palette.accent,
+                                )
+                            }
+                        }
+
                         Text(
-                            text = "Tìm Google TV, Android TV, loa Google Nest hoặc thiết bị hỗ trợ Google Cast trong cùng mạng Wi-Fi.",
-                            fontSize = 11.5.sp,
+                            text = "Tìm Google TV, Android TV, loa Google Nest trong cùng mạng Wi-Fi.",
+                            fontSize = 11.sp,
                             color = palette.muted,
-                            lineHeight = 16.sp,
+                            lineHeight = 15.sp,
                         )
 
                         Row(
@@ -295,45 +337,6 @@ fun CastModalDialog(
                                 onCheckedChange = onToggleCastAutoNext,
                                 colors = CheckboxDefaults.colors(checkedColor = palette.accent),
                             )
-                        }
-
-                        // Connected Bluetooth / System Audio quick control card
-                        if (systemAudio.isBluetooth) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(palette.accentSoftBg.copy(alpha = 0.88f))
-                                    .border(1.dp, palette.accentBorder, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = "Bluetooth: ${systemAudio.deviceName.ifBlank { "Đã kết nối" }}",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.heading,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = "${(if (systemAudio.isMuted) 0 else (systemAudio.volumeFraction * 100).toInt())}%",
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.accentStrong,
-                                    )
-                                }
-                                TnhacSleekSlider(
-                                    value = if (systemAudio.isMuted) 0f else systemAudio.volumeFraction,
-                                    valueRange = 0f..1f,
-                                    onValueChange = onSetSystemVolume,
-                                    accentColor = palette.accent,
-                                )
-                            }
                         }
 
                         if (castState.error.isNotBlank()) {
@@ -543,31 +546,40 @@ fun CastModalDialog(
                             }
                         }
                     } else {
-                        // Tab 2: Multi-Device Wi-Fi Sync matching CastModal.tsx
+                        // Tab 2: Compact Multi-Device Wi-Fi Sync
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.72f))
+                                .background(Color.White.copy(alpha = 0.96f))
                                 .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                .padding(11.dp),
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Rounded.Wifi, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
-                                Text("Đồng bộ trực tiếp cùng Wi-Fi", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.heading)
+                                Icon(Icons.Rounded.Wifi, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Nghe chung cùng Wi-Fi",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.heading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             Text(
-                                text = "Tạo hoặc tham gia phòng nghe chung trên cùng mạng Wi-Fi mà không cần nhập địa chỉ máy chủ.",
-                                fontSize = 11.sp,
+                                text = "Tạo hoặc vào phòng đồng bộ trong mạng Wi-Fi nội bộ.",
+                                fontSize = 10.5.sp,
                                 color = palette.muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
                         OutlinedTextField(
                             value = castState.deviceName,
                             onValueChange = onChangeDeviceName,
-                            label = { Text("Tên thiết bị của bạn", fontSize = 11.5.sp) },
+                            label = { Text("Tên thiết bị", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -578,7 +590,16 @@ fun CastModalDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Phòng đang mở trên cùng Wi-Fi", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.heading)
+                                Text(
+                                    text = "Phòng cùng Wi-Fi",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.heading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -589,10 +610,12 @@ fun CastModalDialog(
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = palette.accent, modifier = Modifier.size(13.dp))
                                     Text(
-                                        text = if (castState.isScanningRooms) "Đang quét..." else "Quét phòng Wi-Fi",
+                                        text = if (castState.isScanningRooms) "Đang quét..." else "Quét phòng",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -602,7 +625,7 @@ fun CastModalDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.85f))
+                                        .background(Color.White.copy(alpha = 0.96f))
                                         .border(1.dp, palette.accentBorder.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
                                 ) {
                                     castState.discoveredRooms.forEachIndexed { i, room ->
@@ -611,17 +634,18 @@ fun CastModalDialog(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
                                         ) {
                                             Text(
-                                                text = "Phòng ${room.roomCode} · ${room.hostName}",
-                                                fontSize = 12.sp,
+                                                text = "${room.roomCode} · ${room.hostName}",
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = palette.heading,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
+                                            Spacer(Modifier.width(8.dp))
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(8.dp))
@@ -632,7 +656,14 @@ fun CastModalDialog(
                                                     }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                             ) {
-                                                Text("Tham gia", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                                Text(
+                                                    text = "Vào",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
                                             }
                                         }
                                         if (i < castState.discoveredRooms.lastIndex) HorizontalDivider(color = Color(0xFFF1F5F9))
@@ -641,21 +672,22 @@ fun CastModalDialog(
                             } else {
                                 Text(
                                     text = when {
-                                        castState.isScanningRooms -> "Đang quét tìm phòng trên cùng mạng Wi-Fi..."
-                                        castState.hasScannedRooms -> "Đã quét Wi-Fi nhưng chưa thấy phòng nào đang mở. Bấm \"Tạo phòng mới\" hoặc nhập mã phòng bên dưới."
-                                        else -> "Bấm \"Quét phòng Wi-Fi\" để tìm phòng đang mở trên cùng mạng."
+                                        castState.isScanningRooms -> "Đang tìm phòng trên cùng Wi-Fi..."
+                                        castState.hasScannedRooms -> "Chưa thấy phòng nào đang mở. Tạo mới hoặc nhập mã bên dưới."
+                                        else -> "Bấm \"Quét phòng\" để tìm phòng đang mở."
                                     },
-                                    fontSize = 11.sp,
+                                    fontSize = 10.5.sp,
                                     color = palette.muted,
+                                    lineHeight = 14.5.sp,
                                 )
                             }
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.6f))
+                            HorizontalDivider(color = palette.accentBorder.copy(alpha = 0.25f))
 
                             OutlinedTextField(
                                 value = roomInput,
                                 onValueChange = { roomInput = it.uppercase().replace(Regex("[^A-Z0-9]"), "").take(12) },
-                                label = { Text("Mã phòng nghe chung (mặc định TNHAC1)", fontSize = 11.5.sp) },
+                                label = { Text("Mã phòng (VD: TNHAC1)", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -672,13 +704,13 @@ fun CastModalDialog(
                                         .clickable(enabled = !castState.syncConnecting) {
                                             onJoinOrCreateRoom(roomInput, "guest")
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Group, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
+                                    Icon(Icons.Rounded.Group, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = if (castState.syncConnecting) "Đang nối..." else "Tham gia",
-                                        fontSize = 11.5.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
                                         maxLines = 1,
@@ -697,13 +729,13 @@ fun CastModalDialog(
                                         .clickable(enabled = !castState.syncConnecting) {
                                             onJoinOrCreateRoom(roomInput, "host")
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Radio, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
+                                    Icon(Icons.Rounded.Radio, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "Tạo phòng mới",
-                                        fontSize = 11.5.sp,
+                                        text = "Tạo phòng",
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
                                         maxLines = 1,
