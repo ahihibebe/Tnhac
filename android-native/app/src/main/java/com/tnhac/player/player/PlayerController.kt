@@ -122,7 +122,7 @@ class PlayerController(context: Context) {
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    val chromecastManager = ChromecastManager(
+    val chromecastManager: ChromecastManager = ChromecastManager(
         context = appContext,
         onAutoAdvanceRequested = {
             mainHandler.post { nextTrack() }
