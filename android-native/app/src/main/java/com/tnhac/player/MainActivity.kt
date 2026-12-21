@@ -523,81 +523,89 @@ private fun TnhacNativeRoot(
 
                         Spacer(Modifier.width(8.dp))
 
+                        val hasStatusSegment = uiState.systemAudio.isBluetooth ||
+                            castActiveDeviceName.isNotEmpty() ||
+                            (castState.syncConnected && syncRoomCode.isNotEmpty())
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .weight(1f)
-                                .basicMarquee(iterations = Int.MAX_VALUE, velocity = 36.dp),
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 0,
+                                    repeatDelayMillis = 0,
+                                    velocity = 36.dp,
+                                ),
                         ) {
-                            var hasStatusSegment = false
-                            if (uiState.systemAudio.isBluetooth) {
-                                hasStatusSegment = true
-                                Text(
-                                    text = "Đã kết nối ",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.tickerText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.Bluetooth,
-                                    contentDescription = "Bluetooth",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    text = " $btDeviceName",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.tickerText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                            if (castActiveDeviceName.isNotEmpty()) {
-                                if (hasStatusSegment) {
-                                    Text(
-                                        text = "   •   ",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.tickerText,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
+                            if (hasStatusSegment) {
+                                // Repeat status segment so short Bluetooth/Cast/Room names always overflow and scroll smoothly
+                                repeat(4) { copyIdx ->
+                                    if (copyIdx > 0) {
+                                        Text(
+                                            text = "   •   ",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.tickerText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    var printedInCopy = false
+                                    if (uiState.systemAudio.isBluetooth) {
+                                        printedInCopy = true
+                                        Text(
+                                            text = "Đã kết nối với $btDeviceName",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.tickerText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    if (castActiveDeviceName.isNotEmpty()) {
+                                        if (printedInCopy) {
+                                            Text(
+                                                text = "   •   ",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.tickerText,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        printedInCopy = true
+                                        Text(
+                                            text = "Đang phát trên $castActiveDeviceName",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.tickerText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    if (castState.syncConnected && syncRoomCode.isNotEmpty()) {
+                                        if (printedInCopy) {
+                                            Text(
+                                                text = "   •   ",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.tickerText,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        Text(
+                                            text = "Hiện đang nghe chung cùng Wifi ở phòng $syncRoomCode",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.tickerText,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
-                                hasStatusSegment = true
-                                Text(
-                                    text = "Đang phát trên $castActiveDeviceName",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.tickerText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                            if (castState.syncConnected && syncRoomCode.isNotEmpty()) {
-                                if (hasStatusSegment) {
-                                    Text(
-                                        text = "   •   ",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.tickerText,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                hasStatusSegment = true
-                                Text(
-                                    text = "Hiện đang nghe chung cùng Wifi ở phòng $syncRoomCode",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.tickerText,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                            if (!hasStatusSegment) {
+                            } else {
                                 Text(
                                     text = marqueeLinesText,
                                     fontSize = 11.5.sp,

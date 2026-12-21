@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -622,9 +623,9 @@ fun PlaylistCuteScrollbar(
                 if (bubbleAlpha > 0.01f) {
                     val bubbleYOffsetDp = if (scrollbarStyle == PlaylistScrollbarStyle.MARIO) 0.dp else (-4).dp
                     val bubbleGapDp = when (scrollbarStyle) {
-                        PlaylistScrollbarStyle.MARIO -> (-42).dp
-                        PlaylistScrollbarStyle.CUTE_CAT -> (-40).dp
-                        else -> (-42).dp
+                        PlaylistScrollbarStyle.MARIO -> (-38).dp
+                        PlaylistScrollbarStyle.CUTE_CAT -> (-38).dp
+                        else -> (-40).dp
                     }
                     ScrollbarLetterBubble(
                         letter = activeLetter,
@@ -637,6 +638,7 @@ fun PlaylistCuteScrollbar(
                                     y = with(density) { bubbleYOffsetDp.roundToPx() },
                                 )
                             }
+                            .wrapContentSize(align = Alignment.CenterEnd, unbounded = true)
                             .graphicsLayer {
                                 alpha = bubbleAlpha
                                 scaleX = bubbleScale

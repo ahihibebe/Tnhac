@@ -368,30 +368,114 @@ fun SettingsSheet(
                             }
                         }
 
+                        val isCustomWallpaper = appearance.wallpaperUri.isNotBlank() &&
+                            BUILTIN_WALLPAPERS.none { it.uri == appearance.wallpaperUri }
                         Text("Ảnh cá nhân", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.heading)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                border = themedOutlinedBorder,
-                                colors = themedOutlinedColors,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
-                                onClick = onPickWallpaper,
+                        if (isCustomWallpaper) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White)
+                                    .border(1.5.dp, palette.accent, RoundedCornerShape(12.dp))
+                                    .padding(8.dp),
                             ) {
-                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Chọn từ máy", fontSize = 11.5.sp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 72.dp, height = 54.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(Color(0xFFF1F5F9))
+                                        .border(1.dp, softDivider, RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AsyncImage(
+                                        model = appearance.wallpaperUri,
+                                        contentDescription = "Ảnh nền đã chọn",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.accent),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                    }
+                                }
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = "Ảnh nền đang dùng",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            border = themedOutlinedBorder,
+                                            colors = themedOutlinedColors,
+                                            shape = RoundedCornerShape(9.dp),
+                                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                            onClick = onPickWallpaper,
+                                        ) {
+                                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Đổi ảnh", fontSize = 11.sp)
+                                        }
+                                        OutlinedButton(
+                                            border = themedOutlinedBorder,
+                                            colors = themedOutlinedColors,
+                                            shape = RoundedCornerShape(9.dp),
+                                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                            onClick = {
+                                                onUpdateAppearance({ it.copy(wallpaperUri = "") }, false)
+                                            },
+                                        ) {
+                                            Text("Xóa ảnh", fontSize = 11.sp)
+                                        }
+                                    }
+                                }
                             }
-                            if (appearance.wallpaperUri.isNotBlank()) {
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     border = themedOutlinedBorder,
                                     colors = themedOutlinedColors,
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
-                                    onClick = {
-                                        onUpdateAppearance({ it.copy(wallpaperUri = "") }, false)
-                                    },
+                                    onClick = onPickWallpaper,
                                 ) {
-                                    Text("Xóa ảnh", fontSize = 11.5.sp)
+                                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Chọn từ máy", fontSize = 11.5.sp)
+                                }
+                                if (appearance.wallpaperUri.isNotBlank()) {
+                                    OutlinedButton(
+                                        border = themedOutlinedBorder,
+                                        colors = themedOutlinedColors,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                        onClick = {
+                                            onUpdateAppearance({ it.copy(wallpaperUri = "") }, false)
+                                        },
+                                    ) {
+                                        Text("Xóa ảnh", fontSize = 11.5.sp)
+                                    }
                                 }
                             }
                         }
@@ -905,7 +989,7 @@ fun SettingsSheet(
 
                         HorizontalDivider(color = softDivider)
 
-                        Text("Nhân vật thanh trượt & cuộn", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.heading)
+                        Text("Nhân vật trên thanh tiến trình", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = palette.heading)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             items(SeekbarStyle.entries) { styleOpt ->
                                 val sel = appearance.seekbarStyle == styleOpt
