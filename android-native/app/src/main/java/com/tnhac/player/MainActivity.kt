@@ -998,6 +998,7 @@ private fun TnhacNativeRoot(
                         onPlayTrack = { track, queue ->
                             controller.playTrackFromQueue(track, queue)
                         },
+                        onToggleFavorite = controller::toggleFavorite,
                         onDeleteTrack = handleDeleteTrack,
                     )
                 }

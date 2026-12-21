@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -39,6 +40,8 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -54,8 +57,10 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,6 +118,7 @@ fun OfflineLibraryScreen(
     onPickFolder: () -> Unit,
     onRefreshOffline: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onToggleFavorite: (String) -> Unit = {},
     onDeleteTrack: (Track) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -597,22 +603,54 @@ fun OfflineLibraryScreen(
     }
 
     menuTrack?.let { selected ->
-        AlertDialog(
-            onDismissRequest = { menuTrack = null },
-            title = {
-                Text(
-                    text = selected.title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val isFav = state.favoriteIds.contains(selected.id)
+        Dialog(onDismissRequest = { menuTrack = null }) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color.White,
+                tonalElevation = 0.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .widthIn(min = 210.dp, max = 264.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, palette.accentBorder.copy(alpha = 0.55f), RoundedCornerShape(18.dp)),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(12.dp),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = selected.title,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.heading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { menuTrack = null },
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Đóng",
+                                tint = palette.muted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
@@ -622,14 +660,40 @@ fun OfflineLibraryScreen(
                                 menuTrack = null
                                 onPlayTrack(selected, queue)
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                        Text("Phát bài này", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = palette.heading)
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                        Text("Phát bài này", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = palette.heading)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFDF2F8))
+                            .clickable {
+                                menuTrack = null
+                                onToggleFavorite(selected.id)
+                            }
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = null,
+                            tint = Color(0xFFE11D48),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (isFav) "Bỏ yêu thích" else "Yêu thích",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFBE123C),
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
@@ -638,19 +702,14 @@ fun OfflineLibraryScreen(
                                 menuTrack = null
                                 pendingDeleteTrack = selected
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
                     ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
-                        Text("Xóa bài hát", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFDC2626))
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(16.dp))
+                        Text("Xóa bài hát", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFDC2626))
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { menuTrack = null }) {
-                    Text("Đóng")
-                }
-            },
-        )
+            }
+        }
     }
 
     pendingDeleteTrack?.let { target ->
