@@ -547,26 +547,15 @@ fun FloatingGlassBall(
                     val glow = glowPulse.value
                     val currentMouth = IdleMouthStyle.entries[mouthStyleIndex]
 
-                    // 1) Soft floating drop shadow beneath the matte-black face bubble
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0x52000000), Color.Transparent),
-                            center = Offset(cx, cy + faceH * 0.58f),
-                            radius = faceW * 0.56f,
-                        ),
-                        topLeft = Offset(cx - faceW * 0.48f, cy + faceH * 0.36f),
-                        size = Size(faceW * 0.96f, faceH * 0.36f),
-                    )
-
-                    // 2) Small cute matte-black ears tucked neatly onto top corners (fixed color, no theme tint)
-                    drawSmallMatteEars(
+                    // 1) Small cute left upright ear (behind top-left corner)
+                    drawLeftUprightEar(
                         cx = cx,
                         cy = cy,
                         faceW = faceW,
                         faceH = faceH,
                     )
 
-                    // 3) Subtle shockwave ring on multi-tap or dizzy hold (neutral translucent white)
+                    // 2) Subtle shockwave ring on multi-tap or dizzy hold (neutral translucent white)
                     if (glow > 0.05f && faceState != BubbleFaceState.IDLE) {
                         val grow = (1f - glow) * 14.dp.toPx()
                         drawRoundRect(
@@ -578,7 +567,7 @@ fun FloatingGlassBall(
                         )
                     }
 
-                    // 4) Frosted matte-black face-shaped bubble body (never changes with app theme)
+                    // 3) Frosted matte-black horizontal rounded face bubble body (no drop shadow beneath)
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(
@@ -594,7 +583,7 @@ fun FloatingGlassBall(
                         cornerRadius = faceCorner,
                     )
 
-                    // 5) Soft satin top highlight across the matte-black surface
+                    // 4) Soft satin top highlight across the matte-black surface
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(
@@ -609,7 +598,7 @@ fun FloatingGlassBall(
                         cornerRadius = CornerRadius(faceH * 0.36f, faceH * 0.36f),
                     )
 
-                    // 6) Crisp frosted matte-black edge bevel
+                    // 5) Crisp frosted matte-black edge bevel
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
@@ -624,6 +613,14 @@ fun FloatingGlassBall(
                         size = Size(faceW, faceH),
                         cornerRadius = faceCorner,
                         style = Stroke(width = 1.4.dp.toPx()),
+                    )
+
+                    // 6) Cute floppy folded-down right ear ("một tai cụp") hugging the upper-right rim
+                    drawRightFloppyEar(
+                        cx = cx,
+                        cy = cy,
+                        faceW = faceW,
+                        faceH = faceH,
                     )
 
                     // 7) Glowing Anker Zolo A1695 facial expressions
@@ -645,51 +642,98 @@ fun FloatingGlassBall(
     }
 }
 
-private fun DrawScope.drawSmallMatteEars(
+private fun DrawScope.drawLeftUprightEar(
     cx: Float,
     cy: Float,
     faceW: Float,
     faceH: Float,
 ) {
-    val earDirs = listOf(-1f, 1f)
-    for (dir in earDirs) {
-        val baseX = cx + dir * faceW * 0.30f
-        val baseY = cy - faceH * 0.40f
-        rotate(degrees = dir * 20f, pivot = Offset(baseX, baseY)) {
-            val earW = faceW * 0.145f
-            val earH = faceH * 0.25f
-            val earPath = Path().apply {
-                moveTo(baseX - earW, baseY + earH * 0.35f)
-                quadraticTo(baseX - earW * 0.78f, baseY - earH * 0.85f, baseX, baseY - earH)
-                quadraticTo(baseX + earW * 0.78f, baseY - earH * 0.85f, baseX + earW, baseY + earH * 0.35f)
-                close()
-            }
-            drawPath(
-                path = earPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xD91E293B), Color(0xE6020617)),
-                    startY = baseY - earH,
-                    endY = baseY + earH * 0.35f,
-                ),
-            )
-            drawPath(
-                path = earPath,
-                color = Color.White.copy(alpha = 0.26f),
-                style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
-            )
-            // Subtle muted inner ear shadow
-            val innerEar = Path().apply {
-                moveTo(baseX - earW * 0.46f, baseY + earH * 0.16f)
-                quadraticTo(baseX - earW * 0.35f, baseY - earH * 0.50f, baseX, baseY - earH * 0.56f)
-                quadraticTo(baseX + earW * 0.35f, baseY - earH * 0.50f, baseX + earW * 0.46f, baseY + earH * 0.16f)
-                close()
-            }
-            drawPath(
-                path = innerEar,
-                color = Color(0x80FB7185),
-            )
+    val baseX = cx - faceW * 0.28f
+    val baseY = cy - faceH * 0.40f
+    rotate(degrees = -22f, pivot = Offset(baseX, baseY)) {
+        val earW = faceW * 0.14f
+        val earH = faceH * 0.25f
+        val earPath = Path().apply {
+            moveTo(baseX - earW, baseY + earH * 0.35f)
+            quadraticTo(baseX - earW * 0.78f, baseY - earH * 0.85f, baseX, baseY - earH)
+            quadraticTo(baseX + earW * 0.78f, baseY - earH * 0.85f, baseX + earW, baseY + earH * 0.35f)
+            close()
         }
+        drawPath(
+            path = earPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0xD91E293B), Color(0xE6020617)),
+                startY = baseY - earH,
+                endY = baseY + earH * 0.35f,
+            ),
+        )
+        drawPath(
+            path = earPath,
+            color = Color.White.copy(alpha = 0.26f),
+            style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
+        )
+        // Subtle muted inner ear shadow
+        val innerEar = Path().apply {
+            moveTo(baseX - earW * 0.44f, baseY + earH * 0.16f)
+            quadraticTo(baseX - earW * 0.34f, baseY - earH * 0.50f, baseX, baseY - earH * 0.56f)
+            quadraticTo(baseX + earW * 0.34f, baseY - earH * 0.50f, baseX + earW * 0.44f, baseY + earH * 0.16f)
+            close()
+        }
+        drawPath(
+            path = innerEar,
+            color = Color(0x80FB7185),
+        )
     }
+}
+
+private fun DrawScope.drawRightFloppyEar(
+    cx: Float,
+    cy: Float,
+    faceW: Float,
+    faceH: Float,
+) {
+    // Cute folded-down ("tai cụp") ear drooping over the upper-right rim of the rounded face
+    val floppyPath = Path().apply {
+        moveTo(cx + faceW * 0.18f, cy - faceH * 0.49f)
+        cubicTo(
+            cx + faceW * 0.34f, cy - faceH * 0.68f,
+            cx + faceW * 0.53f, cy - faceH * 0.50f,
+            cx + faceW * 0.53f, cy - faceH * 0.18f,
+        )
+        quadraticTo(
+            cx + faceW * 0.52f, cy - faceH * 0.06f,
+            cx + faceW * 0.42f, cy - faceH * 0.08f,
+        )
+        cubicTo(
+            cx + faceW * 0.33f, cy - faceH * 0.13f,
+            cx + faceW * 0.27f, cy - faceH * 0.31f,
+            cx + faceW * 0.18f, cy - faceH * 0.49f,
+        )
+        close()
+    }
+    drawPath(
+        path = floppyPath,
+        brush = Brush.linearGradient(
+            colors = listOf(Color(0xE0273449), Color(0xEE0B0F19), Color(0xF2020617)),
+            start = Offset(cx + faceW * 0.20f, cy - faceH * 0.54f),
+            end = Offset(cx + faceW * 0.52f, cy - faceH * 0.09f),
+        ),
+    )
+    drawPath(
+        path = floppyPath,
+        color = Color.White.copy(alpha = 0.26f),
+        style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
+    )
+    // Soft fold highlight crease across the bent ear ridge
+    val foldCrease = Path().apply {
+        moveTo(cx + faceW * 0.24f, cy - faceH * 0.48f)
+        quadraticTo(cx + faceW * 0.37f, cy - faceH * 0.51f, cx + faceW * 0.44f, cy - faceH * 0.35f)
+    }
+    drawPath(
+        path = foldCrease,
+        color = Color.White.copy(alpha = 0.16f),
+        style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round),
+    )
 }
 
 private fun DrawScope.drawZoloFace(
@@ -706,23 +750,10 @@ private fun DrawScope.drawZoloFace(
 ) {
     val ledCore = Color(0xFFE0F2FE)
     val ledGlow = Color(0x6638BDF8)
-    val cheekColor = Color(0x70FB7185)
-    val eyeOffsetX = faceW * 0.22f
-    val eyeY = cy - faceH * 0.10f
-    val mouthY = cy + faceH * 0.21f
-    val strokeW = (faceW * 0.068f).coerceAtLeast(1.8f)
-
-    // Soft glowing rosy cheeks
-    drawOval(
-        color = cheekColor,
-        topLeft = Offset(cx - eyeOffsetX - faceW * 0.14f, cy + faceH * 0.06f),
-        size = Size(faceW * 0.15f, faceH * 0.10f),
-    )
-    drawOval(
-        color = cheekColor,
-        topLeft = Offset(cx + eyeOffsetX - faceW * 0.01f, cy + faceH * 0.06f),
-        size = Size(faceW * 0.15f, faceH * 0.10f),
-    )
+    val eyeOffsetX = faceW * 0.23f
+    val eyeY = cy - faceH * 0.11f
+    val mouthY = cy + faceH * 0.22f
+    val strokeW = (faceW * 0.072f).coerceAtLeast(1.8f)
 
     when (faceState) {
         BubbleFaceState.IDLE -> {
