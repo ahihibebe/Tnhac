@@ -137,6 +137,7 @@ import com.tnhac.player.ui.theme.TnhacTheme
 import com.tnhac.player.ui.theme.tnhacGlassBar
 import com.tnhac.player.ui.theme.tnhacGlassPanel
 import com.tnhac.player.ui.theme.tnhacGlassSub
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -423,6 +424,13 @@ private fun TnhacNativeRoot(
     val marqueeLinesText = remember(appearance.marqueeLines) {
         appearance.marqueeLines.ifEmpty { DEFAULT_MARQUEE_LINES }.joinToString("   •   ")
     }
+    var bubbleReactionText by remember { mutableStateOf<String?>(null) }
+    var bubbleReactionSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(bubbleReactionSeq) {
+        if (bubbleReactionSeq == 0) return@LaunchedEffect
+        delay(4800L)
+        bubbleReactionText = null
+    }
     val btDeviceName = uiState.systemAudio.deviceName.ifBlank { "thiết bị Bluetooth" }
     val castActiveDeviceName = castState.activeDevice?.name?.trim().orEmpty()
     val syncRoomCode = castState.syncRoomCode.trim()
@@ -523,6 +531,7 @@ private fun TnhacNativeRoot(
 
                         Spacer(Modifier.width(8.dp))
 
+                        val activeBubbleMsg = bubbleReactionText
                         val hasStatusSegment = uiState.systemAudio.isBluetooth ||
                             castActiveDeviceName.isNotEmpty() ||
                             (castState.syncConnected && syncRoomCode.isNotEmpty())
@@ -538,7 +547,29 @@ private fun TnhacNativeRoot(
                                     velocity = 36.dp,
                                 ),
                         ) {
-                            if (hasStatusSegment) {
+                            if (activeBubbleMsg != null) {
+                                // Repeat playful bubble reaction message so it always scrolls continuously
+                                repeat(4) { copyIdx ->
+                                    if (copyIdx > 0) {
+                                        Text(
+                                            text = "   •   ",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.accent,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    Text(
+                                        text = activeBubbleMsg,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            } else if (hasStatusSegment) {
                                 // Repeat status segment so short Bluetooth/Cast/Room names always overflow and scroll smoothly
                                 repeat(4) { copyIdx ->
                                     if (copyIdx > 0) {
@@ -1008,6 +1039,10 @@ private fun TnhacNativeRoot(
         if (appearance.floatingGlassBallEnabled) {
             FloatingGlassBall(
                 onNextTrack = controller::nextTrack,
+                onReactionMessage = { msg ->
+                    bubbleReactionText = msg
+                    bubbleReactionSeq += 1
+                },
             )
         }
 

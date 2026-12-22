@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -277,27 +278,46 @@ fun OnlineLibraryScreen(
                     )
                     options.forEach { fmt ->
                         val active = state.onlineFormatFilter == fmt
+                        val isBadgeIcon = fmt == FormatFilter.HIRES || fmt == FormatFilter.LOSSLESS
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
+                                .height(30.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .then(
                                     if (active) {
                                         Modifier
                                             .background(palette.chipActiveBg)
-                                            .border(1.dp, palette.chipActiveBorder, RoundedCornerShape(8.dp))
+                                            .border(1.2.dp, palette.chipActiveBorder, RoundedCornerShape(8.dp))
                                     } else {
                                         Modifier.tnhacGlassSub(RoundedCornerShape(8.dp), appearance.glass3dEnabled)
                                     }
                                 )
                                 .clickable { onSelectFormatFilter(fmt) }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                                .padding(horizontal = if (isBadgeIcon) 5.dp else 9.dp),
                         ) {
-                            Text(
-                                text = fmt.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) palette.accent else palette.subtitle,
-                            )
+                            when (fmt) {
+                                FormatFilter.ALL -> Icon(
+                                    imageVector = Icons.Rounded.QueueMusic,
+                                    contentDescription = "Tất cả",
+                                    tint = if (active) palette.accent else palette.subtitle,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                FormatFilter.HIRES -> HiResBadgeIcon()
+                                FormatFilter.LOSSLESS -> LosslessBadgeIcon()
+                                FormatFilter.FAVORITES -> Icon(
+                                    imageVector = if (active) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = "Yêu thích",
+                                    tint = if (active) Color(0xFFE11D48) else palette.subtitle,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                else -> Text(
+                                    text = fmt.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) palette.accent else palette.subtitle,
+                                )
+                            }
                         }
                     }
                 }

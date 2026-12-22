@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -48,6 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.tnhac.player.ui.theme.LocalTnhacPalette
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -61,25 +63,31 @@ import kotlin.random.Random
 
 private enum class BubbleFaceState {
     IDLE,
-    PRESSED,
-    POPPING,
+    HOLD_DIZZY,
+    MULTI_TAP_GRIMACE,
 }
 
+const val BUBBLE_MSG_HOLD = "đá dỡ mông bây giờ  (¬‿¬)"
+const val BUBBLE_MSG_MULTI_TAP = "Nhẹ tay thôi má (＞﹏＜)"
+
 /**
- * Lightweight interactive 3D floating bubble drawn purely with Jetpack Compose + Canvas.
- * - Idle: cute round eyes, smiling mouth, and natural random auto-blinking.
- * - Hold/Press: inflates smoothly (~1.25x), wide/squinted playful eyes, open "O" mouth & pink tongue.
- * - Popping (release after strong hold or 2-3 quick taps): quick scrunched grimacing face + elastic bounce.
+ * Lightweight 3D floating track-skip bubble rendered purely with Jetpack Compose + Canvas.
+ * Styled after the Anker Zolo A1695 smart-display emoji face inside a glossy eared bubble:
+ * - Idle: glowing rounded-pill eyes, bold smile, occasional single-eye wink & long playful tongue.
+ * - Hold: spins continuously, inflates (~1.24x), dizzy spiral eyes + wavy grimace + orbiting stars,
+ *   and triggers header marquee message.
+ * - Multi-tap: quick scrunched "> <" grimacing face + sweat drop + header marquee message.
  */
 @Composable
 fun FloatingGlassBall(
     onNextTrack: () -> Unit,
+    onReactionMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTnhacPalette.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val ballSizeDp = 56.dp
+    val ballSizeDp = 62.dp
 
     val idleTransition = rememberInfiniteTransition(label = "glassBallIdle")
     val idleBobDp by idleTransition.animateFloat(
@@ -94,60 +102,166 @@ fun FloatingGlassBall(
 
     val squishX = remember { Animatable(1f) }
     val squishY = remember { Animatable(1f) }
+    val spinDeg = remember { Animatable(0f) }
     val glowPulse = remember { Animatable(0f) }
-    val blinkProgress = remember { Animatable(0f) } // 0f = open, 1f = closed
+    val leftBlink = remember { Animatable(0f) }  // 0f = open, 1f = closed
+    val rightBlink = remember { Animatable(0f) } // 0f = open, 1f = closed
+    val tongueAmount = remember { Animatable(0f) } // 0f = tucked, 1f = long tongue out
 
     var isPressing by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
-    var isPopping by remember { mutableStateOf(false) }
-    var popTicket by remember { mutableIntStateOf(0) }
-    var holdVariant by remember { mutableIntStateOf(0) } // 0 = wide eyes, 1 = playful squint
+    var isHoldDizzy by remember { mutableStateOf(false) }
+    var isDizzyRecover by remember { mutableStateOf(false) }
+    var isMultiTapGrimace by remember { mutableStateOf(false) }
+    var dizzyRecoverTicket by remember { mutableIntStateOf(0) }
+    var grimaceTicket by remember { mutableIntStateOf(0) }
+    var tongueTicket by remember { mutableIntStateOf(0) }
+    var dizzyOrbitRad by remember { mutableFloatStateOf(0f) }
 
-    // Natural occasional auto-blinking when idle
+    // Natural random blink & playful single-eye wink ("lâu lâu chớp 1 mắt") + occasional long tongue
     LaunchedEffect(Unit) {
         while (true) {
-            delay(Random.nextLong(2200L, 4600L))
-            if (!isPressing && !isPopping) {
-                blinkProgress.animateTo(1f, tween(durationMillis = 70))
-                blinkProgress.animateTo(0f, tween(durationMillis = 95))
-                if (Random.nextFloat() < 0.28f && !isPressing && !isPopping) {
-                    delay(110L)
-                    blinkProgress.animateTo(1f, tween(durationMillis = 65))
-                    blinkProgress.animateTo(0f, tween(durationMillis = 90))
+            delay(Random.nextLong(1800L, 3800L))
+            if (!isPressing && !isHoldDizzy && !isDizzyRecover && !isMultiTapGrimace) {
+                val roll = Random.nextFloat()
+                when {
+                    roll < 0.36f -> {
+                        // Left eye wink + occasional long tongue sticking out
+                        val showTongue = Random.nextFloat() < 0.65f
+                        launch {
+                            leftBlink.animateTo(1f, tween(80))
+                            delay(340L)
+                            leftBlink.animateTo(0f, tween(110))
+                        }
+                        if (showTongue) {
+                            tongueTicket += 1
+                        }
+                        delay(520L)
+                    }
+                    roll < 0.72f -> {
+                        // Right eye wink + occasional long tongue sticking out
+                        val showTongue = Random.nextFloat() < 0.65f
+                        launch {
+                            rightBlink.animateTo(1f, tween(80))
+                            delay(340L)
+                            rightBlink.animateTo(0f, tween(110))
+                        }
+                        if (showTongue) {
+                            tongueTicket += 1
+                        }
+                        delay(520L)
+                    }
+                    else -> {
+                        // Both eyes quick blink (sometimes cute double blink)
+                        launch { leftBlink.animateTo(1f, tween(68)) }
+                        rightBlink.animateTo(1f, tween(68))
+                        launch { leftBlink.animateTo(0f, tween(92)) }
+                        rightBlink.animateTo(0f, tween(92))
+                        if (Random.nextFloat() < 0.30f && !isPressing && !isHoldDizzy) {
+                            delay(100L)
+                            launch { leftBlink.animateTo(1f, tween(64)) }
+                            rightBlink.animateTo(1f, tween(64))
+                            launch { leftBlink.animateTo(0f, tween(88)) }
+                            rightBlink.animateTo(0f, tween(88))
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Brief grimacing face timer for POPPING state
-    LaunchedEffect(popTicket) {
-        if (popTicket == 0) return@LaunchedEffect
-        isPopping = true
-        delay(620L)
-        isPopping = false
+    // Playful long pink tongue animation ("lưỡi thè dài")
+    LaunchedEffect(tongueTicket) {
+        if (tongueTicket == 0) return@LaunchedEffect
+        tongueAmount.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 420f))
+        delay(980L)
+        tongueAmount.animateTo(0f, tween(180))
+    }
+
+    // Brief dizzy recovery after releasing a spin-hold
+    LaunchedEffect(dizzyRecoverTicket) {
+        if (dizzyRecoverTicket == 0) return@LaunchedEffect
+        isDizzyRecover = true
+        delay(900L)
+        isDizzyRecover = false
+    }
+
+    // Multi-tap grimace hold timer
+    LaunchedEffect(grimaceTicket) {
+        if (grimaceTicket == 0) return@LaunchedEffect
+        isMultiTapGrimace = true
+        delay(1050L)
+        isMultiTapGrimace = false
+    }
+
+    // Continuous spin + orbiting dizzy stars while holding in place or recovering
+    LaunchedEffect(isHoldDizzy, isDizzyRecover) {
+        if (isHoldDizzy) {
+            var lastNanos = 0L
+            while (isHoldDizzy) {
+                val now = withFrameNanos { it }
+                if (lastNanos == 0L) {
+                    lastNanos = now
+                    continue
+                }
+                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                lastNanos = now
+                spinDeg.snapTo(spinDeg.value + 540f * dt)
+                dizzyOrbitRad = (dizzyOrbitRad + 7.2f * dt) % (2f * PI.toFloat())
+            }
+        } else {
+            // Smoothly unwind back upright to nearest 0° multiple
+            val rem = spinDeg.value % 360f
+            val target = when {
+                rem > 180f -> spinDeg.value + (360f - rem)
+                rem < -180f -> spinDeg.value - (360f + rem)
+                else -> spinDeg.value - rem
+            }
+            launch {
+                spinDeg.animateTo(target, spring(dampingRatio = 0.56f, stiffness = 260f))
+                spinDeg.snapTo(0f)
+            }
+            if (isDizzyRecover) {
+                var lastNanos = 0L
+                while (isDizzyRecover) {
+                    val now = withFrameNanos { it }
+                    if (lastNanos == 0L) {
+                        lastNanos = now
+                        continue
+                    }
+                    val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                    lastNanos = now
+                    dizzyOrbitRad = (dizzyOrbitRad + 5.6f * dt) % (2f * PI.toFloat())
+                }
+            }
+        }
     }
 
     val faceState = when {
-        isPopping -> BubbleFaceState.POPPING
-        isPressing && !isDragging -> BubbleFaceState.PRESSED
+        isHoldDizzy || isDizzyRecover -> BubbleFaceState.HOLD_DIZZY
+        isMultiTapGrimace -> BubbleFaceState.MULTI_TAP_GRIMACE
         else -> BubbleFaceState.IDLE
     }
 
     val holdScale by animateFloatAsState(
-        targetValue = if (isPressing && !isDragging) 1.25f else 1f,
-        animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
+        targetValue = when {
+            isHoldDizzy -> 1.24f
+            isPressing && !isDragging -> 1.14f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.48f, stiffness = 440f),
         label = "bubbleHoldScale",
     )
 
     fun triggerJellyPop(horizontalImpact: Boolean = false, intensity: Float = 1f) {
-        val sx = if (horizontalImpact) 1f - 0.24f * intensity else 1f + 0.26f * intensity
-        val sy = if (horizontalImpact) 1f + 0.24f * intensity else 1f - 0.22f * intensity
+        val sx = if (horizontalImpact) 1f - 0.22f * intensity else 1f + 0.24f * intensity
+        val sy = if (horizontalImpact) 1f + 0.22f * intensity else 1f - 0.20f * intensity
         scope.launch {
-            squishX.snapTo(sx.coerceIn(0.68f, 1.38f))
+            squishX.snapTo(sx.coerceIn(0.70f, 1.36f))
             squishX.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 420f))
         }
         scope.launch {
-            squishY.snapTo(sy.coerceIn(0.68f, 1.38f))
+            squishY.snapTo(sy.coerceIn(0.70f, 1.36f))
             squishY.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 420f))
         }
         scope.launch {
@@ -158,8 +272,8 @@ fun FloatingGlassBall(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val ballPx = with(density) { ballSizeDp.toPx() }
-        val padSidePx = with(density) { 10.dp.toPx() }
-        val padTopPx = with(density) { 78.dp.toPx() }
+        val padSidePx = with(density) { 8.dp.toPx() }
+        val padTopPx = with(density) { 74.dp.toPx() }
         val padBottomPx = with(density) { 142.dp.toPx() }
 
         val minX = padSidePx
@@ -243,7 +357,7 @@ fun FloatingGlassBall(
         }
 
         if (initialized) {
-            val bobPx = if (!isDragging && !isPressing && hypot(velX, velY) < 30f) {
+            val bobPx = if (!isDragging && !isPressing && !isHoldDizzy && hypot(velX, velY) < 30f) {
                 with(density) { idleBobDp.dp.toPx() }
             } else {
                 0f
@@ -262,6 +376,7 @@ fun FloatingGlassBall(
                     .graphicsLayer {
                         scaleX = squishX.value * holdScale
                         scaleY = squishY.value * holdScale
+                        rotationZ = spinDeg.value
                     }
                     .pointerInput(minX, maxX, minY, maxY) {
                         val touchSlop = viewConfiguration.touchSlop
@@ -273,9 +388,20 @@ fun FloatingGlassBall(
                             vt.addPosition(downTime, down.position)
                             isPressing = true
                             isDragging = false
-                            holdVariant = (holdVariant + 1) % 2
                             velX = 0f
                             velY = 0f
+
+                            // Start spinning dizzy easter egg if held in place >= 250ms
+                            var triggeredHold = false
+                            val holdJob: Job = scope.launch {
+                                delay(250L)
+                                if (isPressing && !isDragging) {
+                                    triggeredHold = true
+                                    isHoldDizzy = true
+                                    isDizzyRecover = false
+                                    onReactionMessage(BUBBLE_MSG_HOLD)
+                                }
+                            }
 
                             var upTime = downTime
                             var dragged = false
@@ -291,38 +417,48 @@ fun FloatingGlassBall(
                                 if (moved > touchSlop) {
                                     dragged = true
                                     isDragging = true
+                                    holdJob.cancel()
+                                    if (isHoldDizzy) {
+                                        isHoldDizzy = false
+                                    }
                                     posX = (posX + delta.x).coerceIn(minX, maxX)
                                     posY = (posY + delta.y).coerceIn(minY, maxY)
                                     vt.addPosition(change.uptimeMillis, Offset(posX, posY))
                                     change.consume()
                                 }
                             }
+                            holdJob.cancel()
                             val heldMs = upTime - downTime
                             isPressing = false
                             isDragging = false
 
-                            if (!dragged) {
-                                // Track rapid taps (2-3 times) & strong holds for POPPING grimace face
-                                if (upTime - lastTapMs <= 750L) {
+                            if (triggeredHold && !dragged) {
+                                // Released from dizzy spin-hold: unwind & recover briefly with dizzy face
+                                isHoldDizzy = false
+                                dizzyRecoverTicket += 1
+                                triggerJellyPop(horizontalImpact = false, intensity = 1.15f)
+                            } else if (!dragged) {
+                                isHoldDizzy = false
+                                // Rapid multi-tap detection ("Nhẹ tay thôi má (＞﹏＜)")
+                                if (upTime - lastTapMs <= 850L) {
                                     rapidTapCount += 1
                                 } else {
                                     rapidTapCount = 1
                                 }
                                 lastTapMs = upTime
 
-                                val shouldGrimace = heldMs >= 300L || rapidTapCount >= 2
-                                if (shouldGrimace) {
-                                    popTicket += 1
-                                    if (rapidTapCount >= 3) rapidTapCount = 0
+                                if (rapidTapCount >= 2) {
+                                    grimaceTicket += 1
+                                    onReactionMessage(BUBBLE_MSG_MULTI_TAP)
+                                    if (rapidTapCount >= 4) rapidTapCount = 0
+                                } else {
+                                    // Single playful tap sticks out long pink tongue!
+                                    tongueTicket += 1
                                 }
 
                                 // Elastic bounce around screen + skip to next track
                                 val angle = Random.nextFloat() * (2f * PI.toFloat())
-                                val speed = if (heldMs >= 300L) {
-                                    1350f + Random.nextFloat() * 480f
-                                } else {
-                                    1150f + Random.nextFloat() * 460f
-                                }
+                                val speed = 1150f + Random.nextFloat() * 460f
                                 val dirX = if (posX > (minX + maxX) * 0.5f) {
                                     -abs(cos(angle)).coerceAtLeast(0.55f)
                                 } else {
@@ -338,11 +474,14 @@ fun FloatingGlassBall(
                                 velY = (dirY / norm) * speed
                                 triggerJellyPop(
                                     horizontalImpact = false,
-                                    intensity = if (shouldGrimace) 1.22f else 1.0f,
+                                    intensity = if (rapidTapCount >= 2) 1.2f else 1.0f,
                                 )
                                 bounceTicket++
-                                onNextTrack()
+                                if (heldMs < 480L) {
+                                    onNextTrack()
+                                }
                             } else {
+                                isHoldDizzy = false
                                 // Flick release: keep momentum and ricochet gently
                                 val v = vt.calculateVelocity()
                                 val speed = hypot(v.x, v.y)
@@ -353,8 +492,8 @@ fun FloatingGlassBall(
                                         horizontalImpact = abs(velX) > abs(velY),
                                         intensity = (speed / 1400f).coerceIn(0.5f, 1.05f),
                                     )
-                                    if (speed > 1000f) {
-                                        popTicket += 1
+                                    if (speed > 1100f) {
+                                        dizzyRecoverTicket += 1
                                     }
                                     bounceTicket++
                                 }
@@ -364,121 +503,134 @@ fun FloatingGlassBall(
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    val r = size.minDimension * 0.43f
+                    val cy = size.height * 0.55f
+                    val r = size.minDimension * 0.365f
                     val glow = glowPulse.value
-                    val blink = blinkProgress.value
+                    val tongue = tongueAmount.value
 
-                    // Soft floating drop shadow beneath the sphere
+                    // 1) Soft floating drop shadow beneath the sphere
                     drawOval(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0x380F172A), Color.Transparent),
-                            center = Offset(cx, cy + r * 0.94f),
-                            radius = r * 0.92f,
+                            colors = listOf(Color(0x420F172A), Color.Transparent),
+                            center = Offset(cx, cy + r * 0.96f),
+                            radius = r * 0.94f,
                         ),
-                        topLeft = Offset(cx - r * 0.84f, cy + r * 0.60f),
-                        size = Size(r * 1.68f, r * 0.58f),
+                        topLeft = Offset(cx - r * 0.86f, cy + r * 0.60f),
+                        size = Size(r * 1.72f, r * 0.58f),
                     )
 
-                    // Subtle outer theme aura (brightens when pressed or popping)
+                    // 2) Subtle outer theme aura
                     val auraBoost = when (faceState) {
-                        BubbleFaceState.POPPING -> 0.28f
-                        BubbleFaceState.PRESSED -> 0.18f
+                        BubbleFaceState.HOLD_DIZZY -> 0.28f
+                        BubbleFaceState.MULTI_TAP_GRIMACE -> 0.22f
                         BubbleFaceState.IDLE -> 0f
                     }
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                palette.accent.copy(alpha = 0.20f + glow * 0.24f + auraBoost),
+                                palette.accent.copy(alpha = 0.20f + glow * 0.22f + auraBoost),
                                 Color.Transparent,
                             ),
                             center = Offset(cx, cy),
-                            radius = r * 1.24f,
+                            radius = r * 1.32f,
                         ),
-                        radius = r * 1.24f,
+                        radius = r * 1.32f,
                         center = Offset(cx, cy),
                     )
 
-                    // Popping burst ring wave (lightweight stroke circle)
-                    if (glow > 0.05f && faceState == BubbleFaceState.POPPING) {
-                        val ringRadius = r * (1.04f + (1f - glow) * 0.44f)
+                    // 3) Burst shockwave ring when multi-tapped or dizzy
+                    if (glow > 0.05f && faceState != BubbleFaceState.IDLE) {
+                        val ringRadius = r * (1.06f + (1f - glow) * 0.48f)
                         drawCircle(
-                            color = palette.accentBorder.copy(alpha = glow * 0.65f),
+                            color = palette.accentBorder.copy(alpha = glow * 0.68f),
                             radius = ringRadius,
                             center = Offset(cx, cy),
-                            style = Stroke(width = 2.dp.toPx() * glow + 0.5f),
+                            style = Stroke(width = 2.dp.toPx() * glow + 0.6f),
                         )
                     }
 
-                    // Glossy translucent 3D soap/crystal bubble body
+                    // 4) Cute rounded cat/bear ears fused behind the top of the bubble
+                    drawCuteBubbleEars(
+                        cx = cx,
+                        cy = cy,
+                        r = r,
+                        accentBorder = palette.accentBorder,
+                    )
+
+                    // 5) Glossy 3D outer glass bubble shell
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.90f),
-                                Color.White.copy(alpha = 0.56f),
-                                palette.accent.copy(alpha = 0.20f + glow * 0.10f),
-                                Color(0xFF475569).copy(alpha = 0.18f),
+                                Color.White.copy(alpha = 0.96f),
+                                Color.White.copy(alpha = 0.72f),
+                                palette.accent.copy(alpha = 0.26f + glow * 0.12f),
+                                Color(0xFF334155).copy(alpha = 0.26f),
                             ),
-                            center = Offset(cx - r * 0.30f, cy - r * 0.32f),
-                            radius = r * 1.38f,
+                            center = Offset(cx - r * 0.30f, cy - r * 0.34f),
+                            radius = r * 1.40f,
                         ),
                         radius = r,
                         center = Offset(cx, cy),
                     )
 
-                    // Soft bottom-right internal caustic glow
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.50f),
-                                palette.accentBorder.copy(alpha = 0.26f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(cx + r * 0.34f, cy + r * 0.42f),
-                            radius = r * 0.56f,
+                    // 6) Sleek Anker Zolo A1695 dark OLED smart-display face visor
+                    val visorW = r * 1.56f
+                    val visorH = r * 1.24f
+                    val visorTopLeft = Offset(cx - visorW * 0.5f, cy - visorH * 0.48f)
+                    val visorCorner = CornerRadius(visorH * 0.46f, visorH * 0.46f)
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFF0F172A), Color(0xFF020617)),
+                            startY = visorTopLeft.y,
+                            endY = visorTopLeft.y + visorH,
                         ),
-                        radius = r * 0.56f,
-                        center = Offset(cx + r * 0.28f, cy + r * 0.36f),
+                        topLeft = visorTopLeft,
+                        size = Size(visorW, visorH),
+                        cornerRadius = visorCorner,
+                    )
+                    // Subtle inner visor glow bevel
+                    drawRoundRect(
+                        color = Color(0xFF38BDF8).copy(alpha = if (faceState == BubbleFaceState.HOLD_DIZZY) 0.55f else 0.30f),
+                        topLeft = visorTopLeft,
+                        size = Size(visorW, visorH),
+                        cornerRadius = visorCorner,
+                        style = Stroke(width = 1.1.dp.toPx()),
                     )
 
-                    // Expressive cute face inside the bubble
-                    drawBubbleFace(
+                    // 7) Iconic Anker Zolo A1695 glowing facial expressions
+                    drawZoloFace(
                         cx = cx,
-                        cy = cy,
-                        r = r,
+                        cy = cy + r * 0.02f,
+                        visorW = visorW,
+                        visorH = visorH,
                         faceState = faceState,
-                        blink = blink,
-                        holdVariant = holdVariant,
+                        leftBlink = leftBlink.value,
+                        rightBlink = rightBlink.value,
+                        tongueAmount = tongue,
+                        dizzyPhase = dizzyOrbitRad,
                     )
 
-                    // Curved glossy top-left specular highlight oval
-                    rotate(degrees = -28f, pivot = Offset(cx - r * 0.32f, cy - r * 0.48f)) {
+                    // 8) Curved glossy glass highlight across top-left of the bubble
+                    rotate(degrees = -28f, pivot = Offset(cx - r * 0.32f, cy - r * 0.52f)) {
                         drawOval(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.92f),
-                                    Color.White.copy(alpha = 0.18f),
+                                    Color.White.copy(alpha = 0.85f),
+                                    Color.White.copy(alpha = 0.08f),
                                 ),
                             ),
-                            topLeft = Offset(cx - r * 0.60f, cy - r * 0.63f),
-                            size = Size(r * 0.58f, r * 0.26f),
+                            topLeft = Offset(cx - r * 0.58f, cy - r * 0.67f),
+                            size = Size(r * 0.54f, r * 0.22f),
                         )
                     }
 
-                    // Pinpoint sparkle dot
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.90f),
-                        radius = r * 0.068f,
-                        center = Offset(cx - r * 0.01f, cy - r * 0.66f),
-                    )
-
-                    // 3D beveled bubble rim stroke
+                    // 9) Outer 3D beveled crystal rim stroke
                     drawCircle(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.White.copy(alpha = 0.98f),
-                                palette.accentBorder.copy(alpha = 0.78f),
-                                Color(0xFF334155).copy(alpha = 0.34f),
+                                palette.accentBorder.copy(alpha = 0.82f),
+                                Color(0xFF334155).copy(alpha = 0.36f),
                             ),
                             start = Offset(cx - r, cy - r),
                             end = Offset(cx + r, cy + r),
@@ -487,226 +639,342 @@ fun FloatingGlassBall(
                         center = Offset(cx, cy),
                         style = Stroke(width = 1.6.dp.toPx()),
                     )
+
+                    // 10) Orbiting yellow/cyan dizzy stars above ears during HOLD_DIZZY
+                    if (faceState == BubbleFaceState.HOLD_DIZZY) {
+                        drawDizzyStars(
+                            cx = cx,
+                            cy = cy - r * 1.06f,
+                            orbitRx = r * 0.86f,
+                            orbitRy = r * 0.26f,
+                            phase = dizzyOrbitRad,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun DrawScope.drawBubbleFace(
+private fun DrawScope.drawCuteBubbleEars(
     cx: Float,
     cy: Float,
     r: Float,
-    faceState: BubbleFaceState,
-    blink: Float,
-    holdVariant: Int,
+    accentBorder: Color,
 ) {
-    val ink = Color(0xFF1E293B)
-    val blush = Color(0x66FB7185)
-    val eyeOffsetX = r * 0.32f
-    val eyeY = cy - r * 0.04f
-    val mouthY = cy + r * 0.24f
-    val strokeW = (r * 0.082f).coerceAtLeast(1.8f)
+    val earOffsets = listOf(-1f, 1f)
+    for (dir in earOffsets) {
+        val baseX = cx + dir * r * 0.52f
+        val baseY = cy - r * 0.72f
+        rotate(degrees = dir * 24f, pivot = Offset(baseX, baseY)) {
+            val earPath = Path().apply {
+                moveTo(baseX - r * 0.26f, baseY + r * 0.20f)
+                quadraticTo(baseX - r * 0.20f, baseY - r * 0.44f, baseX, baseY - r * 0.48f)
+                quadraticTo(baseX + r * 0.20f, baseY - r * 0.44f, baseX + r * 0.26f, baseY + r * 0.20f)
+                close()
+            }
+            drawPath(
+                path = earPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.White, Color(0xFFF1F5F9)),
+                    startY = baseY - r * 0.48f,
+                    endY = baseY + r * 0.20f,
+                ),
+            )
+            drawPath(
+                path = earPath,
+                color = accentBorder.copy(alpha = 0.75f),
+                style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
+            )
+            // Soft pink inner ear hollow
+            val innerEar = Path().apply {
+                moveTo(baseX - r * 0.13f, baseY + r * 0.08f)
+                quadraticTo(baseX - r * 0.10f, baseY - r * 0.28f, baseX, baseY - r * 0.30f)
+                quadraticTo(baseX + r * 0.10f, baseY - r * 0.28f, baseX + r * 0.13f, baseY + r * 0.08f)
+                close()
+            }
+            drawPath(
+                path = innerEar,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFDA4AF), Color(0xFFFB7185)),
+                    startY = baseY - r * 0.30f,
+                    endY = baseY + r * 0.08f,
+                ),
+            )
+        }
+    }
+}
 
-    // Rosy soft cheeks
-    val cheekAlpha = if (faceState == BubbleFaceState.PRESSED) 0.58f else 0.40f
+private fun DrawScope.drawZoloFace(
+    cx: Float,
+    cy: Float,
+    visorW: Float,
+    visorH: Float,
+    faceState: BubbleFaceState,
+    leftBlink: Float,
+    rightBlink: Float,
+    tongueAmount: Float,
+    dizzyPhase: Float,
+) {
+    val ledCore = Color(0xFFE0F2FE)  // Crisp ice-white LED face like Anker Zolo A1695
+    val ledGlow = Color(0x6638BDF8)  // Soft cyan smart-display bloom
+    val cheekColor = Color(0x88FB7185)
+    val eyeOffsetX = visorW * 0.23f
+    val eyeY = cy - visorH * 0.10f
+    val mouthY = cy + visorH * 0.22f
+    val strokeW = (visorW * 0.072f).coerceAtLeast(1.8f)
+
+    // Cute glowing rosy cheeks
     drawOval(
-        color = blush.copy(alpha = cheekAlpha),
-        topLeft = Offset(cx - eyeOffsetX - r * 0.22f, cy + r * 0.10f),
-        size = Size(r * 0.26f, r * 0.14f),
+        color = cheekColor,
+        topLeft = Offset(cx - eyeOffsetX - visorW * 0.15f, cy + visorH * 0.07f),
+        size = Size(visorW * 0.16f, visorH * 0.11f),
     )
     drawOval(
-        color = blush.copy(alpha = cheekAlpha),
-        topLeft = Offset(cx + eyeOffsetX - r * 0.04f, cy + r * 0.10f),
-        size = Size(r * 0.26f, r * 0.14f),
+        color = cheekColor,
+        topLeft = Offset(cx + eyeOffsetX - visorW * 0.01f, cy + visorH * 0.07f),
+        size = Size(visorW * 0.16f, visorH * 0.11f),
     )
 
     when (faceState) {
         BubbleFaceState.IDLE -> {
-            val openFactor = (1f - blink * 0.90f).coerceIn(0.10f, 1f)
-            val eyeR = r * 0.125f
-            val eyeH = eyeR * 2f * openFactor
+            // Left & right chunky rounded vertical-pill LED eyes (independent blink/wink!)
+            val pillW = visorW * 0.18f
+            val pillH = visorH * 0.34f
+            drawZoloEye(cx - eyeOffsetX, eyeY, pillW, pillH, leftBlink, ledCore, ledGlow, strokeW)
+            drawZoloEye(cx + eyeOffsetX, eyeY, pillW, pillH, rightBlink, ledCore, ledGlow, strokeW)
 
-            if (openFactor > 0.28f) {
-                // Cute round glossy eyes
-                drawOval(
-                    color = ink,
-                    topLeft = Offset(cx - eyeOffsetX - eyeR, eyeY - eyeH * 0.5f),
-                    size = Size(eyeR * 2f, eyeH),
-                )
-                drawOval(
-                    color = ink,
-                    topLeft = Offset(cx + eyeOffsetX - eyeR, eyeY - eyeH * 0.5f),
-                    size = Size(eyeR * 2f, eyeH),
-                )
-                // Tiny eye twinkle highlights
-                drawCircle(
-                    color = Color.White,
-                    radius = eyeR * 0.38f,
-                    center = Offset(cx - eyeOffsetX - eyeR * 0.26f, eyeY - eyeH * 0.18f),
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = eyeR * 0.38f,
-                    center = Offset(cx + eyeOffsetX - eyeR * 0.26f, eyeY - eyeH * 0.18f),
-                )
-            } else {
-                // Closed blinking arcs
-                drawLine(
-                    color = ink,
-                    start = Offset(cx - eyeOffsetX - eyeR, eyeY),
-                    end = Offset(cx - eyeOffsetX + eyeR, eyeY),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = ink,
-                    start = Offset(cx + eyeOffsetX - eyeR, eyeY),
-                    end = Offset(cx + eyeOffsetX + eyeR, eyeY),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            // Gentle smiling curve
-            val smile = Path().apply {
-                moveTo(cx - r * 0.19f, mouthY - r * 0.03f)
-                quadraticTo(cx, mouthY + r * 0.16f, cx + r * 0.19f, mouthY - r * 0.03f)
+            // Bold rounded smile mouth
+            val smileW = visorW * 0.18f
+            val smilePath = Path().apply {
+                moveTo(cx - smileW, mouthY - visorH * 0.02f)
+                quadraticTo(cx, mouthY + visorH * 0.18f, cx + smileW, mouthY - visorH * 0.02f)
             }
             drawPath(
-                path = smile,
-                color = ink,
+                path = smilePath,
+                color = ledGlow,
+                style = Stroke(width = strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                path = smilePath,
+                color = ledCore,
+                style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+
+            // Playful EXTRA-LONG pink tongue sticking out ("lưỡi thè dài")
+            if (tongueAmount > 0.04f) {
+                val tW = visorW * 0.15f
+                val tLen = visorH * 0.48f * tongueAmount
+                val tStartY = mouthY + visorH * 0.05f
+                val tonguePath = Path().apply {
+                    moveTo(cx - tW * 0.52f, tStartY)
+                    lineTo(cx - tW * 0.46f, tStartY + tLen * 0.68f)
+                    cubicTo(
+                        cx - tW * 0.42f, tStartY + tLen * 1.15f,
+                        cx + tW * 0.42f, tStartY + tLen * 1.15f,
+                        cx + tW * 0.46f, tStartY + tLen * 0.68f,
+                    )
+                    lineTo(cx + tW * 0.52f, tStartY)
+                    close()
+                }
+                drawPath(
+                    path = tonguePath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color(0xFFFDA4AF), Color(0xFFFB7185), Color(0xFFF43F5E)),
+                        startY = tStartY,
+                        endY = tStartY + tLen,
+                    ),
+                )
+                drawPath(
+                    path = tonguePath,
+                    color = Color(0xFFBE123C),
+                    style = Stroke(width = (strokeW * 0.40f).coerceAtLeast(1f), join = StrokeJoin.Round),
+                )
+                // Center glossy tongue crease
+                drawLine(
+                    color = Color(0xFFE11D48).copy(alpha = 0.65f),
+                    start = Offset(cx, tStartY + tLen * 0.15f),
+                    end = Offset(cx, tStartY + tLen * 0.72f),
+                    strokeWidth = (strokeW * 0.34f).coerceAtLeast(0.9f),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+
+        BubbleFaceState.HOLD_DIZZY -> {
+            // Animated dizzy spiral eyes "@ @"
+            val spiralR = visorW * 0.12f
+            drawDizzySpiralEye(
+                center = Offset(cx - eyeOffsetX, eyeY),
+                maxR = spiralR,
+                phase = dizzyPhase,
+                core = ledCore,
+                glow = ledGlow,
+                strokeW = strokeW * 0.72f,
+            )
+            drawDizzySpiralEye(
+                center = Offset(cx + eyeOffsetX, eyeY),
+                maxR = spiralR,
+                phase = -dizzyPhase,
+                core = ledCore,
+                glow = ledGlow,
+                strokeW = strokeW * 0.72f,
+            )
+
+            // Scrunched wavy grimacing mouth
+            val mw = visorW * 0.24f
+            val wavy = Path().apply {
+                moveTo(cx - mw, mouthY + visorH * 0.04f)
+                quadraticTo(cx - mw * 0.5f, mouthY - visorH * 0.10f, cx, mouthY + visorH * 0.04f)
+                quadraticTo(cx + mw * 0.5f, mouthY + visorH * 0.16f, cx + mw, mouthY)
+            }
+            drawPath(
+                path = wavy,
+                color = ledGlow,
+                style = Stroke(width = strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                path = wavy,
+                color = ledCore,
                 style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
 
-        BubbleFaceState.PRESSED -> {
-            if (holdVariant == 0) {
-                // Wide surprised playful eyes
-                val eyeRx = r * 0.145f
-                val eyeRy = r * 0.165f
-                drawOval(
-                    color = ink,
-                    topLeft = Offset(cx - eyeOffsetX - eyeRx, eyeY - eyeRy),
-                    size = Size(eyeRx * 2f, eyeRy * 2f),
-                )
-                drawOval(
-                    color = ink,
-                    topLeft = Offset(cx + eyeOffsetX - eyeRx, eyeY - eyeRy),
-                    size = Size(eyeRx * 2f, eyeRy * 2f),
-                )
-                // Twin sparkling highlights
-                drawCircle(
-                    color = Color.White,
-                    radius = eyeRx * 0.42f,
-                    center = Offset(cx - eyeOffsetX - eyeRx * 0.25f, eyeY - eyeRy * 0.30f),
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = eyeRx * 0.42f,
-                    center = Offset(cx + eyeOffsetX - eyeRx * 0.25f, eyeY - eyeRy * 0.30f),
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.85f),
-                    radius = eyeRx * 0.18f,
-                    center = Offset(cx - eyeOffsetX + eyeRx * 0.30f, eyeY + eyeRy * 0.26f),
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.85f),
-                    radius = eyeRx * 0.18f,
-                    center = Offset(cx + eyeOffsetX + eyeRx * 0.30f, eyeY + eyeRy * 0.26f),
-                )
-            } else {
-                // Cheeky squinted happy arcs (^ ^)
-                val leftSquint = Path().apply {
-                    moveTo(cx - eyeOffsetX - r * 0.14f, eyeY + r * 0.04f)
-                    quadraticTo(cx - eyeOffsetX, eyeY - r * 0.15f, cx - eyeOffsetX + r * 0.14f, eyeY + r * 0.04f)
-                }
-                val rightSquint = Path().apply {
-                    moveTo(cx + eyeOffsetX - r * 0.14f, eyeY + r * 0.04f)
-                    quadraticTo(cx + eyeOffsetX, eyeY - r * 0.15f, cx + eyeOffsetX + r * 0.14f, eyeY + r * 0.04f)
-                }
-                drawPath(leftSquint, ink, style = Stroke(width = strokeW * 1.05f, cap = StrokeCap.Round))
-                drawPath(rightSquint, ink, style = Stroke(width = strokeW * 1.05f, cap = StrokeCap.Round))
-            }
-
-            // Open "O" mouth
-            val mouthRx = r * 0.15f
-            val mouthRy = r * 0.17f
-            val mouthCy = mouthY + r * 0.04f
-            drawOval(
-                color = Color(0xFF881337),
-                topLeft = Offset(cx - mouthRx, mouthCy - mouthRy),
-                size = Size(mouthRx * 2f, mouthRy * 2f),
-            )
-            // Cheeky sticking-out pink tongue on lower edge
-            val tongue = Path().apply {
-                moveTo(cx - mouthRx * 0.45f, mouthCy + mouthRy * 0.22f)
-                cubicTo(
-                    cx - mouthRx * 0.42f, mouthCy + mouthRy * 1.48f,
-                    cx + mouthRx * 0.92f, mouthCy + mouthRy * 1.45f,
-                    cx + mouthRx * 0.72f, mouthCy + mouthRy * 0.18f,
-                )
-                close()
-            }
-            drawPath(path = tongue, color = Color(0xFFFB7185))
-            drawOval(
-                color = Color(0xFFFDA4AF),
-                topLeft = Offset(cx - mouthRx * 0.10f, mouthCy + mouthRy * 0.48f),
-                size = Size(mouthRx * 0.56f, mouthRy * 0.42f),
-            )
-            drawPath(
-                path = tongue,
-                color = Color(0xFFBE123C),
-                style = Stroke(width = strokeW * 0.45f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-            // Crisp outline around upper O mouth rim
-            drawOval(
-                color = ink,
-                topLeft = Offset(cx - mouthRx, mouthCy - mouthRy),
-                size = Size(mouthRx * 2f, mouthRy * 2f),
-                style = Stroke(width = strokeW * 0.55f),
-            )
-        }
-
-        BubbleFaceState.POPPING -> {
-            // Scrunched "> <" grimacing eyes
-            val eSpan = r * 0.135f
-            val eHalfH = r * 0.115f
+        BubbleFaceState.MULTI_TAP_GRIMACE -> {
+            // Scrunched "> <" eyes
+            val spanX = visorW * 0.10f
+            val halfH = visorH * 0.11f
             val leftEye = Path().apply {
-                moveTo(cx - eyeOffsetX - eSpan, eyeY - eHalfH)
-                lineTo(cx - eyeOffsetX + eSpan * 0.65f, eyeY)
-                lineTo(cx - eyeOffsetX - eSpan, eyeY + eHalfH)
+                moveTo(cx - eyeOffsetX - spanX, eyeY - halfH)
+                lineTo(cx - eyeOffsetX + spanX * 0.7f, eyeY)
+                lineTo(cx - eyeOffsetX - spanX, eyeY + halfH)
             }
             val rightEye = Path().apply {
-                moveTo(cx + eyeOffsetX + eSpan, eyeY - eHalfH)
-                lineTo(cx + eyeOffsetX - eSpan * 0.65f, eyeY)
-                lineTo(cx + eyeOffsetX + eSpan, eyeY + eHalfH)
+                moveTo(cx + eyeOffsetX + spanX, eyeY - halfH)
+                lineTo(cx + eyeOffsetX - spanX * 0.7f, eyeY)
+                lineTo(cx + eyeOffsetX + spanX, eyeY + halfH)
             }
-            drawPath(
-                path = leftEye,
-                color = ink,
-                style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-            drawPath(
-                path = rightEye,
-                color = ink,
-                style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
+            drawPath(leftEye, ledGlow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(rightEye, ledGlow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(leftEye, ledCore, style = Stroke(strokeW * 1.0f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(rightEye, ledCore, style = Stroke(strokeW * 1.0f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-            // Scrunched wavy grimacing mouth
-            val wavyMouth = Path().apply {
-                val mw = r * 0.25f
-                val my = mouthY + r * 0.04f
-                moveTo(cx - mw, my + r * 0.04f)
-                quadraticTo(cx - mw * 0.5f, my - r * 0.09f, cx, my + r * 0.04f)
-                quadraticTo(cx + mw * 0.5f, my + r * 0.15f, cx + mw, my - r * 0.01f)
+            // Cute anime sweat drop on top-right edge of visor
+            val sx = cx + visorW * 0.34f
+            val sy = cy - visorH * 0.34f
+            val drop = Path().apply {
+                moveTo(sx, sy - visorH * 0.09f)
+                quadraticTo(sx + visorW * 0.07f, sy + visorH * 0.04f, sx, sy + visorH * 0.08f)
+                quadraticTo(sx - visorW * 0.07f, sy + visorH * 0.04f, sx, sy - visorH * 0.09f)
+                close()
             }
-            drawPath(
-                path = wavyMouth,
-                color = ink,
-                style = Stroke(width = strokeW * 1.0f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
+            drawPath(path = drop, color = Color(0xFF38BDF8))
+
+            // Scrunched zig-zag mouth
+            val mw = visorW * 0.23f
+            val mouth = Path().apply {
+                moveTo(cx - mw, mouthY + visorH * 0.04f)
+                quadraticTo(cx - mw * 0.5f, mouthY - visorH * 0.09f, cx, mouthY + visorH * 0.04f)
+                quadraticTo(cx + mw * 0.5f, mouthY + visorH * 0.16f, cx + mw, mouthY)
+            }
+            drawPath(mouth, ledGlow, style = Stroke(strokeW * 1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(mouth, ledCore, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
+    }
+}
+
+private fun DrawScope.drawZoloEye(
+    cx: Float,
+    cy: Float,
+    pillW: Float,
+    pillH: Float,
+    blink: Float,
+    core: Color,
+    glow: Color,
+    strokeW: Float,
+) {
+    if (blink < 0.72f) {
+        val h = (pillH * (1f - blink * 0.85f)).coerceAtLeast(strokeW)
+        val cr = CornerRadius(pillW * 0.5f, pillW * 0.5f)
+        // Outer soft cyan LED halo
+        drawRoundRect(
+            color = glow,
+            topLeft = Offset(cx - pillW * 0.58f, cy - h * 0.56f),
+            size = Size(pillW * 1.16f, h * 1.12f),
+            cornerRadius = cr,
+        )
+        // Crisp rounded vertical pill eye
+        drawRoundRect(
+            color = core,
+            topLeft = Offset(cx - pillW * 0.5f, cy - h * 0.5f),
+            size = Size(pillW, h),
+            cornerRadius = cr,
+        )
+    } else {
+        // Happy cute winking curved arc
+        val winkPath = Path().apply {
+            moveTo(cx - pillW * 0.56f, cy + pillH * 0.05f)
+            quadraticTo(cx, cy - pillH * 0.30f, cx + pillW * 0.56f, cy + pillH * 0.05f)
+        }
+        drawPath(winkPath, glow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round))
+        drawPath(winkPath, core, style = Stroke(strokeW * 0.95f, cap = StrokeCap.Round))
+    }
+}
+
+private fun DrawScope.drawDizzySpiralEye(
+    center: Offset,
+    maxR: Float,
+    phase: Float,
+    core: Color,
+    glow: Color,
+    strokeW: Float,
+) {
+    val spiral = Path()
+    val steps = 28
+    val turns = 2.1f
+    for (i in 0..steps) {
+        val t = i / steps.toFloat()
+        val theta = phase + t * turns * 2f * PI.toFloat()
+        val rad = maxR * t
+        val px = center.x + cos(theta) * rad
+        val py = center.y + sin(theta) * rad
+        if (i == 0) spiral.moveTo(px, py) else spiral.lineTo(px, py)
+    }
+    drawPath(spiral, glow, style = Stroke(strokeW * 2.0f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(spiral, core, style = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+private fun DrawScope.drawDizzyStars(
+    cx: Float,
+    cy: Float,
+    orbitRx: Float,
+    orbitRy: Float,
+    phase: Float,
+) {
+    // Faint orbital dizzy ring
+    drawOval(
+        color = Color(0x99FDE047),
+        topLeft = Offset(cx - orbitRx, cy - orbitRy),
+        size = Size(orbitRx * 2f, orbitRy * 2f),
+        style = Stroke(width = 1.dp.toPx()),
+    )
+    val starColors = listOf(Color(0xFFFDE047), Color(0xFF38BDF8), Color(0xFFFB7185))
+    for (i in 0 until 3) {
+        val ang = phase + i * (2f * PI.toFloat() / 3f)
+        val sx = cx + cos(ang) * orbitRx
+        val sy = cy + sin(ang) * orbitRy
+        val sr = 3.6.dp.toPx()
+        val star = Path().apply {
+            moveTo(sx, sy - sr)
+            lineTo(sx + sr * 0.34f, sy - sr * 0.34f)
+            lineTo(sx + sr, sy)
+            lineTo(sx + sr * 0.34f, sy + sr * 0.34f)
+            lineTo(sx, sy + sr)
+            lineTo(sx - sr * 0.34f, sy + sr * 0.34f)
+            lineTo(sx - sr, sy)
+            lineTo(sx - sr * 0.34f, sy - sr * 0.34f)
+            close()
+        }
+        drawPath(star, color = starColors[i])
     }
 }

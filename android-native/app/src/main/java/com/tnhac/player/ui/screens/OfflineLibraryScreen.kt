@@ -362,7 +362,17 @@ fun OfflineLibraryScreen(
                                         .clickable { onSelectFormatFilter(FormatFilter.ALL) }
                                         .padding(horizontal = 8.dp),
                                 ) {
-                                    Text(state.offlineFormatFilter.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                                    when (state.offlineFormatFilter) {
+                                        FormatFilter.HIRES -> HiResBadgeIcon()
+                                        FormatFilter.LOSSLESS -> LosslessBadgeIcon()
+                                        FormatFilter.FAVORITES -> Icon(
+                                            Icons.Rounded.Favorite,
+                                            contentDescription = "Yêu thích",
+                                            tint = Color(0xFFE11D48),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        else -> Text(state.offlineFormatFilter.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                                    }
                                     Icon(Icons.Rounded.Close, contentDescription = "Bỏ lọc", tint = palette.accent, modifier = Modifier.size(12.dp))
                                 }
                             }
@@ -1247,7 +1257,7 @@ private fun OfflineStatsTab(
 }
 
 @Composable
-private fun HiResBadgeIcon() {
+internal fun HiResBadgeIcon() {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -1284,7 +1294,7 @@ private fun HiResBadgeIcon() {
 }
 
 @Composable
-private fun LosslessBadgeIcon() {
+internal fun LosslessBadgeIcon() {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier

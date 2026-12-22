@@ -741,21 +741,29 @@ private fun AudioQualityBadgeOverlay(
         isLossless -> "Lossless"
         else -> null
     }
-    // 60% opaque white frosted background with crisp legible text
-    val badgeBg = Color.White.copy(alpha = 0.60f)
-    val badgeBorder = Color.White.copy(alpha = 0.85f)
-    val detailBg = Color.White.copy(alpha = 0.60f)
-    val badgeTextColor = when {
-        isHiRes -> Color(0xFF15803D)
-        isLossless -> Color(0xFFC2410C)
-        else -> Color(0xFF0F172A)
+    // Match exact web preview badge colors (green-500 for Hires-Audio, orange-500 for Lossless)
+    val badgeBg = when {
+        isHiRes -> Color(0xFF22C55E)   // bg-green-500
+        isLossless -> Color(0xFFF97316) // bg-orange-500
+        else -> Color.White.copy(alpha = 0.85f)
+    }
+    val badgeBorder = when {
+        isHiRes -> Color(0xCC4ADE80)   // border-green-400/80
+        isLossless -> Color(0xCCFB923C) // border-orange-400/80
+        else -> Color(0xCCCBD5E1)
+    }
+    val badgeTextColor = Color.White
+    val detailBg = Color.White.copy(alpha = 0.85f)
+    val detailBorder = when {
+        isHiRes -> Color(0xCC22C55E)   // border-green-500/80
+        isLossless -> Color(0xCCFB923C) // border-orange-400/80
+        else -> Color(0xCCCBD5E1)      // border-slate-300/80
     }
     val detailTextColor = when {
-        isHiRes -> Color(0xFF166534)
-        isLossless -> Color(0xFF9A3412)
-        else -> Color(0xFF0F172A)
+        isHiRes -> Color(0xFF166534)   // text-green-800
+        isLossless -> Color(0xFFC2410C) // text-orange-700
+        else -> Color(0xFF1E293B)      // text-slate-800
     }
-    val detailBorder = Color.White.copy(alpha = 0.85f)
     val spec = track.qualityBadge()
 
     Column(
@@ -766,15 +774,15 @@ private fun AudioQualityBadgeOverlay(
         if (badgeLabel != null) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(badgeBg)
-                    .border(1.dp, badgeBorder, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .border(1.dp, badgeBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp),
             ) {
                 Text(
                     text = badgeLabel,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
                     color = badgeTextColor,
                 )
             }
@@ -782,14 +790,14 @@ private fun AudioQualityBadgeOverlay(
         if (spec.isNotBlank()) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(detailBg)
-                    .border(1.dp, detailBorder, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .border(1.dp, detailBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
             ) {
                 Text(
                     text = spec,
-                    fontSize = 9.5.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = detailTextColor,
                 )
