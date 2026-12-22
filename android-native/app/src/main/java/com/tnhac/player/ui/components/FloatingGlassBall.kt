@@ -539,16 +539,16 @@ fun FloatingGlassBall(
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
-                    val cy = size.height * 0.54f
-                    val faceW = size.minDimension * 0.80f
-                    val faceH = size.minDimension * 0.66f
+                    val cy = size.height * 0.56f
+                    val faceW = size.minDimension * 0.70f
+                    val faceH = size.minDimension * 0.58f
                     val faceTopLeft = Offset(cx - faceW * 0.5f, cy - faceH * 0.5f)
                     val faceCorner = CornerRadius(faceH * 0.48f, faceH * 0.48f)
                     val glow = glowPulse.value
                     val currentMouth = IdleMouthStyle.entries[mouthStyleIndex]
 
-                    // 1) Small cute left upright ear (behind top-left corner)
-                    drawLeftUprightEar(
+                    // 1) Over-ear headphone headband arch drawn behind the top rim
+                    drawHeadphoneBand(
                         cx = cx,
                         cy = cy,
                         faceW = faceW,
@@ -615,8 +615,8 @@ fun FloatingGlassBall(
                         style = Stroke(width = 1.4.dp.toPx()),
                     )
 
-                    // 6) Cute floppy folded-down right ear ("một tai cụp") hugging the upper-right rim
-                    drawRightFloppyEar(
+                    // 6) Cushioned left & right over-ear headphone cups hugging the sides
+                    drawHeadphoneCups(
                         cx = cx,
                         cy = cy,
                         faceW = faceW,
@@ -642,98 +642,91 @@ fun FloatingGlassBall(
     }
 }
 
-private fun DrawScope.drawLeftUprightEar(
+private fun DrawScope.drawHeadphoneBand(
     cx: Float,
     cy: Float,
     faceW: Float,
     faceH: Float,
 ) {
-    val baseX = cx - faceW * 0.28f
-    val baseY = cy - faceH * 0.40f
-    rotate(degrees = -22f, pivot = Offset(baseX, baseY)) {
-        val earW = faceW * 0.14f
-        val earH = faceH * 0.25f
-        val earPath = Path().apply {
-            moveTo(baseX - earW, baseY + earH * 0.35f)
-            quadraticTo(baseX - earW * 0.78f, baseY - earH * 0.85f, baseX, baseY - earH)
-            quadraticTo(baseX + earW * 0.78f, baseY - earH * 0.85f, baseX + earW, baseY + earH * 0.35f)
-            close()
-        }
-        drawPath(
-            path = earPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xD91E293B), Color(0xE6020617)),
-                startY = baseY - earH,
-                endY = baseY + earH * 0.35f,
-            ),
-        )
-        drawPath(
-            path = earPath,
-            color = Color.White.copy(alpha = 0.26f),
-            style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
-        )
-        // Subtle muted inner ear shadow
-        val innerEar = Path().apply {
-            moveTo(baseX - earW * 0.44f, baseY + earH * 0.16f)
-            quadraticTo(baseX - earW * 0.34f, baseY - earH * 0.50f, baseX, baseY - earH * 0.56f)
-            quadraticTo(baseX + earW * 0.34f, baseY - earH * 0.50f, baseX + earW * 0.44f, baseY + earH * 0.16f)
-            close()
-        }
-        drawPath(
-            path = innerEar,
-            color = Color(0x80FB7185),
+    val spanX = faceW * 0.54f
+    val archStartY = cy + faceH * 0.02f
+    val archTopY = cy - faceH * 0.86f
+    val bandWidth = 4.4.dp.toPx()
+
+    val bandPath = Path().apply {
+        moveTo(cx - spanX, archStartY)
+        cubicTo(
+            cx - spanX, archTopY + faceH * 0.06f,
+            cx + spanX, archTopY + faceH * 0.06f,
+            cx + spanX, archStartY,
         )
     }
+    // Outer metallic dark headband body
+    drawPath(
+        path = bandPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0xFF475569), Color(0xFF1E293B), Color(0xFF0F172A)),
+            startY = archTopY,
+            endY = archStartY,
+        ),
+        style = Stroke(width = bandWidth, cap = StrokeCap.Round),
+    )
+    // Soft cushion highlight along the upper curve
+    val shinePath = Path().apply {
+        moveTo(cx - spanX * 0.62f, archTopY + faceH * 0.34f)
+        quadraticTo(cx, archTopY + faceH * 0.14f, cx + spanX * 0.62f, archTopY + faceH * 0.34f)
+    }
+    drawPath(
+        path = shinePath,
+        color = Color.White.copy(alpha = 0.28f),
+        style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round),
+    )
 }
 
-private fun DrawScope.drawRightFloppyEar(
+private fun DrawScope.drawHeadphoneCups(
     cx: Float,
     cy: Float,
     faceW: Float,
     faceH: Float,
 ) {
-    // Cute folded-down ("tai cụp") ear drooping over the upper-right rim of the rounded face
-    val floppyPath = Path().apply {
-        moveTo(cx + faceW * 0.18f, cy - faceH * 0.49f)
-        cubicTo(
-            cx + faceW * 0.34f, cy - faceH * 0.68f,
-            cx + faceW * 0.53f, cy - faceH * 0.50f,
-            cx + faceW * 0.53f, cy - faceH * 0.18f,
+    val cupW = faceW * 0.175f
+    val cupH = faceH * 0.48f
+    val cupY = cy - cupH * 0.48f
+    val cupCorner = CornerRadius(cupW * 0.56f, cupW * 0.56f)
+
+    for (dir in listOf(-1f, 1f)) {
+        val cupLeft = if (dir < 0f) cx - faceW * 0.5f - cupW * 0.78f else cx + faceW * 0.5f - cupW * 0.22f
+        val cupTopLeft = Offset(cupLeft, cupY)
+
+        // Outer matte-charcoal earcup shell
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0xFF334155), Color(0xFF1E293B), Color(0xFF020617)),
+                startY = cupY,
+                endY = cupY + cupH,
+            ),
+            topLeft = cupTopLeft,
+            size = Size(cupW, cupH),
+            cornerRadius = cupCorner,
         )
-        quadraticTo(
-            cx + faceW * 0.52f, cy - faceH * 0.06f,
-            cx + faceW * 0.42f, cy - faceH * 0.08f,
+        // Subtle crisp bevel rim around earcup
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.28f),
+            topLeft = cupTopLeft,
+            size = Size(cupW, cupH),
+            cornerRadius = cupCorner,
+            style = Stroke(width = 1.0.dp.toPx()),
         )
-        cubicTo(
-            cx + faceW * 0.33f, cy - faceH * 0.13f,
-            cx + faceW * 0.27f, cy - faceH * 0.31f,
-            cx + faceW * 0.18f, cy - faceH * 0.49f,
+        // Tiny glowing cyan LED accent strip matching the A1695 face color
+        val stripX = if (dir < 0f) cupLeft + cupW * 0.30f else cupLeft + cupW * 0.70f
+        drawLine(
+            color = Color(0xAA38BDF8),
+            start = Offset(stripX, cupY + cupH * 0.28f),
+            end = Offset(stripX, cupY + cupH * 0.72f),
+            strokeWidth = 1.4.dp.toPx(),
+            cap = StrokeCap.Round,
         )
-        close()
     }
-    drawPath(
-        path = floppyPath,
-        brush = Brush.linearGradient(
-            colors = listOf(Color(0xE0273449), Color(0xEE0B0F19), Color(0xF2020617)),
-            start = Offset(cx + faceW * 0.20f, cy - faceH * 0.54f),
-            end = Offset(cx + faceW * 0.52f, cy - faceH * 0.09f),
-        ),
-    )
-    drawPath(
-        path = floppyPath,
-        color = Color.White.copy(alpha = 0.26f),
-        style = Stroke(width = 1.1.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round),
-    )
-    // Soft fold highlight crease across the bent ear ridge
-    val foldCrease = Path().apply {
-        moveTo(cx + faceW * 0.24f, cy - faceH * 0.48f)
-        quadraticTo(cx + faceW * 0.37f, cy - faceH * 0.51f, cx + faceW * 0.44f, cy - faceH * 0.35f)
-    }
-    drawPath(
-        path = foldCrease,
-        color = Color.White.copy(alpha = 0.16f),
-        style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round),
-    )
 }
 
 private fun DrawScope.drawZoloFace(
