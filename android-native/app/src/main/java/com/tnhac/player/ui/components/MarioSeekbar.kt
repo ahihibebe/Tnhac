@@ -1,5 +1,6 @@
 package com.tnhac.player.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
@@ -95,23 +97,54 @@ fun MarioSeekbar(
     val slowBob by transition.animateFloat(
         initialValue = 0f,
         targetValue = (PI * 2.0).toFloat(),
-        animationSpec = infiniteRepeatable(tween(1150, easing = EaseInOutSine), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(1400, easing = EaseInOutSine), RepeatMode.Restart),
         label = "slowBob",
     )
+    // Exact 900ms web-preview pause jump progress (0f..1f)
+    val pauseJumpT by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+        label = "pauseJumpT",
+    )
+
+    // One-shot headbutt -> ? box bounce -> shard burst -> egg pop when reaching end of song
+    val smashProgress = remember { Animatable(0f) }
+    LaunchedEffect(isSmashed) {
+        if (isSmashed) {
+            smashProgress.snapTo(0f)
+            smashProgress.animateTo(1f, tween(durationMillis = 1050, easing = LinearEasing))
+        } else {
+            smashProgress.snapTo(0f)
+        }
+    }
+
+    val (pauseJumpDp, pauseScaleX, pauseScaleY, pauseShadowScale, pauseShadowAlpha) = samplePauseJump(pauseJumpT)
+    val (smashJumpDp, smashCharScaleY) = sampleHeadbuttJump(smashProgress.value)
 
     val runBobDp = when {
-        isSmashed -> abs(sin(runCycle * 1.3f)) * 4.5f
+        isSmashed -> smashJumpDp
         seekbarStyle == SeekbarStyle.CAT_YARN && isSeeking -> abs(sin(runCycle * 1.2f)) * 5.2f
-        isJumpingPause -> abs(sin(slowBob * 0.5f)) * 4.2f
+        isJumpingPause -> pauseJumpDp
         isRunning && seekbarStyle != SeekbarStyle.STAR_YARN && seekbarStyle != SeekbarStyle.PANDA && seekbarStyle != SeekbarStyle.SNAIL ->
             abs(sin(runCycle)) * 2.4f
         else -> 0f
     }
 
+    val charScaleX = when {
+        isJumpingPause -> pauseScaleX
+        else -> 1f
+    }
+    val charScaleY = when {
+        isSmashed -> smashCharScaleY
+        isJumpingPause -> pauseScaleY
+        else -> 1f
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(68.dp)
             .pointerInput(hasTrack, safeDur) {
                 if (!hasTrack) return@pointerInput
                 detectTapGestures { offset ->
@@ -204,35 +237,45 @@ fun MarioSeekbar(
                 }
             }
 
-            // 3. 100% Goal ornament (22x22 SVG viewBox anchored right above track end)
+            // 3. 100% Goal ornament (22x22 viewBox positioned like web preview -top-[34px] above track)
             val goalSize = 22.dp.toPx()
             val goalUnit = goalSize / 22f
-            val goalBobY = sin(slowBob) * 1.4.dp.toPx()
+            val goalBobY = sin(slowBob) * 1.5.dp.toPx()
+            val boxSmashBounceY = if (isSmashed) sampleQBoxBounceDp(smashProgress.value).dp.toPx() else 0f
             val goalTopLeft = Offset(
                 x = (w - goalSize - 2.dp.toPx()).coerceAtLeast(0f),
-                y = (trackTop - goalSize - 4.dp.toPx() + if (isSmashed) -4.dp.toPx() else goalBobY).coerceAtLeast(0f),
+                y = (trackTop - 34.dp.toPx() + if (isSmashed) -boxSmashBounceY else goalBobY).coerceAtLeast(2.dp.toPx()),
             )
             drawGoalOrnament22(
                 style = seekbarStyle,
                 topLeft = goalTopLeft,
                 u = goalUnit,
                 isSmashed = isSmashed,
-                burstProgress = if (isSmashed) (sin(runCycle * 0.5f) * 0.5f + 0.5f) else 0f,
+                smashProgress = smashProgress.value,
+                eggBobPhase = slowBob,
             )
 
             // 4. Runner character (26x26 SVG viewBox sitting directly atop progress head)
             val charSize = 26.dp.toPx()
             val charUnit = charSize / 24f
             val minCharCenter = 12.dp.toPx()
-            val maxCharCenter = (w - 14.dp.toPx()).coerceAtLeast(minCharCenter)
+            val maxCharCenter = (w - 13.dp.toPx()).coerceAtLeast(minCharCenter)
             val charCenterX = if (isSmashed) {
-                (w - 12.dp.toPx()).coerceAtLeast(minCharCenter)
+                (w - 13.dp.toPx()).coerceAtLeast(minCharCenter)
             } else {
                 (filledW).coerceIn(minCharCenter, maxCharCenter)
             }
 
-            // Soft shadow under runner when jumping/paused or cat-pouncing
-            if (isJumpingPause || (seekbarStyle == SeekbarStyle.CAT_YARN && isSeeking)) {
+            // Dynamic ground shadow matching web preview tnhac-shadow-jump
+            if (isJumpingPause) {
+                val sw = 16.dp.toPx() * pauseShadowScale
+                val sh = 3.8.dp.toPx()
+                drawOval(
+                    color = Color(0xFF0F172A).copy(alpha = pauseShadowAlpha),
+                    topLeft = Offset(charCenterX - sw / 2f, trackTop - 1.2.dp.toPx()),
+                    size = Size(sw, sh),
+                )
+            } else if (seekbarStyle == SeekbarStyle.CAT_YARN && isSeeking) {
                 val shadowScale = (1f - runBobDp / 9f).coerceIn(0.55f, 1f)
                 val sw = 16.dp.toPx() * shadowScale
                 val sh = 3.6.dp.toPx()
@@ -247,20 +290,106 @@ fun MarioSeekbar(
                 x = charCenterX - charSize / 2f,
                 y = trackTop - charSize + 2.dp.toPx() - runBobDp.dp.toPx(),
             )
-            drawRunnerCharacter(
-                style = seekbarStyle,
-                topLeft = charTopLeft,
-                unit = charUnit,
-                accent = palette.accent,
-                isRunning = isRunning,
-                isJumpingPause = isJumpingPause,
-                isSmashed = isSmashed,
-                isSeeking = isSeeking,
-                runPhase = runCycle,
-                spinDeg = spinDeg,
-                bobPhase = slowBob,
-            )
+            scale(
+                scaleX = charScaleX,
+                scaleY = charScaleY,
+                pivot = Offset(charCenterX, charTopLeft.y + charSize),
+            ) {
+                drawRunnerCharacter(
+                    style = seekbarStyle,
+                    topLeft = charTopLeft,
+                    unit = charUnit,
+                    accent = palette.accent,
+                    isRunning = isRunning,
+                    isJumpingPause = isJumpingPause,
+                    isSmashed = isSmashed,
+                    isSeeking = isSeeking,
+                    runPhase = if (isJumpingPause) pauseJumpT * (PI * 2.0).toFloat() else runCycle,
+                    spinDeg = spinDeg,
+                    bobPhase = slowBob,
+                )
+            }
         }
+    }
+}
+
+private data class JumpSample(
+    val offsetDp: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val shadowScale: Float,
+    val shadowAlpha: Float,
+)
+
+private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+private fun samplePauseJump(tRaw: Float): JumpSample {
+    val t = tRaw.coerceIn(0f, 1f)
+    // Mirrors web preview @keyframes tnhac-mario-jump & tnhac-shadow-jump (900ms loop)
+    val (yDp, sx, sy) = when {
+        t < 0.22f -> {
+            val k = t / 0.22f
+            val e = 1f - (1f - k) * (1f - k)
+            Triple(lerpFloat(0f, 13.5f, e), lerpFloat(1.06f, 0.95f, e), lerpFloat(0.90f, 1.06f, e))
+        }
+        t < 0.48f -> {
+            val k = (t - 0.22f) / 0.26f
+            Triple(lerpFloat(13.5f, 16.0f, k), lerpFloat(0.95f, 0.96f, k), lerpFloat(1.06f, 1.04f, k))
+        }
+        t < 0.72f -> {
+            val k = (t - 0.48f) / 0.24f
+            val e = k * k
+            Triple(lerpFloat(16.0f, 1.5f, e), lerpFloat(0.96f, 1.04f, e), lerpFloat(1.04f, 0.93f, e))
+        }
+        t < 0.86f -> {
+            val k = (t - 0.72f) / 0.14f
+            val e = sin(k * PI.toFloat() * 0.5f)
+            Triple(lerpFloat(1.5f, 6.2f, e), lerpFloat(1.04f, 0.98f, e), lerpFloat(0.93f, 1.02f, e))
+        }
+        else -> {
+            val k = (t - 0.86f) / 0.14f
+            val e = k * k
+            Triple(lerpFloat(6.2f, 0f, e), lerpFloat(0.98f, 1.06f, e), lerpFloat(1.02f, 0.90f, e))
+        }
+    }
+    val heightFrac = (yDp / 16.0f).coerceIn(0f, 1f)
+    val shadowScale = lerpFloat(1.0f, 0.45f, heightFrac)
+    val shadowAlpha = lerpFloat(0.34f, 0.12f, heightFrac)
+    return JumpSample(yDp, sx, sy, shadowScale, shadowAlpha)
+}
+
+private fun sampleHeadbuttJump(tRaw: Float): Pair<Float, Float> {
+    val t = tRaw.coerceIn(0f, 1f)
+    // Mirrors @keyframes tnhac-mario-headbutt
+    return when {
+        t < 0.24f -> {
+            val k = t / 0.24f
+            val e = 1f - (1f - k) * (1f - k)
+            lerpFloat(0f, 15.5f, e) to lerpFloat(0.88f, 1.08f, e)
+        }
+        t < 0.38f -> {
+            val k = (t - 0.24f) / 0.14f
+            lerpFloat(15.5f, 12.5f, k) to lerpFloat(1.08f, 1.0f, k)
+        }
+        t < 0.68f -> {
+            val k = (t - 0.38f) / 0.30f
+            val e = k * k
+            lerpFloat(12.5f, 0f, e) to lerpFloat(1.0f, 0.94f, e)
+        }
+        else -> {
+            val k = (t - 0.68f) / 0.32f
+            0f to lerpFloat(0.94f, 1.0f, k)
+        }
+    }
+}
+
+private fun sampleQBoxBounceDp(tRaw: Float): Float {
+    val t = tRaw.coerceIn(0f, 1f)
+    return when {
+        t < 0.20f -> 0f
+        t < 0.34f -> lerpFloat(0f, 8.5f, (t - 0.20f) / 0.14f)
+        t < 0.56f -> lerpFloat(8.5f, 2.0f, (t - 0.34f) / 0.22f)
+        else -> 2.0f
     }
 }
 
@@ -479,9 +608,14 @@ private fun DrawScope.drawGoalOrnament22(
     topLeft: Offset,
     u: Float,
     isSmashed: Boolean,
-    burstProgress: Float,
+    smashProgress: Float,
+    eggBobPhase: Float,
 ) {
     translate(left = topLeft.x, top = topLeft.y) {
+        if (isSmashed) {
+            drawQuestionBlockWithEgg(u = u, smashProgress = smashProgress, eggBobPhase = eggBobPhase)
+            return@translate
+        }
         when (style) {
             SeekbarStyle.PANDA -> {
                 // Bamboo stalk + fresh green leaves
@@ -578,7 +712,7 @@ private fun DrawScope.drawGoalOrnament22(
             SeekbarStyle.FIRE_MARIO -> {
                 // Classic Mario ? block
                 drawRoundRect(
-                    color = if (isSmashed) Color(0xFFFDE047) else Color(0xFFF59E0B),
+                    color = Color(0xFFF59E0B),
                     topLeft = Offset(1f * u, 1f * u),
                     size = Size(20f * u, 20f * u),
                     cornerRadius = CornerRadius(3f * u, 3f * u),
@@ -609,22 +743,129 @@ private fun DrawScope.drawGoalOrnament22(
                 }
                 drawPath(qPath, color = Color(0xFFFFFBEB), style = Stroke(width = 2.1f * u, cap = StrokeCap.Round))
                 drawCircle(color = Color(0xFFFFFBEB), radius = 1.25f * u, center = Offset(11.1f * u, 15.3f * u))
-
-                if (isSmashed) {
-                    val spread = 3.5f * u + burstProgress * 5.5f * u
-                    // 4 flying brick shards + popping coin
-                    drawRect(color = Color(0xFFF59E0B), topLeft = Offset(-spread, -spread), size = Size(4.2f * u, 4.2f * u))
-                    drawRect(color = Color(0xFFFBBF24), topLeft = Offset(18f * u + spread, -spread), size = Size(4.2f * u, 4.2f * u))
-                    drawRect(color = Color(0xFFD97706), topLeft = Offset(-spread * 0.8f, 16f * u + spread * 0.5f), size = Size(4.2f * u, 4.2f * u))
-                    drawRect(color = Color(0xFFF59E0B), topLeft = Offset(18f * u + spread * 0.8f, 16f * u + spread * 0.5f), size = Size(4.2f * u, 4.2f * u))
-
-                    val coinCy = -8f * u - burstProgress * 5f * u
-                    drawOval(color = Color(0xFFFACC15), topLeft = Offset(6.8f * u, coinCy - 5.2f * u), size = Size(8.4f * u, 10.4f * u))
-                    drawOval(color = Color(0xFFB45309), topLeft = Offset(6.8f * u, coinCy - 5.2f * u), size = Size(8.4f * u, 10.4f * u), style = Stroke(width = 1.1f * u))
-                    drawRoundRect(color = Color(0xFFFEF08A), topLeft = Offset(10.1f * u, coinCy - 3.0f * u), size = Size(1.8f * u, 6.0f * u), cornerRadius = CornerRadius(0.8f * u, 0.8f * u))
-                }
             }
         }
+    }
+}
+
+private fun DrawScope.drawQuestionBlockWithEgg(
+    u: Float,
+    smashProgress: Float,
+    eggBobPhase: Float,
+) {
+    val t = smashProgress.coerceIn(0f, 1f)
+    val boxAlpha = if (t < 0.28f) 1f else lerpFloat(1f, 0.72f, ((t - 0.28f) / 0.25f).coerceIn(0f, 1f))
+    val blockColor = if (t < 0.26f) Color(0xFFF59E0B) else Color(0xFFD97706)
+
+    // 1. Popping cute egg rising cleanly above the ? box (stays visible gently bobbing!)
+    if (t >= 0.20f) {
+        val eggT = ((t - 0.20f) / 0.45f).coerceIn(0f, 1f)
+        val rise = 1f - (1f - eggT) * (1f - eggT) * (1f - eggT)
+        val eggScale = when {
+            eggT < 0.55f -> lerpFloat(0.45f, 1.15f, eggT / 0.55f)
+            else -> lerpFloat(1.15f, 1.0f, (eggT - 0.55f) / 0.45f)
+        }
+        val bob = if (t > 0.65f) sin(eggBobPhase * 1.4f) * 1.4f * u else 0f
+        val eggCenter = Offset(11f * u, (8.0f - rise * 11.5f) * u + bob)
+
+        // Subtle golden glow behind the popped egg
+        drawCircle(
+            color = Color(0xFFFDE047).copy(alpha = 0.36f * eggT),
+            radius = 9.5f * u * eggScale,
+            center = eggCenter,
+        )
+
+        scale(scaleX = eggScale, scaleY = eggScale, pivot = eggCenter) {
+            val ex = eggCenter.x
+            val ey = eggCenter.y
+            val eggPath = Path().apply {
+                moveTo(ex, ey - 7.0f * u)
+                cubicTo(ex + 4.3f * u, ey - 6.8f * u, ex + 5.8f * u, ey - 1.5f * u, ex + 5.6f * u, ey + 2.0f * u)
+                cubicTo(ex + 5.4f * u, ey + 5.6f * u, ex + 3.0f * u, ey + 7.2f * u, ex, ey + 7.2f * u)
+                cubicTo(ex - 3.0f * u, ey + 7.2f * u, ex - 5.4f * u, ey + 5.6f * u, ex - 5.6f * u, ey + 2.0f * u)
+                cubicTo(ex - 5.8f * u, ey - 1.5f * u, ex - 4.3f * u, ey - 6.8f * u, ex, ey - 7.0f * u)
+                close()
+            }
+            drawPath(
+                path = eggPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFFFEF9), Color(0xFFFFF8E1), Color(0xFFFEF3C7)),
+                    startY = ey - 7f * u,
+                    endY = ey + 7.2f * u,
+                ),
+            )
+            // Classic cute pastel-green egg spots
+            drawCircle(color = Color(0xFF4ADE80), radius = 1.65f * u, center = Offset(ex - 2.0f * u, ey + 1.1f * u))
+            drawCircle(color = Color(0xFF22C55E), radius = 1.35f * u, center = Offset(ex + 2.1f * u, ey - 1.4f * u))
+            drawCircle(color = Color(0xFF86EFAC), radius = 1.05f * u, center = Offset(ex + 1.4f * u, ey + 3.6f * u))
+            // Soft white shell highlight
+            drawOval(
+                color = Color.White.copy(alpha = 0.85f),
+                topLeft = Offset(ex - 2.8f * u, ey - 4.6f * u),
+                size = Size(2.0f * u, 3.2f * u),
+            )
+            drawPath(
+                path = eggPath,
+                color = Color(0xFF92400E),
+                style = Stroke(width = 1.15f * u, join = StrokeJoin.Round),
+            )
+        }
+    }
+
+    // 2. Classic ? block (shows hit crack lines once headbutted)
+    drawRoundRect(
+        color = blockColor.copy(alpha = boxAlpha),
+        topLeft = Offset(1f * u, 1f * u),
+        size = Size(20f * u, 20f * u),
+        cornerRadius = CornerRadius(3f * u, 3f * u),
+    )
+    drawRect(color = Color(0xB3FDE68A).copy(alpha = 0.7f * boxAlpha), topLeft = Offset(3f * u, 3f * u), size = Size(16f * u, 2f * u))
+    drawRect(color = Color(0x8CB45309).copy(alpha = 0.55f * boxAlpha), topLeft = Offset(3f * u, 17.5f * u), size = Size(16f * u, 2f * u))
+    drawRoundRect(
+        color = Color(0xFF92400E).copy(alpha = boxAlpha),
+        topLeft = Offset(1f * u, 1f * u),
+        size = Size(20f * u, 20f * u),
+        cornerRadius = CornerRadius(3f * u, 3f * u),
+        style = Stroke(width = 1.6f * u),
+    )
+    drawCircle(color = Color(0xFF92400E).copy(alpha = boxAlpha), radius = 0.9f * u, center = Offset(4.2f * u, 4.2f * u))
+    drawCircle(color = Color(0xFF92400E).copy(alpha = boxAlpha), radius = 0.9f * u, center = Offset(17.8f * u, 4.2f * u))
+    drawCircle(color = Color(0xFF92400E).copy(alpha = boxAlpha), radius = 0.9f * u, center = Offset(4.2f * u, 17.8f * u))
+    drawCircle(color = Color(0xFF92400E).copy(alpha = boxAlpha), radius = 0.9f * u, center = Offset(17.8f * u, 17.8f * u))
+
+    if (t < 0.28f) {
+        val qPath = Path().apply {
+            moveTo(8.5f * u, 8.2f * u)
+            cubicTo(8.5f * u, 6.8f * u, 9.6f * u, 6f * u, 11.1f * u, 6f * u)
+            cubicTo(12.7f * u, 6f * u, 13.7f * u, 6.8f * u, 13.7f * u, 8.1f * u)
+            cubicTo(13.7f * u, 9.1f * u, 13.1f * u, 9.8f * u, 12.1f * u, 10.3f * u)
+            cubicTo(11.4f * u, 10.7f * u, 11.1f * u, 11.1f * u, 11.1f * u, 12f * u)
+            lineTo(11.1f * u, 12.5f * u)
+        }
+        drawPath(qPath, color = Color(0xFFFFFBEB), style = Stroke(width = 2.1f * u, cap = StrokeCap.Round))
+        drawCircle(color = Color(0xFFFFFBEB), radius = 1.25f * u, center = Offset(11.1f * u, 15.3f * u))
+    } else {
+        // Subtle cracked top opening & tiny ? ghost hint after being headbutted
+        val crack = Path().apply {
+            moveTo(5.5f * u, 1.5f * u)
+            lineTo(9.2f * u, 5.2f * u)
+            lineTo(12.0f * u, 3.0f * u)
+            lineTo(15.8f * u, 5.6f * u)
+        }
+        drawPath(crack, color = Color(0xFF78350F).copy(alpha = 0.85f), style = Stroke(width = 1.3f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(color = Color(0x66FFFBEB), radius = 1.15f * u, center = Offset(11.1f * u, 14.5f * u))
+    }
+
+    // 3. Flying brick shards bursting outward on impact
+    if (t in 0.22f..0.92f) {
+        val st = ((t - 0.22f) / 0.70f).coerceIn(0f, 1f)
+        val shardAlpha = (1f - st).coerceIn(0f, 1f)
+        val spreadX = st * 14f * u
+        val spreadY = st * st * 15f * u - st * 8f * u
+        drawRect(color = Color(0xFFF59E0B).copy(alpha = shardAlpha), topLeft = Offset(-spreadX, -2f * u + spreadY), size = Size(4.0f * u, 4.0f * u))
+        drawRect(color = Color(0xFFFBBF24).copy(alpha = shardAlpha), topLeft = Offset(18f * u + spreadX, -2f * u + spreadY), size = Size(4.0f * u, 4.0f * u))
+        drawRect(color = Color(0xFFD97706).copy(alpha = shardAlpha), topLeft = Offset(-spreadX * 0.9f, 14f * u + st * 12f * u), size = Size(3.6f * u, 3.6f * u))
+        drawRect(color = Color(0xFFF59E0B).copy(alpha = shardAlpha), topLeft = Offset(18f * u + spreadX * 0.9f, 14f * u + st * 12f * u), size = Size(3.6f * u, 3.6f * u))
     }
 }
 
