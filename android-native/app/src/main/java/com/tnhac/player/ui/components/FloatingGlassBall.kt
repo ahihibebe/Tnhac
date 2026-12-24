@@ -3,7 +3,6 @@ package com.tnhac.player.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,18 +16,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -44,23 +43,26 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.random.Random
 
 private enum class BubbleFaceState {
     IDLE,
-    GRIMACE,
+    HOLD_DIZZY,
+    MULTI_TAP_GRIMACE,
 }
 
 private enum class IdleMouthStyle {
@@ -71,62 +73,75 @@ private enum class IdleMouthStyle {
     SMIRK,
 }
 
-const val BUBBLE_MSG_TAP = "nhẹ tay thôi má"
-const val BUBBLE_MSG_HOLD_DRAG = "tui đá đis giờ"
+const val BUBBLE_MSG_HOLD = "đá dỡ mông bây giờ  (¬‿¬)"
+const val BUBBLE_MSG_MULTI_TAP = "Nhẹ tay thôi má (＞﹏＜)"
 
-private val PaleYellowTop = Color(0xFFFFFAD6)
-private val PaleYellowMid = Color(0xFFFFF1A8)
-private val PaleYellowBottom = Color(0xFFFDE07A)
-private val PaleYellowBorderTop = Color(0xFFFFFDF0)
-private val PaleYellowBorderMid = Color(0xFFD6AE5A)
-private val PaleYellowBorderBottom = Color(0xFF9E7B47)
+// Fixed light coffee / latte face palette (independent of UI theme)
+private val LatteTop = Color(0xFFD7B899)
+private val LatteMid = Color(0xFFC19A76)
+private val LatteBottom = Color(0xFFA67C58)
+private val LatteBorderTop = Color(0xFFFFF3E0)
+private val LatteBorderMid = Color(0xFF8D6E63)
+private val LatteBorderBottom = Color(0xFF5D4037)
 
-private val CoffeeLight = Color(0xFF8D6E63)
-private val CoffeeMid = Color(0xFF6D4C41)
-private val CoffeeDark = Color(0xFF4E342E)
-private val CoffeeAccentStrip = Color(0xCCFDE68A)
+// Matching warm oat-cream matte headphones with mocha trim & caramel accent
+private val CreamBandTop = Color(0xFFFFFDF9)
+private val CreamBandMid = Color(0xFFF3E5D8)
+private val CreamBandBottom = Color(0xFFD9C3AE)
+private val MochaTrim = Color(0xFF6D4C41)
+private val MochaPad = Color(0xFF5D4037)
+private val CaramelAccent = Color(0xFFD49A6A)
 
-private val FaceInk = Color(0xFF3E2723)
-private val FaceGlow = Color(0x2E6D4C41)
+// Crisp warm ivory expression ink on light coffee brown
+private val FaceCreamCore = Color(0xFFFFF8EC)
+private val FaceWarmGlow = Color(0x664E342E)
 
 /**
- * Lightweight pale-yellow floating 3D face bubble wearing coffee-brown headphones,
+ * Lightweight light-coffee floating 3D face bubble wearing matching cream-mocha headphones,
  * rendered purely with Jetpack Compose + Canvas (fixed colors, independent of app theme).
  * - Horizontal rounded face with no drop shadow beneath, no pink cheeks, no animal ears.
- * - Idle: espresso-brown rounded-pill eyes, occasional single-eye wink, cycling mouths.
- * - Tap: does NOT skip tracks; morphs smoothly into a dialog box showing "nhẹ tay thôi má",
- *   then shrinks back into the face.
- * - Hold & drag: moves freely across the screen while showing "tui đá đis giờ" in the
- *   expanded dialog box, then shrinks back after release.
+ * - Idle: cream rounded-pill eyes, occasional single-eye wink, smoothly cycling mouths.
+ * - Hold or drag: supports holding & dragging smoothly while spinning with a dizzy spiral face.
+ * - Release after drag: bounces upward & ricochets elastically around screen walls with jelly squish.
+ * - Tap: bounces elastically and skips track; rapid multi-tap shows "> <" grimace + sweat drop.
  */
 @Composable
 fun FloatingGlassBall(
-    onNextTrack: () -> Unit = {},
+    onNextTrack: () -> Unit,
     onReactionMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    // Kept as optional parameters for caller compatibility; bubble handles reactions inline.
-    @Suppress("UNUSED_EXPRESSION")
-    onNextTrack
-    @Suppress("UNUSED_EXPRESSION")
-    onReactionMessage
-
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val ballSizeDp = 58.dp
-    val dialogWidthDp = 152.dp
-    val dialogHeightDp = 42.dp
 
     val idleTransition = rememberInfiniteTransition(label = "glassBallIdle")
     val idleBobDp by idleTransition.animateFloat(
-        initialValue = -2.4f,
-        targetValue = 2.4f,
+        initialValue = -2.6f,
+        targetValue = 2.6f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 2200, easing = EaseInOutSine),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "idleBob",
     )
+
+    val squishX = remember { Animatable(1f) }
+    val squishY = remember { Animatable(1f) }
+    val spinDeg = remember { Animatable(0f) }
+    val glowPulse = remember { Animatable(0f) }
+    val leftBlink = remember { Animatable(0f) }  // 0f = open, 1f = closed
+    val rightBlink = remember { Animatable(0f) } // 0f = open, 1f = closed
+
+    var isPressing by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var isHoldDizzy by remember { mutableStateOf(false) }
+    var isDizzyRecover by remember { mutableStateOf(false) }
+    var isMultiTapGrimace by remember { mutableStateOf(false) }
+    var dizzyRecoverTicket by remember { mutableIntStateOf(0) }
+    var grimaceTicket by remember { mutableIntStateOf(0) }
+    var mouthStyleIndex by remember { mutableIntStateOf(0) }
+    var dizzyPhase by remember { mutableFloatStateOf(0f) }
 
     val mouthPulse by idleTransition.animateFloat(
         initialValue = 0f,
@@ -138,36 +153,11 @@ fun FloatingGlassBall(
         label = "mouthPulse",
     )
 
-    val squishX = remember { Animatable(1f) }
-    val squishY = remember { Animatable(1f) }
-    val leftBlink = remember { Animatable(0f) }  // 0f = open, 1f = closed
-    val rightBlink = remember { Animatable(0f) } // 0f = open, 1f = closed
-
-    var isPressing by remember { mutableStateOf(false) }
-    var isDragging by remember { mutableStateOf(false) }
-    var isHolding by remember { mutableStateOf(false) }
-    var dialogText by remember { mutableStateOf<String?>(null) }
-    var dialogDismissTicket by remember { mutableIntStateOf(0) }
-    var dialogDismissDelayMs by remember { mutableStateOf(1900L) }
-    var mouthStyleIndex by remember { mutableIntStateOf(0) }
-
-    val isDialogOpen = dialogText != null
-
-    // Auto-shrink dialog back to the cute face after tap or after releasing hold/drag.
-    LaunchedEffect(dialogDismissTicket) {
-        if (dialogDismissTicket == 0) return@LaunchedEffect
-        val waitMs = dialogDismissDelayMs
-        delay(waitMs)
-        if (!isHolding && !isDragging && !isPressing) {
-            dialogText = null
-        }
-    }
-
-    // Gentle animated idle mouth cycling
+    // Smooth idle mouth cycling
     LaunchedEffect(Unit) {
         while (true) {
             delay(Random.nextLong(2200L, 3800L))
-            if (!isPressing && !isDragging && !isHolding && !isDialogOpen) {
+            if (!isPressing && !isDragging && !isHoldDizzy && !isDizzyRecover && !isMultiTapGrimace) {
                 mouthStyleIndex = (mouthStyleIndex + 1) % IdleMouthStyle.entries.size
             }
         }
@@ -177,7 +167,7 @@ fun FloatingGlassBall(
     LaunchedEffect(Unit) {
         while (true) {
             delay(Random.nextLong(1900L, 3900L))
-            if (!isPressing && !isDragging && !isHolding && !isDialogOpen) {
+            if (!isPressing && !isDragging && !isHoldDizzy && !isDizzyRecover && !isMultiTapGrimace) {
                 val roll = Random.nextFloat()
                 when {
                     roll < 0.36f -> {
@@ -203,7 +193,7 @@ fun FloatingGlassBall(
                         rightBlink.animateTo(1f, tween(68))
                         launch { leftBlink.animateTo(0f, tween(92)) }
                         rightBlink.animateTo(0f, tween(92))
-                        if (Random.nextFloat() < 0.30f && !isPressing && !isHolding && !isDialogOpen) {
+                        if (Random.nextFloat() < 0.30f && !isPressing && !isHoldDizzy) {
                             delay(100L)
                             launch { leftBlink.animateTo(1f, tween(64)) }
                             rightBlink.animateTo(1f, tween(64))
@@ -216,44 +206,107 @@ fun FloatingGlassBall(
         }
     }
 
-    val morphProgress by animateFloatAsState(
-        targetValue = if (isDialogOpen) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 360f),
-        label = "bubbleMorphProgress",
-    )
+    // Brief dizzy recovery after releasing hold or drag
+    LaunchedEffect(dizzyRecoverTicket) {
+        if (dizzyRecoverTicket == 0) return@LaunchedEffect
+        isDizzyRecover = true
+        delay(950L)
+        isDizzyRecover = false
+    }
 
-    val animatedWidthDp by animateDpAsState(
-        targetValue = if (isDialogOpen) dialogWidthDp else ballSizeDp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
-        label = "bubbleDialogWidth",
-    )
+    // Multi-tap grimace hold timer
+    LaunchedEffect(grimaceTicket) {
+        if (grimaceTicket == 0) return@LaunchedEffect
+        isMultiTapGrimace = true
+        delay(1050L)
+        isMultiTapGrimace = false
+    }
 
-    val animatedHeightDp by animateDpAsState(
-        targetValue = if (isDialogOpen) dialogHeightDp else ballSizeDp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
-        label = "bubbleDialogHeight",
-    )
+    // Spin & animate dizzy spiral eyes while holding or dragging; unwind upright on release
+    LaunchedEffect(isHoldDizzy, isDragging, isDizzyRecover) {
+        if (isHoldDizzy) {
+            var lastNanos = 0L
+            while (isHoldDizzy) {
+                val now = withFrameNanos { it }
+                if (lastNanos == 0L) {
+                    lastNanos = now
+                    continue
+                }
+                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                lastNanos = now
+                spinDeg.snapTo(spinDeg.value + 520f * dt)
+                dizzyPhase = (dizzyPhase + 7.2f * dt) % (2f * PI.toFloat())
+            }
+        } else if (isDragging) {
+            var lastNanos = 0L
+            while (isDragging) {
+                val now = withFrameNanos { it }
+                if (lastNanos == 0L) {
+                    lastNanos = now
+                    continue
+                }
+                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                lastNanos = now
+                dizzyPhase = (dizzyPhase + 6.4f * dt) % (2f * PI.toFloat())
+            }
+        } else {
+            val rem = spinDeg.value % 360f
+            val target = when {
+                rem > 180f -> spinDeg.value + (360f - rem)
+                rem < -180f -> spinDeg.value - (360f + rem)
+                else -> spinDeg.value - rem
+            }
+            launch {
+                spinDeg.animateTo(target, spring(dampingRatio = 0.56f, stiffness = 260f))
+                spinDeg.snapTo(0f)
+            }
+            if (isDizzyRecover) {
+                var lastNanos = 0L
+                while (isDizzyRecover) {
+                    val now = withFrameNanos { it }
+                    if (lastNanos == 0L) {
+                        lastNanos = now
+                        continue
+                    }
+                    val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                    lastNanos = now
+                    dizzyPhase = (dizzyPhase + 5.6f * dt) % (2f * PI.toFloat())
+                }
+            }
+        }
+    }
+
+    val faceState = when {
+        isHoldDizzy || isDragging || isDizzyRecover -> BubbleFaceState.HOLD_DIZZY
+        isMultiTapGrimace -> BubbleFaceState.MULTI_TAP_GRIMACE
+        else -> BubbleFaceState.IDLE
+    }
 
     val holdScale by animateFloatAsState(
         targetValue = when {
-            isDialogOpen -> 1f
-            isPressing || isDragging -> 1.08f
+            isHoldDizzy -> 1.22f
+            isDragging -> 1.12f
+            isPressing -> 1.10f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.48f, stiffness = 440f),
         label = "bubbleHoldScale",
     )
 
-    fun triggerJellyPop(intensity: Float = 0.85f) {
-        val sx = 1f + 0.14f * intensity
-        val sy = 1f - 0.12f * intensity
+    fun triggerJellyPop(horizontalImpact: Boolean = false, intensity: Float = 1f) {
+        val sx = if (horizontalImpact) 1f - 0.22f * intensity else 1f + 0.24f * intensity
+        val sy = if (horizontalImpact) 1f + 0.22f * intensity else 1f - 0.20f * intensity
         scope.launch {
-            squishX.snapTo(sx.coerceIn(0.84f, 1.22f))
-            squishX.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 420f))
+            squishX.snapTo(sx.coerceIn(0.70f, 1.36f))
+            squishX.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 420f))
         }
         scope.launch {
-            squishY.snapTo(sy.coerceIn(0.84f, 1.22f))
-            squishY.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 420f))
+            squishY.snapTo(sy.coerceIn(0.70f, 1.36f))
+            squishY.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 420f))
+        }
+        scope.launch {
+            glowPulse.snapTo(1f)
+            glowPulse.animateTo(0f, tween(durationMillis = 520))
         }
     }
 
@@ -262,16 +315,20 @@ fun FloatingGlassBall(
         val padSidePx = with(density) { 8.dp.toPx() }
         val padTopPx = with(density) { 74.dp.toPx() }
         val padBottomPx = with(density) { 142.dp.toPx() }
-        val containerW = constraints.maxWidth.toFloat()
 
         val minX = padSidePx
-        val maxX = (containerW - ballPx - padSidePx).coerceAtLeast(minX)
+        val maxX = (constraints.maxWidth.toFloat() - ballPx - padSidePx).coerceAtLeast(minX)
         val minY = padTopPx.coerceAtMost((constraints.maxHeight.toFloat() - ballPx).coerceAtLeast(0f))
         val maxY = (constraints.maxHeight.toFloat() - ballPx - padBottomPx).coerceAtLeast(minY)
 
         var initialized by remember { mutableStateOf(false) }
         var posX by remember { mutableFloatStateOf(0f) }
         var posY by remember { mutableFloatStateOf(0f) }
+        var velX by remember { mutableFloatStateOf(0f) }
+        var velY by remember { mutableFloatStateOf(0f) }
+        var bounceTicket by remember { mutableIntStateOf(0) }
+        var lastTapMs by remember { mutableLongStateOf(0L) }
+        var rapidTapCount by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(maxX, maxY) {
             if (!initialized && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
@@ -284,68 +341,118 @@ fun FloatingGlassBall(
             }
         }
 
+        // Elastic wall-ricochet bounce loop (runs whenever bubble has launch/flick velocity)
+        LaunchedEffect(bounceTicket) {
+            if (bounceTicket == 0) return@LaunchedEffect
+            var lastNanos = 0L
+            while (!isDragging && !isPressing) {
+                val now = withFrameNanos { it }
+                if (lastNanos == 0L) {
+                    lastNanos = now
+                    continue
+                }
+                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                lastNanos = now
+
+                posX += velX * dt
+                posY += velY * dt
+
+                var hitX = false
+                var hitY = false
+                if (posX < minX) {
+                    posX = minX
+                    velX = abs(velX) * 0.84f
+                    hitX = true
+                } else if (posX > maxX) {
+                    posX = maxX
+                    velX = -abs(velX) * 0.84f
+                    hitX = true
+                }
+                if (posY < minY) {
+                    posY = minY
+                    velY = abs(velY) * 0.84f
+                    hitY = true
+                } else if (posY > maxY) {
+                    posY = maxY
+                    velY = -abs(velY) * 0.84f
+                    hitY = true
+                }
+
+                if (hitX || hitY) {
+                    val impactSpeed = hypot(velX, velY)
+                    val strength = (impactSpeed / 1200f).coerceIn(0.32f, 1.0f)
+                    triggerJellyPop(horizontalImpact = hitX && !hitY, intensity = strength)
+                }
+
+                val drag = 0.976.pow(dt * 60.0).toFloat()
+                velX *= drag
+                velY *= drag
+
+                if (hypot(velX, velY) < 28f) {
+                    velX = 0f
+                    velY = 0f
+                    break
+                }
+            }
+        }
+
         if (initialized) {
-            val bobPx = if (!isDragging && !isPressing && !isHolding && !isDialogOpen) {
+            val bobPx = if (!isDragging && !isPressing && !isHoldDizzy && hypot(velX, velY) < 30f) {
                 with(density) { idleBobDp.dp.toPx() }
             } else {
                 0f
             }
-
-            val curWidthPx = with(density) { animatedWidthDp.toPx() }
-            val curHeightPx = with(density) { animatedHeightDp.toPx() }
-
-            // Anchor expansion to the ball's center, then clamp horizontally inside the screen
-            // so the expanded dialog box never clips off the left or right edge.
-            val ballCenterX = posX + ballPx * 0.5f
-            val ballCenterY = posY + ballPx * 0.5f
-            val drawMaxX = (containerW - curWidthPx - padSidePx).coerceAtLeast(padSidePx)
-            val drawX = (ballCenterX - curWidthPx * 0.5f).coerceIn(padSidePx, drawMaxX)
-            val drawY = ballCenterY - curHeightPx * 0.5f + bobPx
-
-            val faceState = if (isHolding || isDragging) BubbleFaceState.GRIMACE else BubbleFaceState.IDLE
-            val faceAlpha = (1f - morphProgress * 2.0f).coerceIn(0f, 1f)
-            val textAlpha = ((morphProgress - 0.30f) / 0.55f).coerceIn(0f, 1f)
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            drawX.roundToInt(),
-                            drawY.roundToInt(),
+                            posX.roundToInt(),
+                            (posY + bobPx).roundToInt(),
                         )
                     }
-                    .size(width = animatedWidthDp, height = animatedHeightDp)
+                    .size(ballSizeDp)
                     .graphicsLayer {
-                        val sX = 1f + (squishX.value - 1f) * (1f - morphProgress * 0.65f)
-                        val sY = 1f + (squishY.value - 1f) * (1f - morphProgress * 0.65f)
-                        scaleX = sX * holdScale
-                        scaleY = sY * holdScale
+                        scaleX = squishX.value * holdScale
+                        scaleY = squishY.value * holdScale
+                        rotationZ = spinDeg.value
                     }
                     .pointerInput(minX, maxX, minY, maxY) {
                         val touchSlop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            val downTime = down.uptimeMillis
                             var moved = 0f
+                            val vt = VelocityTracker()
+                            vt.addPosition(downTime, down.position)
                             isPressing = true
                             isDragging = false
-                            isHolding = false
+                            velX = 0f
+                            velY = 0f
 
+                            var sentHoldMessage = false
                             var triggeredHold = false
                             val holdJob: Job = scope.launch {
-                                delay(220L)
+                                delay(250L)
                                 if (isPressing && !isDragging) {
                                     triggeredHold = true
-                                    isHolding = true
-                                    dialogText = BUBBLE_MSG_HOLD_DRAG
+                                    isHoldDizzy = true
+                                    isDizzyRecover = false
+                                    if (!sentHoldMessage) {
+                                        sentHoldMessage = true
+                                        onReactionMessage(BUBBLE_MSG_HOLD)
+                                    }
                                 }
                             }
 
+                            var upTime = downTime
                             var dragged = false
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) {
+                                    upTime = change.uptimeMillis
                                     break
                                 }
                                 val delta = change.positionChange()
@@ -353,149 +460,206 @@ fun FloatingGlassBall(
                                 if (moved > touchSlop) {
                                     dragged = true
                                     isDragging = true
-                                    isHolding = true
                                     holdJob.cancel()
-                                    dialogText = BUBBLE_MSG_HOLD_DRAG
+                                    if (isHoldDizzy) {
+                                        isHoldDizzy = false
+                                    }
+                                    if (!sentHoldMessage) {
+                                        sentHoldMessage = true
+                                        onReactionMessage(BUBBLE_MSG_HOLD)
+                                    }
+                                    val spinStep = (delta.x - delta.y) * 1.15f
+                                    scope.launch {
+                                        spinDeg.snapTo(spinDeg.value + spinStep)
+                                    }
                                     posX = (posX + delta.x).coerceIn(minX, maxX)
                                     posY = (posY + delta.y).coerceIn(minY, maxY)
+                                    vt.addPosition(change.uptimeMillis, Offset(posX, posY))
                                     change.consume()
                                 }
                             }
-
                             holdJob.cancel()
+                            val heldMs = upTime - downTime
                             isPressing = false
                             isDragging = false
-                            isHolding = false
 
-                            if (dragged || triggeredHold) {
-                                // Released after hold or drag-move: keep "tui đá đis giờ" visible briefly, then shrink back.
-                                dialogText = BUBBLE_MSG_HOLD_DRAG
-                                dialogDismissDelayMs = 680L
-                                dialogDismissTicket += 1
-                                triggerJellyPop(intensity = 0.6f)
+                            if (triggeredHold && !dragged) {
+                                // Released from dizzy hold: pop upward playfully with jelly bounce!
+                                isHoldDizzy = false
+                                dizzyRecoverTicket += 1
+                                velX = if (posX > (minX + maxX) * 0.5f) -260f else 260f
+                                velY = -680f
+                                triggerJellyPop(horizontalImpact = false, intensity = 1.1f)
+                                bounceTicket++
+                            } else if (!dragged) {
+                                isHoldDizzy = false
+                                if (upTime - lastTapMs <= 850L) {
+                                    rapidTapCount += 1
+                                } else {
+                                    rapidTapCount = 1
+                                }
+                                lastTapMs = upTime
+
+                                if (rapidTapCount >= 2) {
+                                    grimaceTicket += 1
+                                    onReactionMessage(BUBBLE_MSG_MULTI_TAP)
+                                    if (rapidTapCount >= 4) rapidTapCount = 0
+                                } else {
+                                    mouthStyleIndex = (mouthStyleIndex + 1) % IdleMouthStyle.entries.size
+                                }
+
+                                val angle = Random.nextFloat() * (2f * PI.toFloat())
+                                val speed = 1150f + Random.nextFloat() * 460f
+                                val dirX = if (posX > (minX + maxX) * 0.5f) {
+                                    -abs(cos(angle)).coerceAtLeast(0.55f)
+                                } else {
+                                    abs(cos(angle)).coerceAtLeast(0.55f)
+                                }
+                                val dirY = if (sin(angle) >= 0f) {
+                                    abs(sin(angle)).coerceAtLeast(0.42f)
+                                } else {
+                                    -abs(sin(angle)).coerceAtLeast(0.42f)
+                                }
+                                val norm = hypot(dirX, dirY).coerceAtLeast(0.01f)
+                                velX = (dirX / norm) * speed
+                                velY = (dirY / norm) * speed
+                                triggerJellyPop(
+                                    horizontalImpact = false,
+                                    intensity = if (rapidTapCount >= 2) 1.2f else 1.0f,
+                                )
+                                bounceTicket++
+                                if (heldMs < 480L) {
+                                    onNextTrack()
+                                }
                             } else {
-                                // Quick tap: morph bubble into dialog box showing "nhẹ tay thôi má" (NO track skipping!)
-                                mouthStyleIndex = (mouthStyleIndex + 1) % IdleMouthStyle.entries.size
-                                dialogText = BUBBLE_MSG_TAP
-                                dialogDismissDelayMs = 1900L
-                                dialogDismissTicket += 1
-                                triggerJellyPop(intensity = 0.9f)
+                                // Released after drag: preserve flick momentum OR always give a playful upward bounce!
+                                isHoldDizzy = false
+                                dizzyRecoverTicket += 1
+                                val v = vt.calculateVelocity()
+                                val speed = hypot(v.x, v.y)
+                                if (speed > 180f) {
+                                    velX = v.x.coerceIn(-2200f, 2200f)
+                                    velY = v.y.coerceIn(-2200f, 2200f)
+                                    triggerJellyPop(
+                                        horizontalImpact = abs(velX) > abs(velY),
+                                        intensity = (speed / 1400f).coerceIn(0.55f, 1.05f),
+                                    )
+                                } else {
+                                    // Gentle drop after drag -> lively upward bounce ("kéo thả thì nảy lên")
+                                    val drift = if (abs(v.x) > 40f) {
+                                        v.x.coerceIn(-480f, 480f)
+                                    } else if (posX > (minX + maxX) * 0.5f) {
+                                        -240f
+                                    } else {
+                                        240f
+                                    }
+                                    velX = drift
+                                    velY = -780f
+                                    triggerJellyPop(horizontalImpact = false, intensity = 0.95f)
+                                }
+                                bounceTicket++
                             }
                         }
                     },
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
-                    val cy = size.height / 2f
+                    val cy = size.height * 0.56f
+                    val faceW = size.minDimension * 0.70f
+                    val faceH = size.minDimension * 0.58f
+                    val faceTopLeft = Offset(cx - faceW * 0.5f, cy - faceH * 0.5f)
+                    val faceCorner = CornerRadius(faceH * 0.48f, faceH * 0.48f)
+                    val glow = glowPulse.value
+                    val currentMouth = IdleMouthStyle.entries[mouthStyleIndex]
 
-                    // Base horizontal rounded face size interpolated into the full dialog box size
-                    val closedFaceW = ballPx * 0.70f
-                    val closedFaceH = ballPx * 0.58f
-                    val drawFaceW = closedFaceW + (size.width - 2.dp.toPx() - closedFaceW) * morphProgress
-                    val drawFaceH = closedFaceH + (size.height - 2.dp.toPx() - closedFaceH) * morphProgress
-                    val bodyCy = cy + (ballPx * 0.06f) * (1f - morphProgress)
-                    val faceTopLeft = Offset(cx - drawFaceW * 0.5f, bodyCy - drawFaceH * 0.5f)
-                    val cornerFrac = 0.48f - 0.14f * morphProgress
-                    val faceCorner = CornerRadius(drawFaceH * cornerFrac, drawFaceH * cornerFrac)
+                    // 1) Matching cream-mocha over-ear headphone headband arch
+                    drawHeadphoneBand(
+                        cx = cx,
+                        cy = cy,
+                        faceW = faceW,
+                        faceH = faceH,
+                    )
 
-                    // 1) Coffee-brown over-ear headphone headband arch (fades smoothly while morphing into dialog)
-                    if (faceAlpha > 0.02f) {
-                        drawHeadphoneBand(
-                            cx = cx,
-                            cy = bodyCy,
-                            faceW = drawFaceW,
-                            faceH = drawFaceH,
-                            alpha = faceAlpha,
+                    // 2) Subtle warm shockwave ring on multi-tap or dizzy hold
+                    if (glow > 0.05f && faceState != BubbleFaceState.IDLE) {
+                        val grow = (1f - glow) * 14.dp.toPx()
+                        drawRoundRect(
+                            color = Color(0xFFFFF3E0).copy(alpha = glow * 0.48f),
+                            topLeft = Offset(faceTopLeft.x - grow * 0.5f, faceTopLeft.y - grow * 0.5f),
+                            size = Size(faceW + grow, faceH + grow),
+                            cornerRadius = CornerRadius(faceCorner.x + grow * 0.3f, faceCorner.y + grow * 0.3f),
+                            style = Stroke(width = 1.6.dp.toPx() * glow + 0.5f),
                         )
                     }
 
-                    // 2) Soft pale-yellow horizontal rounded body (no drop shadow beneath, fixed color)
+                    // 3) Soft light coffee-brown horizontal rounded face body (no drop shadow beneath)
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                PaleYellowTop,
-                                PaleYellowMid,
-                                PaleYellowBottom,
+                                LatteTop,
+                                LatteMid,
+                                LatteBottom,
                             ),
                             startY = faceTopLeft.y,
-                            endY = faceTopLeft.y + drawFaceH,
+                            endY = faceTopLeft.y + faceH,
                         ),
                         topLeft = faceTopLeft,
-                        size = Size(drawFaceW, drawFaceH),
+                        size = Size(faceW, faceH),
                         cornerRadius = faceCorner,
                     )
 
-                    // 3) Delicate cream satin top highlight
+                    // 4) Soft creamy satin top highlight
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.48f),
+                                Color(0xFFFFF8EE).copy(alpha = 0.28f),
                                 Color.Transparent,
                             ),
                             startY = faceTopLeft.y + 1.dp.toPx(),
-                            endY = faceTopLeft.y + drawFaceH * 0.48f,
+                            endY = faceTopLeft.y + faceH * 0.46f,
                         ),
-                        topLeft = Offset(faceTopLeft.x + drawFaceW * 0.08f, faceTopLeft.y + 2.dp.toPx()),
-                        size = Size(drawFaceW * 0.84f, drawFaceH * 0.40f),
-                        cornerRadius = CornerRadius(drawFaceH * 0.32f, drawFaceH * 0.32f),
+                        topLeft = Offset(faceTopLeft.x + faceW * 0.10f, faceTopLeft.y + 2.dp.toPx()),
+                        size = Size(faceW * 0.80f, faceH * 0.40f),
+                        cornerRadius = CornerRadius(faceH * 0.36f, faceH * 0.36f),
                     )
 
-                    // 4) Edge bevel (transitions softly to a crisp coffee-brown frame when expanded as a dialog box)
+                    // 5) Crisp mocha-latte edge bevel
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                lerpColor(PaleYellowBorderTop, CoffeeLight, morphProgress * 0.72f),
-                                lerpColor(PaleYellowBorderMid, CoffeeMid, morphProgress * 0.85f),
-                                lerpColor(PaleYellowBorderBottom, CoffeeDark, morphProgress * 0.88f),
+                                LatteBorderTop.copy(alpha = 0.46f),
+                                LatteBorderMid.copy(alpha = 0.52f),
+                                LatteBorderBottom.copy(alpha = 0.55f),
                             ),
                             start = faceTopLeft,
-                            end = Offset(faceTopLeft.x + drawFaceW, faceTopLeft.y + drawFaceH),
+                            end = Offset(faceTopLeft.x + faceW, faceTopLeft.y + faceH),
                         ),
                         topLeft = faceTopLeft,
-                        size = Size(drawFaceW, drawFaceH),
+                        size = Size(faceW, faceH),
                         cornerRadius = faceCorner,
-                        style = Stroke(width = (1.4f + 0.45f * morphProgress).dp.toPx()),
+                        style = Stroke(width = 1.4.dp.toPx()),
                     )
 
-                    // 5) Coffee-brown cushioned earcups + cute espresso face expressions
-                    if (faceAlpha > 0.02f) {
-                        drawHeadphoneCups(
-                            cx = cx,
-                            cy = bodyCy,
-                            faceW = drawFaceW,
-                            faceH = drawFaceH,
-                            alpha = faceAlpha,
-                        )
+                    // 6) Matching warm cream & mocha cushioned over-ear headphone cups
+                    drawHeadphoneCups(
+                        cx = cx,
+                        cy = cy,
+                        faceW = faceW,
+                        faceH = faceH,
+                    )
 
-                        drawZoloFace(
-                            cx = cx,
-                            cy = bodyCy + drawFaceH * 0.01f,
-                            faceW = drawFaceW,
-                            faceH = drawFaceH,
-                            faceState = faceState,
-                            leftBlink = leftBlink.value,
-                            rightBlink = rightBlink.value,
-                            mouthStyle = IdleMouthStyle.entries[mouthStyleIndex],
-                            mouthPulse = mouthPulse,
-                            alpha = faceAlpha,
-                        )
-                    }
-                }
-
-                // Dialog message text faded in cleanly once bubble expands
-                val currentText = dialogText
-                if (currentText != null && textAlpha > 0.02f) {
-                    Text(
-                        text = currentText,
-                        color = FaceInk,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp)
-                            .graphicsLayer { alpha = textAlpha },
+                    // 7) Glowing warm-cream Anker Zolo A1695 facial expressions
+                    drawZoloFace(
+                        cx = cx,
+                        cy = cy + faceH * 0.01f,
+                        faceW = faceW,
+                        faceH = faceH,
+                        faceState = faceState,
+                        leftBlink = leftBlink.value,
+                        rightBlink = rightBlink.value,
+                        mouthStyle = currentMouth,
+                        mouthPulse = mouthPulse,
+                        dizzyPhase = dizzyPhase,
                     )
                 }
             }
@@ -503,22 +667,11 @@ fun FloatingGlassBall(
     }
 }
 
-private fun lerpColor(start: Color, stop: Color, fraction: Float): Color {
-    val t = fraction.coerceIn(0f, 1f)
-    return Color(
-        red = start.red + (stop.red - start.red) * t,
-        green = start.green + (stop.green - start.green) * t,
-        blue = start.blue + (stop.blue - start.blue) * t,
-        alpha = start.alpha + (stop.alpha - start.alpha) * t,
-    )
-}
-
 private fun DrawScope.drawHeadphoneBand(
     cx: Float,
     cy: Float,
     faceW: Float,
     faceH: Float,
-    alpha: Float,
 ) {
     val spanX = faceW * 0.54f
     val archStartY = cy + faceH * 0.02f
@@ -533,28 +686,30 @@ private fun DrawScope.drawHeadphoneBand(
             cx + spanX, archStartY,
         )
     }
-    // Outer coffee-brown headband arch
+    // Outer soft mocha contour so the cream headband reads crisply on bright backgrounds
+    drawPath(
+        path = bandPath,
+        color = MochaTrim.copy(alpha = 0.65f),
+        style = Stroke(width = bandWidth + 1.5.dp.toPx(), cap = StrokeCap.Round),
+    )
+    // Cream oat-milk headband body
     drawPath(
         path = bandPath,
         brush = Brush.verticalGradient(
-            colors = listOf(
-                CoffeeLight.copy(alpha = alpha),
-                CoffeeMid.copy(alpha = alpha),
-                CoffeeDark.copy(alpha = alpha),
-            ),
+            colors = listOf(CreamBandTop, CreamBandMid, CreamBandBottom),
             startY = archTopY,
             endY = archStartY,
         ),
         style = Stroke(width = bandWidth, cap = StrokeCap.Round),
     )
-    // Soft latte cushion highlight along the upper curve
+    // Soft glossy highlight along the top curve
     val shinePath = Path().apply {
         moveTo(cx - spanX * 0.62f, archTopY + faceH * 0.34f)
         quadraticTo(cx, archTopY + faceH * 0.14f, cx + spanX * 0.62f, archTopY + faceH * 0.34f)
     }
     drawPath(
         path = shinePath,
-        color = Color(0xFFFFF3C4).copy(alpha = 0.42f * alpha),
+        color = Color.White.copy(alpha = 0.62f),
         style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round),
     )
 }
@@ -564,7 +719,6 @@ private fun DrawScope.drawHeadphoneCups(
     cy: Float,
     faceW: Float,
     faceH: Float,
-    alpha: Float,
 ) {
     val cupW = faceW * 0.175f
     val cupH = faceH * 0.48f
@@ -575,14 +729,19 @@ private fun DrawScope.drawHeadphoneCups(
         val cupLeft = if (dir < 0f) cx - faceW * 0.5f - cupW * 0.78f else cx + faceW * 0.5f - cupW * 0.22f
         val cupTopLeft = Offset(cupLeft, cupY)
 
-        // Coffee-brown earcup shell
+        // Subtle mocha inner cushion strip where earcup hugs the face
+        val padLeft = if (dir < 0f) cupLeft + cupW * 0.58f else cupLeft + cupW * 0.02f
+        drawRoundRect(
+            color = MochaPad,
+            topLeft = Offset(padLeft, cupY + cupH * 0.08f),
+            size = Size(cupW * 0.40f, cupH * 0.84f),
+            cornerRadius = CornerRadius(cupW * 0.28f, cupW * 0.28f),
+        )
+
+        // Outer matte cream oat-milk earcup shell
         drawRoundRect(
             brush = Brush.verticalGradient(
-                colors = listOf(
-                    CoffeeLight.copy(alpha = alpha),
-                    CoffeeMid.copy(alpha = alpha),
-                    CoffeeDark.copy(alpha = alpha),
-                ),
+                colors = listOf(CreamBandTop, CreamBandMid, CreamBandBottom),
                 startY = cupY,
                 endY = cupY + cupH,
             ),
@@ -590,18 +749,18 @@ private fun DrawScope.drawHeadphoneCups(
             size = Size(cupW, cupH),
             cornerRadius = cupCorner,
         )
-        // Warm highlight bevel rim
+        // Warm mocha bevel rim
         drawRoundRect(
-            color = Color(0xFFFFF3C4).copy(alpha = 0.38f * alpha),
+            color = MochaTrim.copy(alpha = 0.55f),
             topLeft = cupTopLeft,
             size = Size(cupW, cupH),
             cornerRadius = cupCorner,
             style = Stroke(width = 1.0.dp.toPx()),
         )
-        // Subtle cream-amber accent strip on the earcup
+        // Subtle caramel metallic accent strip
         val stripX = if (dir < 0f) cupLeft + cupW * 0.30f else cupLeft + cupW * 0.70f
         drawLine(
-            color = CoffeeAccentStrip.copy(alpha = CoffeeAccentStrip.alpha * alpha),
+            color = CaramelAccent,
             start = Offset(stripX, cupY + cupH * 0.28f),
             end = Offset(stripX, cupY + cupH * 0.72f),
             strokeWidth = 1.4.dp.toPx(),
@@ -620,10 +779,8 @@ private fun DrawScope.drawZoloFace(
     rightBlink: Float,
     mouthStyle: IdleMouthStyle,
     mouthPulse: Float,
-    alpha: Float,
+    dizzyPhase: Float,
 ) {
-    val ink = FaceInk.copy(alpha = alpha)
-    val glow = FaceGlow.copy(alpha = FaceGlow.alpha * alpha)
     val eyeOffsetX = faceW * 0.23f
     val eyeY = cy - faceH * 0.11f
     val mouthY = cy + faceH * 0.22f
@@ -633,8 +790,8 @@ private fun DrawScope.drawZoloFace(
         BubbleFaceState.IDLE -> {
             val pillW = faceW * 0.165f
             val pillH = faceH * 0.33f
-            drawZoloEye(cx - eyeOffsetX, eyeY, pillW, pillH, leftBlink, ink, glow, strokeW)
-            drawZoloEye(cx + eyeOffsetX, eyeY, pillW, pillH, rightBlink, ink, glow, strokeW)
+            drawZoloEye(cx - eyeOffsetX, eyeY, pillW, pillH, leftBlink, FaceCreamCore, FaceWarmGlow, strokeW)
+            drawZoloEye(cx + eyeOffsetX, eyeY, pillW, pillH, rightBlink, FaceCreamCore, FaceWarmGlow, strokeW)
             drawAnimatedIdleMouth(
                 cx = cx,
                 mouthY = mouthY,
@@ -642,13 +799,42 @@ private fun DrawScope.drawZoloFace(
                 faceH = faceH,
                 style = mouthStyle,
                 pulse = mouthPulse,
-                core = ink,
-                glow = glow,
+                core = FaceCreamCore,
+                glow = FaceWarmGlow,
                 strokeW = strokeW,
             )
         }
 
-        BubbleFaceState.GRIMACE -> {
+        BubbleFaceState.HOLD_DIZZY -> {
+            val spiralR = faceW * 0.115f
+            drawDizzySpiralEye(
+                center = Offset(cx - eyeOffsetX, eyeY),
+                maxR = spiralR,
+                phase = dizzyPhase,
+                core = FaceCreamCore,
+                glow = FaceWarmGlow,
+                strokeW = strokeW * 0.72f,
+            )
+            drawDizzySpiralEye(
+                center = Offset(cx + eyeOffsetX, eyeY),
+                maxR = spiralR,
+                phase = -dizzyPhase,
+                core = FaceCreamCore,
+                glow = FaceWarmGlow,
+                strokeW = strokeW * 0.72f,
+            )
+
+            val mw = faceW * 0.23f
+            val wavy = Path().apply {
+                moveTo(cx - mw, mouthY + faceH * 0.04f)
+                quadraticTo(cx - mw * 0.5f, mouthY - faceH * 0.10f, cx, mouthY + faceH * 0.04f)
+                quadraticTo(cx + mw * 0.5f, mouthY + faceH * 0.16f, cx + mw, mouthY)
+            }
+            drawPath(wavy, FaceWarmGlow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(wavy, FaceCreamCore, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+
+        BubbleFaceState.MULTI_TAP_GRIMACE -> {
             val spanX = faceW * 0.098f
             val halfH = faceH * 0.11f
             val leftEye = Path().apply {
@@ -661,10 +847,21 @@ private fun DrawScope.drawZoloFace(
                 lineTo(cx + eyeOffsetX - spanX * 0.7f, eyeY)
                 lineTo(cx + eyeOffsetX + spanX, eyeY + halfH)
             }
-            drawPath(leftEye, glow, style = Stroke(strokeW * 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(rightEye, glow, style = Stroke(strokeW * 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(leftEye, ink, style = Stroke(strokeW * 0.98f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(rightEye, ink, style = Stroke(strokeW * 0.98f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(leftEye, FaceWarmGlow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(rightEye, FaceWarmGlow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(leftEye, FaceCreamCore, style = Stroke(strokeW * 1.0f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(rightEye, FaceCreamCore, style = Stroke(strokeW * 1.0f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+            // Cute anime sweat drop on top-right corner
+            val sx = cx + faceW * 0.34f
+            val sy = cy - faceH * 0.30f
+            val drop = Path().apply {
+                moveTo(sx, sy - faceH * 0.09f)
+                quadraticTo(sx + faceW * 0.06f, sy + faceH * 0.04f, sx, sy + faceH * 0.08f)
+                quadraticTo(sx - faceW * 0.06f, sy + faceH * 0.04f, sx, sy - faceH * 0.09f)
+                close()
+            }
+            drawPath(path = drop, color = Color(0xFF38BDF8))
 
             val mw = faceW * 0.22f
             val mouth = Path().apply {
@@ -672,8 +869,8 @@ private fun DrawScope.drawZoloFace(
                 quadraticTo(cx - mw * 0.5f, mouthY - faceH * 0.09f, cx, mouthY + faceH * 0.04f)
                 quadraticTo(cx + mw * 0.5f, mouthY + faceH * 0.16f, cx + mw, mouthY)
             }
-            drawPath(mouth, glow, style = Stroke(strokeW * 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawPath(mouth, ink, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(mouth, FaceWarmGlow, style = Stroke(strokeW * 1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(mouth, FaceCreamCore, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -698,7 +895,7 @@ private fun DrawScope.drawAnimatedIdleMouth(
                 moveTo(cx - mw, mouthY - faceH * 0.02f)
                 quadraticTo(cx, mouthY + depth, cx + mw, mouthY - faceH * 0.02f)
             }
-            drawPath(path, glow, style = Stroke(strokeW * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, glow, style = Stroke(strokeW * 1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(path, core, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         IdleMouthStyle.CAT_W -> {
@@ -709,7 +906,7 @@ private fun DrawScope.drawAnimatedIdleMouth(
                 quadraticTo(cx - mw * 0.5f, mouthY + dip, cx, mouthY - faceH * 0.01f)
                 quadraticTo(cx + mw * 0.5f, mouthY + dip, cx + mw, mouthY - faceH * 0.01f)
             }
-            drawPath(path, glow, style = Stroke(strokeW * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, glow, style = Stroke(strokeW * 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(path, core, style = Stroke(strokeW * 0.88f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         IdleMouthStyle.LITTLE_O -> {
@@ -719,7 +916,7 @@ private fun DrawScope.drawAnimatedIdleMouth(
                 color = glow,
                 topLeft = Offset(cx - rx * 1.18f, mouthY - ry * 0.72f),
                 size = Size(rx * 2.36f, ry * 2.15f),
-                style = Stroke(width = strokeW * 1.5f),
+                style = Stroke(width = strokeW * 1.6f),
             )
             drawOval(
                 color = core,
@@ -736,7 +933,7 @@ private fun DrawScope.drawAnimatedIdleMouth(
                 quadraticTo(cx, mouthY + depth, cx + mw, mouthY - faceH * 0.03f)
                 close()
             }
-            drawPath(path, glow, style = Stroke(strokeW * 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, glow, style = Stroke(strokeW * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(path, core, style = Stroke(strokeW * 0.82f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         IdleMouthStyle.SMIRK -> {
@@ -746,7 +943,7 @@ private fun DrawScope.drawAnimatedIdleMouth(
                 moveTo(cx - mw, mouthY + faceH * 0.03f)
                 quadraticTo(cx + mw * 0.15f, mouthY + faceH * 0.11f, cx + mw, mouthY - lift)
             }
-            drawPath(path, glow, style = Stroke(strokeW * 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, glow, style = Stroke(strokeW * 1.85f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(path, core, style = Stroke(strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
@@ -782,7 +979,30 @@ private fun DrawScope.drawZoloEye(
             moveTo(cx - pillW * 0.56f, cy + pillH * 0.05f)
             quadraticTo(cx, cy - pillH * 0.30f, cx + pillW * 0.56f, cy + pillH * 0.05f)
         }
-        drawPath(winkPath, glow, style = Stroke(strokeW * 1.7f, cap = StrokeCap.Round))
+        drawPath(winkPath, glow, style = Stroke(strokeW * 1.9f, cap = StrokeCap.Round))
         drawPath(winkPath, core, style = Stroke(strokeW * 0.95f, cap = StrokeCap.Round))
     }
+}
+
+private fun DrawScope.drawDizzySpiralEye(
+    center: Offset,
+    maxR: Float,
+    phase: Float,
+    core: Color,
+    glow: Color,
+    strokeW: Float,
+) {
+    val spiral = Path()
+    val steps = 28
+    val turns = 2.1f
+    for (i in 0..steps) {
+        val t = i / steps.toFloat()
+        val theta = phase + t * turns * 2f * PI.toFloat()
+        val rad = maxR * t
+        val px = center.x + cos(theta) * rad
+        val py = center.y + sin(theta) * rad
+        if (i == 0) spiral.moveTo(px, py) else spiral.lineTo(px, py)
+    }
+    drawPath(spiral, glow, style = Stroke(strokeW * 2.0f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(spiral, core, style = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
